@@ -89,6 +89,8 @@ module upp_bus #(
 	input  logic [31:0]       wb_dat_i,
 	input  logic [3:0]        wb_sel,
 	input  logic [2:0]        wb_cti,
+	input  logic              wb_victim_valid,
+	input  logic [127:0]      wb_victim_data,
 	input  logic [1:0]        wb_bte,
 	output logic              wb_ack,
 	output logic              wb_err,
@@ -263,6 +265,7 @@ module upp_bus #(
 	state_t      state = S_IDLE;
 	logic        ack_q = 1'b0, err_q = 1'b0;
 	logic [31:0] dat_q;
+	logic gather_posted = 1'b0;
 
 	assign wb_ack   = ack_q;
 	assign wb_err   = err_q;
@@ -476,6 +479,14 @@ module upp_bus #(
 		// SDRAM: the request is taken at an edge where it is up and the
 		// controller is not busy; read words fill the line buffer
 		if (sdr_req && !sdr_busy) sdr_req <= 1'b0;
+`ifdef VERILATOR
+		if (state == S_IDLE && !reset && sdr_ready && sdr_free &&
+		    wb_cyc && wb_stb && wb_we && wb_victim_valid) begin
+			if (tgt != T_SDRAM || wb_adr[3:0] != 4'd0 || wb_cti != 3'b111 ||
+			    wb_sel != 4'hf || wb_dat_i != wb_victim_data[31:0])
+				$fatal(1, "upp_bus: invalid dirty-victim transaction");
+		end
+`endif
 		// a read that is taken leaves no word of a pair before it to come,
 		// nor does a refresh that cut the pair short
 		if (sdr_req && !sdr_busy && !sdr_we) rd_pend <= sdr_line ? (sdr_pair ? 4'd8 : 4'd4) : 4'd1;
@@ -627,14 +638,20 @@ module upp_bus #(
 									state <= S_RAM;
 								end
 							end else if (is_sdr && wb_we) begin
-								if (sdr_free) begin
+								if (sdr_free && (!wb_victim_valid || (sdr_ready && !reset))) begin
 									blk    <= wb_adr[31:4];
 									blk_oc <= tgt == T_ONCHIP;
 									sdr_we <= 1'b1;
 									sdr_addr <= sdr_word(wb_adr, tgt == T_ONCHIP);
 									sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 									ack_q    <= 1'b1;
-									if (burst) begin
+									if (wb_victim_valid) begin
+										sdr_wdata <= wb_victim_data;
+										sdr_wbe   <= 16'hffff;
+										sdr_line  <= 1'b1;
+										sdr_req   <= 1'b1;
+										state     <= S_ACK;
+									end else if (burst) begin
 										sdr_line <= 1'b1;
 										state    <= S_SDR_WR;
 									end else begin
@@ -716,7 +733,8 @@ module upp_bus #(
 					// the bus shows the beat just taken
 					ack_q <= 1'b0;
 					if (!wb_cyc || !burst) begin
-						sdr_req <= 1'b1;
+						if (!gather_posted) sdr_req <= 1'b1;
+						gather_posted <= 1'b0;
 						state   <= S_IDLE;
 					end else if (adr_n[31:4] != blk) begin
 						sdr_req <= 1'b1;            // this block is done; the next follows
@@ -735,6 +753,12 @@ module upp_bus #(
 					end
 					for (int i = 0; i < 4; i++)
 						if (wb_sel[i] || wb_adr[31:4] != blk) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
+					// From the next clock, the posted slot owns the complete block.
+					if (!reset && sdr_ready && wb_cti == 3'b111 && wb_adr[31:4] == blk &&
+					    wb_adr[3:2] == 2'd3 && (&sdr_wbe[11:0]) && (&wb_sel)) begin
+						sdr_req <= 1'b1;
+						gather_posted <= 1'b1;
+					end
 					ack_q <= 1'b1;
 				end
 			end
@@ -787,6 +811,7 @@ module upp_bus #(
 
 		if (reset) begin
 			pb_live  <= 1'b0;
+			gather_posted <= 1'b0;
 			state    <= S_IDLE;
 			ack_q    <= 1'b0;
 			err_q    <= 1'b0;

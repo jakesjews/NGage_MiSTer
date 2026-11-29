@@ -149,7 +149,7 @@ module arm925t_execute  (
         logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
     (* dont_retime *) a_t a;
-    (* dont_retime *) logic a_valid,prepared,holding,multiply_accumulate,multiply_product_ready;
+    (* dont_retime *) logic a_valid,prepared,holding,multiply_product_ready;
     (* dont_retime *) logic [3:0] flags;
     // I/F follows executed same-mode MSRs, independently of retirement.
     // Real bank/mode changes remain fenced until the W recovery.
@@ -163,11 +163,6 @@ module arm925t_execute  (
     (* dont_retime *) logic [7:0] held_amount;
     (* dont_retime *) logic [4:0] held_rot;      // SHIFT_PRE: held_amount's rotate amount
     (* dont_retime *) logic [31:0] block_base;
-    // DSP_PRODUCT: the partial products have no reset (they are read only
-    // after product_phase writes them), so Quartus keeps them in the DSP
-    // blocks' output registers, which take only an asynchronous clear.
-    // No dont_retime here: it protects the registers from exactly that move.
-    (* dont_retime *) logic [63:0] product_saved;
     logic [3:0][31:0] forwarded,operand;
     (* dont_retime *) logic [3:0] s_pending;
     logic [3:0] s_wait,a_wait;
@@ -225,7 +220,7 @@ module arm925t_execute  (
     logic shift_register,shift_carry,carry_preserve,rrx;
     logic [31:0] left_a,right_a,store_a,special_a,alu_result;
     logic [3:0] alu_flags,next_flags;
-    logic condition_pass,finish,accept,space,product_phase,mac_phase,will_write_flags;
+    logic condition_pass,finish,accept,space,product_phase,will_write_flags;
     logic [1:0] planned_writes;
     logic [63:0] product,mac_result,mult_result;
     logic [31:0] actual_target;
@@ -234,6 +229,8 @@ module arm925t_execute  (
     arm925t_forward u_forward(.i_value(holding?held:i_value),.i_grant(i_forward_grant),
         .i_producer_value(i_mw_value),.o_value(forwarded));
     logic [3:0] tag_pc,tag_psr;
+    wire direct_reg_shift=i_reg_shift&&i_kind==DP&&!i_thumb&&!prepared&&
+        i_early[2]&&!s_wait[2]&&!tag_pc[2]&&!tag_psr[2];
     always_comb for(int s=0;s<4;s++)begin
         tag_pc[s]=i_tag_class[s][0];
         tag_psr[s]=i_tag_class[s][1];
@@ -253,6 +250,10 @@ module arm925t_execute  (
         shift_type=i_shift_pre[15:14];shift_register=i_shift_pre[0];
         shift_amount=prepared&&i_reg_shift?held_amount:i_shift_pre[13:6];
         shift_rot=prepared&&i_reg_shift?held_rot:i_shift_pre[5:1];
+        if(direct_reg_shift)begin
+            shift_amount=operand[2][7:0];
+            shift_rot=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];
+        end
     end
     // W_ROTATE: route the load word directly to its rotator, before the
     // W load/ALU selection. W's ALU result joins the ordinary operand
@@ -314,21 +315,26 @@ module arm925t_execute  (
     end
     arm925t_alu u_alu(.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
-    // S/A captures multiplier operands. A private first clock registers four
-    // half-products from those registers; forwarding never precedes a DSP.
-    // Two carry-save layers and one final sum finish on the next clock.
-    // The full product takes the same edge as the four original partial
-    // products. Let Quartus map the complete multiply, including its sum,
-    // instead of forcing the combining adders after four DSP output flops.
-    // (Two sign bits above the 64 the instructions use.)
+    // Ready, unconditional SMULL can use the S/A edge. Its operands are
+    // unshifted, so keep the writeback selection and bypass the barrel shifter.
+    // Other multiplies still start from A's registered operands.
+    wire launch_smull=accept&&i_kind==MULL&&i_instruction[22]&&!i_instruction[21]&&
+        i_condition==4'he&&!i_fault&&!i_thumb&&i_early[1]&&i_early[2]&&!s_wait[1]&&!s_wait[2];
+    wire signed_product=a.kind==MULL&&a.ins[22];
+    wire [31:0] smull_multiplicand=w_take?i_w_load_data:shift_input_nw;
+    wire signed [32:0] product_left=launch_smull?{smull_multiplicand[31],smull_multiplicand}:
+        {signed_product&&a.right[31],a.right};
+    wire signed [32:0] product_right=launch_smull?{operand[2][31],operand[2]}:
+        {signed_product&&a.special[31],a.special};
+    // Quartus maps the complete product into the DSPs and their output flops.
     /* verilator lint_off UNUSEDSIGNAL */
     (* multstyle="dsp" *) logic signed [65:0] full_product;
     /* verilator lint_on UNUSEDSIGNAL */
-    always_ff @(posedge i_clk) if(product_phase)
-        full_product <= $signed({a.kind==MULL&&a.ins[22]&&a.right[31],a.right}) *
-                        $signed({a.kind==MULL&&a.ins[22]&&a.special[31],a.special});
+    always_ff @(posedge i_clk) if(product_phase||launch_smull)
+        full_product <= product_left * product_right;
     assign product=full_product[63:0];
-    assign mac_result=product_saved+(a.kind==MULL?{left_a,store_a}:{32'd0,store_a});
+    // The DSP result holds while A waits for an addend or for M to accept it.
+    assign mac_result=product+(a.kind==MULL?{left_a,store_a}:{32'd0,store_a});
     assign mult_result=a.ins[21]?mac_result:product;
     // MUL_FAST_Z: x + y == 0 without the carry chain.
     function automatic logic zero_sum32(input logic [31:0] x,y);
@@ -337,21 +343,20 @@ module arm925t_execute  (
     function automatic logic zero_sum64(input logic [63:0] x,y);
         zero_sum64=(x^y)=={x[62:0]|y[62:0],1'b0};
     endfunction
-    wire mul_z32=a.ins[21]?zero_sum32(product_saved[31:0],store_a):product[31:0]==0;
-    wire mul_z64=a.ins[21]?zero_sum64(product_saved,{left_a,store_a}):product==0;
+    wire mul_z32=a.ins[21]?zero_sum32(product[31:0],store_a):product[31:0]==0;
+    wire mul_z64=a.ins[21]?zero_sum64(product,{left_a,store_a}):product==0;
     assign product_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&!multiply_product_ready;
-    assign mac_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&multiply_product_ready&&a.ins[21]&&!multiply_accumulate;
     assign space=!a_valid||finish;
-    assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
-    assign o_multiply_wait=product_phase||mac_phase;
+    assign o_shift_wait=i_valid&&i_reg_shift&&!prepared&&!direct_reg_shift;
+    assign o_multiply_wait=product_phase;
     assign o_ready_payload=i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
-    assign o_valid=a_valid&&!(|a_wait)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
+    assign o_valid=a_valid&&!(|a_wait)&&!product_phase&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
     assign o_a_can_finish=finish;
-    assign o_a_can_finish_nohit=a_valid&&!(|a_wait_nohit)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect&&i_ready;
+    assign o_a_can_finish_nohit=a_valid&&!(|a_wait_nohit)&&!product_phase&&!i_flush&&!o_redirect&&i_ready;
     wire [1:0] writes_lanes={i_kind==MULL||i_kind==MEM||i_kind==BLOCK,
         i_kind==DP||i_kind==MRS||i_kind==MUL||i_kind==MULL||i_kind==BR||i_kind==PREFIX||i_kind==SUFFIX};
     assign planned_writes=i_writes&writes_lanes;
@@ -464,11 +469,10 @@ module arm925t_execute  (
     // without the flush, and every reader of it is gated by a valid bit.
     always_ff @(posedge i_clk)begin
         if(i_reset)begin
-            a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+            a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_product_ready<=0;
             o_redirect<=0;o_btb_pc<=0;o_btb_thumb<=0;
             o_btb_update<=0;o_btb_taken<=0;o_btb_hit<=0;o_btb_target<=0;o_btb_state<=0;o_btb_kind<=0;
             flags<=i_cpsr[31:28];interrupt_mask<=i_cpsr[7:6];o_serial_continue<=0;a<=a_t'(0);held<=0;held_amount<=0;held_rot<=0;block_base<=0;
-            product_saved<=0;
             o_redirect_thumb<=0;o_redirect_target<=0;
             o_redirect_link<=0;o_redirect_pointer<=0;o_redirect_count<=0;o_redirect_action<=0;
         end else begin
@@ -512,7 +516,6 @@ module arm925t_execute  (
             if(product_phase)begin
                 multiply_product_ready<=1;
             end
-            if(mac_phase)begin product_saved<=product;multiply_accumulate<=1;end
             if(finish)begin
                 a_valid<=0;flags<=next_flags;
                 o_serial_continue<=a.kind==MSR&&!a.ins[22]&&a.ins[16]&&msr_same_mode&&!a.fault;
@@ -531,7 +534,7 @@ module arm925t_execute  (
                     condition_pass&&a.kind==BX&&a.ins[3:0]==14?2'd2:2'd0;
             end
             if(accept)begin
-                a_valid<=1;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a_valid<=1;holding<=0;prepared<=0;s_pending<=0;multiply_product_ready<=launch_smull;
                 a.pc<=i_pc;a.ins<=i_instruction;a.next_pc<=i_next_pc;a.target<=i_branch_target;
                 a.pred_target<=i_pred_target;a.cpsr_low<={i_cpsr[27:8],interrupt_mask,i_cpsr[5:0]};a.kind<=i_kind;a.condition<=i_condition;
                 a.thumb<=i_thumb;a.fault<=i_fault;a.first<=i_first;a.last<=i_last;
@@ -577,7 +580,7 @@ module arm925t_execute  (
             end
             if(o_redirect)begin a_valid<=0;holding<=0;prepared<=0;end
             if(i_flush)begin
-                a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_product_ready<=0;
                 o_redirect<=0;o_btb_update<=0;o_serial_continue<=0;
                 flags<=i_cpsr[31:28];interrupt_mask<=i_cpsr[7:6];
             end
