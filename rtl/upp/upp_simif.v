@@ -8,12 +8,14 @@ module upp_simif (
     input  wire        reset,
     input  wire        present,
     input  wire        req,
+    input  wire        req_held,      // req with the size decode of a clock ago (upp_periph)
     input  wire        commit,
     input  wire        we,
     input  wire [27:2] addr,
     input  wire [31:0] din,
     input  wire [ 3:0] sel,
     output reg         claim,
+    output wire        claim_held,    // claim with the address decode of a clock ago
     output reg         bad,
     output reg  [31:0] dout,
     output wire        fiq_pending,
@@ -39,9 +41,16 @@ module upp_simif (
     assign card_tx_valid=commit && claim && !bad && we && a==32'h0c15080c && low_access && injected;
     assign card_tx_data = din[7:0];
     assign card_rx_pop=commit && claim && !bad && !we && a==32'h0c15080c && low_access && present_latched && phase!=0 && card_rx_valid;
+    // The address decode, and a copy of it a clock later: in an access's second
+    // clock and after, the two are equal (the address, the lanes and the
+    // direction hold for the whole access).
+    wire hit = (a==32'h0c150800 && low_access) || a==32'h0c150804 || a==32'h0c150808 || a==32'h0c15080c ||
+               (a==32'h0c1500b8 && !we && low_access);
+    reg  hit_q;
+    always @(posedge clk) hit_q <= hit;
+    assign claim_held = req_held && hit_q;
     always @* begin
-        claim=req && ((a==32'h0c150800 && low_access) || a==32'h0c150804 || a==32'h0c150808 || a==32'h0c15080c ||
-                (a==32'h0c1500b8 && !we && low_access));
+        claim=req && hit;
         bad = claim && !valid_sel;
         dout = 0;
         read804 = reg804;

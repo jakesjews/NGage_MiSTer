@@ -244,15 +244,48 @@ module upp_periph #(
 	logic        blk_busy;
 	wire simif_claim, simif_bad, simif_busy, simif_irq;
 	wire euart_claim, euart_bad, euart_ready, euart_fiq;
+	wire simif_claim_h, euart_claim_h, euart_ready_h;
+
+	// Held decodes (timing). The payload holds for the whole access and an
+	// access completes in its second clock at the earliest (cnt != 0), so in
+	// every clock in which `done` can be high a decode of the payload taken a
+	// clock ago is the decode of the present payload. `done` and the strobes
+	// it gates take these: the address compares then stand in front of
+	// registers of their own instead of every strobe and p_wait. What an
+	// access needs in its first clock (acc, the busy conditions, the read
+	// data) keeps the live decodes. nem4 and init_busy are never held.
+	logic h_in_c1, h_pg20, h_be32, h_be16, h_sz32, h_sz16;
+	logic h_intc, h_tmr, h_mmc, h_lcd, h_cbus, h_mdi, h_genio, h_sti, h_ctsi_kp_wr;
+	always_ff @(posedge clk) begin
+		h_in_c1 <= in_c1;
+		h_pg20  <= pg20;
+		h_be32  <= be32;
+		h_be16  <= be16;
+		h_sz32  <= s_intc || s_dma || s_tmr || s_lcd || s_date;
+		h_sz16  <= s_ctsi || s_kp;
+		h_intc  <= s_intc;
+		h_tmr   <= s_tmr;
+		h_mmc   <= s_mmc;
+		h_lcd   <= s_lcd;
+		h_cbus  <= s_cbus;
+		h_mdi   <= s_mdi;
+		h_genio <= s_genio;
+		h_sti   <= s_sti;
+		h_ctsi_kp_wr <= s_ctsi || s_kp || s_cal_window || s_nos_timer;
+	end
+	wire size_ok_h = h_sz32 ? h_be32 :
+	                 h_sz16 ? (h_be16 || (nem4 && h_be32)) :
+	                 h_cbus ? (h_be16 || h_be32) : 1'b1;
+	wire acc_h = p_sel && size_ok_h && !init_busy;
 
 	wire done = p_sel && rdy_q && (p_we ? cnt != 2'd0 : cnt[1]) &&
-	            !(simif_claim && simif_busy) && euart_ready;
+	            !(simif_claim_h && simif_busy) && euart_ready_h;
 	assign p_wait  = p_sel && !done;
 	assign p_rdata = rd_q;
 
 	wire acc = p_sel && size_ok && !init_busy;
-	wire wr  = done && p_we && size_ok;
-	wire rd  = done && !p_we && size_ok;
+	wire wr  = done && p_we && size_ok_h;
+	wire rd  = done && !p_we && size_ok_h;
 
 	// ------------------------------------------------------------------
 	// Storage
@@ -277,7 +310,7 @@ module upp_periph #(
 
 	bram32 #(.AW(13)) storage (
 		.clk(clk),
-		.we(init_busy || (wr && in_c1 && !s_mdi && !s_genio && !simif_claim && !euart_claim)),
+		.we(init_busy || (wr && h_in_c1 && !h_mdi && !h_genio && !simif_claim_h && !euart_claim_h)),
 		.be(init_busy ? 4'b1111 : st_be),
 		.waddr(init_busy ? clr : st_idx),
 		.wdata(init_busy ? 32'd0 : p_wdata),
@@ -336,7 +369,7 @@ module upp_periph #(
 		.src(src),
 		.ost_set(3'd0),                // nothing known sets the OS-timer status
 		.acc(acc && s_intc),
-		.wr(wr && s_intc),
+		.wr(wr && h_intc),
 		.off(off),
 		.wdata(p_wdata),
 		.rmask(m_intc),
@@ -353,7 +386,7 @@ module upp_periph #(
 		.reset(reset),
 		.nem4(nem4),
 		.acc(acc && s_tmr),
-		.wr(wr && s_tmr),
+		.wr(wr && h_tmr),
 		.off(off),
 		.wdata(p_wdata),
 		.rmask(m_tmr),
@@ -427,8 +460,8 @@ module upp_periph #(
 		.reset(reset),
 		.acc(acc && s_mmc),
 		.we(p_we),
-		.wr(wr && s_mmc),
-		.rd(rd && s_mmc),
+		.wr(wr && h_mmc),
+		.rd(rd && h_mmc),
 		.off(off[5:0]),
 		.be(p_be),
 		.wdata(p_wdata),
@@ -454,8 +487,8 @@ module upp_periph #(
 		.nem4(nem4),
 		.acc(acc && s_lcd),
 		.we(p_we),
-		.wr(wr && s_lcd),
-		.rd(rd && s_lcd),
+		.wr(wr && h_lcd),
+		.rd(rd && h_lcd),
 		.off(off[3:0]),
 		.wdata(p_wdata),
 		.rmask(m_lcd),
@@ -487,7 +520,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.tick(nos_tick),
-		.wr(wr && s_mdi),
+		.wr(wr && h_mdi),
 		.reg_sel(mdi_reg),
 		.din(p_wdata),
 		.sel(p_be),
@@ -512,7 +545,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.acc(acc && (s_ctsi || s_kp || s_cal_counter || s_cal_window || s_nos_timer)),
-		.wr(wr && (s_ctsi || s_kp || s_cal_window || s_nos_timer)),
+		.wr(wr && h_ctsi_kp_wr),
 		.off(off),
 		.hi(p_be[2]),
 		.wdata(p_wdata),
@@ -539,7 +572,7 @@ module upp_periph #(
 	upp_gpio genio (
 		.clk(clk),
 		.reset(reset),
-		.wr(wr && s_genio),
+		.wr(wr && h_genio),
 		.word_addr(p_addr[3:2]),
 		.din(p_wdata),
 		.sel(p_be),
@@ -588,12 +621,14 @@ module upp_periph #(
 		.reset(reset),
 		.present(1'b1),
 		.req(acc),
+		.req_held(acc_h),
 		.commit(done),
 		.we(p_we),
 		.addr(p_addr[27:2]),
 		.din(p_wdata),
 		.sel(p_be),
 		.claim(simif_claim),
+		.claim_held(simif_claim_h),
 		.bad(simif_bad),
 		.dout(d_simif),
 		.fiq_pending(simif_irq),
@@ -628,14 +663,17 @@ module upp_periph #(
 		.reset(reset || !nem4),
 		.enabled(nem4),
 		.req(acc),
+		.req_held(acc_h),
 		.commit(done),
 		.we(p_we),
 		.addr(p_addr[27:2]),
 		.din(p_wdata),
 		.sel(p_be),
 		.claim(euart_claim),
+		.claim_held(euart_claim_h),
 		.bad(euart_bad),
 		.ready(euart_ready),
+		.ready_held(euart_ready_h),
 		.dout(d_euart),
 		.irq_pending(euart_fiq),
 		.tx_valid(adsp_tx_valid),
@@ -652,7 +690,7 @@ module upp_periph #(
 		.reset(reset),
 		.acc(acc && s_cbus),
 		.we(p_we),
-		.wr(wr && s_cbus),
+		.wr(wr && h_cbus),
 		.off_hi(p_addr[2]),
 		.be(p_be),
 		.wdata(p_wdata),
@@ -660,7 +698,7 @@ module upp_periph #(
 		.rdata(d_cbus),
 		.busy(b_cbus),
 		.power_key(power_key),
-		.alarm_irq_clear(wr && s_intc && off == 12'h10C && p_wdata[1]),
+		.alarm_irq_clear(wr && h_intc && off_q == 12'h10C && p_wdata[1]),
 		.alarm_irq(alarm_irq),
 		.ear_route(ear_route),
 		.sim_route(sim_route),
@@ -687,7 +725,7 @@ module upp_periph #(
 	logic [31:0] clock_control;
 	always_ff @(posedge clk) begin
 		if (reset) clock_control <= 32'd0;
-		else if (wr && pg20 && off[11:2] == 10'h001) begin
+		else if (wr && h_pg20 && off_q[11:2] == 10'h001) begin
 			for (int lane = 0; lane < 4; lane++) begin
 				if (p_be[lane]) clock_control[8*lane +: 8] <= p_wdata[8*lane +: 8];
 			end
@@ -745,7 +783,7 @@ module upp_periph #(
 	// STI trace window
 	// ------------------------------------------------------------------
 	always_ff @(posedge clk) begin
-		sti_we   <= wr && s_sti;
+		sti_we   <= wr && h_sti;
 		sti_addr <= p_addr[20:0];
 		sti_be   <= p_be;
 		sti_data <= p_wdata;
