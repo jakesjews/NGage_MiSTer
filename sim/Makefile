@@ -18,13 +18,14 @@ VFLAGS := --cc --exe --build -j 4 -O3 --x-assign unique --x-initial unique \
           -CFLAGS "-O2 -std=c++17 -I$(ROOT)/sim/harness"
 # Whole-core compile options (Verilator defines or parameters).
 VEXTRA ?=
-# Bench-only sources bound into periph's or top's design (sim/harness/mdi_miter.py --bench).
+# Bench-only sources bound into periph's or top's design (sim/harness/mdi_miter.py and
+# periph_miter.py, --bench).
 VBIND ?=
 RUNFLAGS := +verilator+seed+$(SEED) +verilator+rand+reset+2
 
 BENCHES := lcd video keypad flash mmc bt sdram sdram-faults ddrflash trace upp intc timers periph save pmm-save pmm-date top
 
-.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter clean
+.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter periph-miter clean
 
 test:
 	@for b in $(BENCHES); do $(MAKE) --no-print-directory $$b || exit 1; done
@@ -201,6 +202,16 @@ periph: $(BUILD)/periph/Vperiph_tb | $(OUT)
 # benches with the same comparison inside them.
 mdi-miter:
 	python3 -I $(ROOT)/sim/harness/mdi_miter.py
+
+# upp_periph with upp_simif and upp_euart against their forms before `done` and
+# the strobes it gates read held decodes, read from git
+# (sim/harness/periph_miter.py): the block alone under a random driver that
+# keeps the bus's protocol, every output, the access's own registers and every
+# sub-block's strobe in every clock. Not in `make test`; `periph_miter.py
+# --bench periph` and `--bench top` run those benches with the same comparison
+# inside them, `--violate` shows that it sees a broken protocol.
+periph-miter:
+	python3 -I $(ROOT)/sim/harness/periph_miter.py
 
 # The CS1 save file (rtl/mister/flash_save.sv) with the memory system: mount,
 # marks, write-back (sim/harness/save_tb.sv)
