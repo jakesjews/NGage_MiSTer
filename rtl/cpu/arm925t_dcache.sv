@@ -135,6 +135,7 @@ output logic              o_wb_cyc, o_wb_cyc_nxt,
 output logic              o_wb_wen, o_wb_wen_nxt,
 output logic  [3:0]       o_wb_sel, o_wb_sel_nxt,
 output logic  [31:0]      o_wb_dat, o_wb_dat_nxt,
+output logic  [31:0]      o_wb_prepared_dat,
 output logic  [31:0]      o_wb_adr, o_wb_adr_nxt,
 output logic  [2:0]       o_wb_cti, o_wb_cti_nxt,
 output logic  [1:0]       o_wb_bte, o_wb_bte_nxt, // ARM925T: fill burst order
@@ -151,6 +152,22 @@ localparam [3:0] SELECT_CCH = 4'b0001;
 localparam [3:0] SELECT_TAG = 4'b0010;
 localparam [3:0] SELECT_TLB = 4'b0100;
 localparam [3:0] SELECT_POST = 4'b1000;
+logic [31:0] cache_write_data,tag_write_data;
+(* dont_retime *) logic [31:0] post_write_data;
+
+// The walker is read-only. The other managers capture their write payload
+// alongside the bus controls, and the registered owner selects the beat.
+always_ff @(posedge i_clk) post_write_data <= wb_dat[3];
+assign o_wb_prepared_dat=(cache_write_data&{32{state_ff[0]}})|
+    (tag_write_data&{32{state_ff[1]}})|(post_write_data&{32{state_ff[3]}});
+
+// synthesis translate_off
+always @(posedge i_clk)
+    if (!i_reset && o_wb_cyc && o_wb_stb && o_wb_wen)
+        assert (o_wb_prepared_dat === o_wb_dat)
+            else $fatal(1,"prepared write differs at %h",o_wb_adr);
+// synthesis translate_on
+
 
 logic [3:0]                      wb_stb;
 logic [3:0]                      wb_cyc, eligible_cyc;
@@ -336,7 +353,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .SMALL_SIZE(SMALL_SIZE), .CACHE_LI
         .o_wb_cyc_ff            (),
         .o_wb_stb_ff            (),
         .o_wb_adr_ff            (),
-        .o_wb_dat_ff            (),
+        .o_wb_dat_ff            (cache_write_data),
         .o_wb_sel_ff            (),
         .o_wb_wen_ff            (),
         .o_wb_cti_ff            (),
@@ -376,9 +393,12 @@ arm925t_store_queue u_post (
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: enlarged two-way D-caches retain the reported 8 KB geometry
 // for index maintenance. The tag manager visits all physical set colours.
+// Valid flags by sixteen sets: the lookup address comes late from execute,
+// and a flag's read multiplexer stands between it and the RAMs' read edge.
 arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .SMALL_SIZE(SMALL_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS),
                    .REG_COLLISION(1'b1),
                    .ACCEPTED_HIT_UPDATE(1'b1),
+                   .VALID_GROUP(32'd16),
                    .INDEX_SIZE((WAYS == 2 && CACHE_SIZE > 8192) ? 32'd8192 : CACHE_SIZE)) u_cache_tag_ram (
         .i_clk                  (i_clk),
         .i_reset                (i_reset),
@@ -430,7 +450,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .SMALL_SIZE(SMALL_SIZE), .CACHE
         .o_wb_cyc_ff            (),
         .o_wb_stb_ff            (),
         .o_wb_adr_ff            (),
-        .o_wb_dat_ff            (),
+        .o_wb_dat_ff            (tag_write_data),
         .o_wb_sel_ff            (),
         .o_wb_wen_ff            (),
         .o_wb_cti_ff            (),
@@ -526,7 +546,6 @@ end : g_short_response endgenerate
 // TLB control module. Includes TLB RAM inside - Manager 2.
 arm925t_tlb #(
         .CHECK_WALK            (1'b1),
-        .FOLD_SECTION_INDEX    (1'b1),
         .LPAGE_TLB_ENTRIES      (LPAGE_TLB_ENTRIES),
         .SPAGE_TLB_ENTRIES      (SPAGE_TLB_ENTRIES),
         .SPAGE_TLB_WAYS         (SPAGE_TLB_WAYS),

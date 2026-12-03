@@ -104,6 +104,8 @@ module periph_tb #(
 	logic [31:0] p_rdata;
 	logic        dma_stb, dma_we, dma_ack, dma_err;
 	logic [31:0] dma_adr, dma_dat_w, dma_dat_r;
+	wire [1:0][31:0] dma_master_address;
+	wire dma_audio_owner;
 	logic [3:0]  dma_sel;
 	logic        mdi_req, mdi_we, mdi_ack, mdi_err;
 	logic [7:0]  mdi_word;
@@ -123,7 +125,7 @@ module periph_tb #(
 		.wb_sel(wb_sel), .wb_cti(wb_cti), .wb_bte(wb_bte), .wb_ack(wb_ack), .wb_err(wb_err), .wb_dat_o(wb_dat_o),
 		.wb_no_late_error(),
 		.wb_victim_valid(1'b0), .wb_victim_data(128'd0),
-		.dma_cyc(dma_cyc), .dma_stb(dma_stb), .dma_we(dma_we), .dma_adr(dma_adr), .dma_dat_i(dma_dat_w),
+		.dma_cyc(dma_cyc), .dma_stb(dma_stb), .dma_we(dma_we), .dma_adr(dma_adr), .dma_master_address(dma_master_address), .dma_audio_owner(dma_audio_owner), .dma_dat_i(dma_dat_w),
 		.dma_sel(dma_sel), .dma_ack(dma_ack), .dma_err(dma_err), .dma_dat_o(dma_dat_r),
 		.mdi_req(mdi_req), .mdi_we(mdi_we), .mdi_word(mdi_word), .mdi_wdata(mdi_wdata),
 		.mdi_be(mdi_be), .mdi_ack(mdi_ack), .mdi_err(mdi_err), .mdi_rdata(mdi_rdata),
@@ -138,6 +140,16 @@ module periph_tb #(
 		.sdram_we_n(sdram_we_n), .sdram_ba(sdram_ba), .sdram_a(sdram_a), .sdram_dqml(sdram_dqml),
 		.sdram_dqmh(sdram_dqmh), .sdram_dq_o(sdram_dq_o), .sdram_dq_oe(sdram_dq_oe), .sdram_dq_i(sdram_dq_i)
 	);
+
+	// upp_mdi keeps "the link runs" (control[15:0] == 0x0500) as a register,
+	// written with the control word: here against the compare it stands
+	// for, in every clock after the first reset
+	logic mdi_reset_seen = 1'b0;
+	always_ff @(posedge clk) begin
+		if (reset) mdi_reset_seen <= 1'b1;
+		if (mdi_reset_seen && periph.mdi.running_q != (periph.mdi.control[15:0] == 16'h0500))
+			$fatal(1, "upp_mdi: running_q is %b with the control word %h", periph.mdi.running_q, periph.mdi.control);
+	end
 
 	logic       lcd_csx, lcd_dcx, lcd_rdx, lcd_resx, lcd_d_oe, panel_d_oe;
 	logic [7:0] lcd_d_o, panel_d;
@@ -195,7 +207,7 @@ module periph_tb #(
 		.adsp_rx_ready(adsp_rx_ready),
 		.adsp_rx_data(adsp_rx_data),
 		.p_sel(p_sel), .p_we(p_we), .p_addr(p_addr), .p_wdata(p_wdata), .p_be(p_be), .p_rdata(p_rdata), .p_wait(p_wait),
-		.dma_cyc(dma_cyc), .dma_stb(dma_stb), .dma_we(dma_we), .dma_adr(dma_adr), .dma_dat_o(dma_dat_w),
+		.dma_cyc(dma_cyc), .dma_stb(dma_stb), .dma_we(dma_we), .dma_adr(dma_adr), .dma_master_address(dma_master_address), .dma_audio_owner(dma_audio_owner), .dma_dat_o(dma_dat_w),
 		.dma_sel(dma_sel), .dma_ack(dma_ack), .dma_err(dma_err), .dma_dat_i(dma_dat_r),
 		.mdi_req(mdi_req), .mdi_we(mdi_we), .mdi_word(mdi_word), .mdi_wdata(mdi_wdata),
 		.mdi_be(mdi_be), .mdi_ack(mdi_ack), .mdi_err(mdi_err), .mdi_rdata(mdi_rdata),
