@@ -40,7 +40,7 @@ jobs:
         seed: ${{ fromJSON(github.event_name == 'pull_request' && '["5","13","40","80"]' || '[""]') }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Select fitter seed
         id: seed
@@ -194,7 +194,7 @@ jobs:
 
       - name: Upload figures
         if: ${{ !cancelled() && hashFiles('fit-result.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fit-result-seed${{ steps.seed.outputs.value }}
           path: fit-result.json
@@ -208,7 +208,7 @@ jobs:
 
       - name: Upload build logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quartus-logs${{ matrix.seed && format('-seed{0}', matrix.seed) || '' }}
           path: |
@@ -229,7 +229,7 @@ jobs:
 
       - name: Upload RBF
         if: ${{ !cancelled() && hashFiles('output_files/NGage.rbf') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NGage-rbf-${{ steps.rbf.outputs.label || 'unverified' }}${{ matrix.seed && format('-seed{0}', matrix.seed) || '' }}
           path: |
@@ -247,9 +247,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: fit-result-seed*
           path: results
