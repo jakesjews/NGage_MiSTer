@@ -62,15 +62,15 @@ part of the core, see below).
 - Start a GitHub build from **Actions → CI Build → Run workflow**.
   Choose the branch and enter the Quartus fitter seed. Leaving the field
   blank uses the seed in the selected branch's `NGage.qsf`.
-  Negative setup, hold, recovery or removal slack at any analyzed corner
-  fails the job. The RBF and available Quartus outputs and reports are
-  uploaded even when the timing check fails.
+  A negative setup slack is a warning on the run's page, not a failed job,
+  while the core does not meet 104 MHz. Negative hold, recovery or removal
+  slack at any analyzed corner fails the job, as a build error does. The
+  RBF and available Quartus outputs and reports are uploaded either way.
 - A pull request that changes the design, the timing scripts or the
   workflow is built by itself with four seeds (5, 13, 40 and 80). The run's
   summary page, reached from the pull request's checks, shows their figures
-  in one table (`tools/ci_summary.py`). There a negative slack is a figure,
-  not a failed check: a job fails only when the build itself does. A newer
-  push stops the builds of the push before it.
+  in one table (`tools/ci_summary.py`). A newer push stops the builds of
+  the push before it.
 - `./deploy.sh [host]` copies `output_files/NGage.rbf` to a MiSTer (default
   `root@mister`) and loads it.
 
