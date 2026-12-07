@@ -354,10 +354,17 @@ module arm925t_decode  (
         incoming.pred_state=i_pred_state;incoming.pred_kind=i_pred_kind;
         incoming.ras_pointer=i_ras_pointer;incoming.ras_count=i_ras_count;
     end
-    // Select finished local classifications, not the input of a deep shared
-    // classifier. Each queue slot is already a registered instruction.
-    (* keep *) wire [3:0] kind0=classify(d1[0].ins,d1[0].raw[15:11],d1[0].thumb,d1[0].und,d1[0].mode==5'h10,d1[0].nregs==0);
-    (* keep *) wire [3:0] kind1=classify(d1[1].ins,d1[1].raw[15:11],d1[1].thumb,d1[1].und,d1[1].mode==5'h10,d1[1].nregs==0);
+    // Each queue slot keeps its instruction's class beside the instruction:
+    // classified once, as the packet is written (d1_kind is loaded with d1
+    // and from the same packet, so it is classify() of the slot in every
+    // clock the slot holds a packet). D2's record then starts from a
+    // register: the classifier's five logic levels are in front of D1,
+    // behind the Thumb expander, and no longer in front of D2's tags.
+    wire [3:0] incoming_kind=classify(incoming.ins,incoming.raw[15:11],incoming.thumb,incoming.und,
+                                      incoming.mode==5'h10,incoming.nregs==0);
+    (* dont_retime *) logic [3:0] d1_kind[0:1];
+    wire [3:0] kind0=d1_kind[0];
+    wire [3:0] kind1=d1_kind[1];
     assign front=(d1[0]&{$bits(packet_t){head_select[0]}})|
                  (d1[1]&{$bits(packet_t){head_select[1]}});
     // Complete sums in parallel; instruction classification only selects a
@@ -689,7 +696,7 @@ module arm925t_decode  (
             if(i_ready)out_valid<=0;
             if(d2_valid&&d2.kind==K_BL_PREFIX)prefix_target<=d2.target;
             if(i_serial_continue)fenced<=0;
-            if(d1_load)d1[tail]<=incoming;
+            if(d1_load)begin d1[tail]<=incoming;d1_kind[tail]<=incoming_kind;end
             if(push)begin
                 tail<=!tail;
             end

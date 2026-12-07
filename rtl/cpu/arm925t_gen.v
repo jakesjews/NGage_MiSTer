@@ -6389,8 +6389,10 @@ module arm925t_decode (
 		incoming[6-:3] = i_ras_pointer;
 		incoming[3-:4] = i_ras_count;
 	end
-	(* keep *) wire [3:0] kind0 = classify(d1[0][208-:32], d1[0][80:76], d1[0][18], d1[0][16], d1[0][32-:5] == 5'h10, d1[0][27-:5] == 0);
-	(* keep *) wire [3:0] kind1 = classify(d1[1][208-:32], d1[1][80:76], d1[1][18], d1[1][16], d1[1][32-:5] == 5'h10, d1[1][27-:5] == 0);
+	wire [3:0] incoming_kind = classify(incoming[208-:32], incoming[80:76], incoming[18], incoming[16], incoming[32-:5] == 5'h10, incoming[27-:5] == 0);
+	(* dont_retime *) reg [3:0] d1_kind [0:1];
+	wire [3:0] kind0 = d1_kind[0];
+	wire [3:0] kind1 = d1_kind[1];
 	assign front = (d1[0] & {241 {head_select[0]}}) | (d1[1] & {241 {head_select[1]}});
 	(* keep *) wire [31:0] arm_target = front[176-:32] + {{6 {front[200]}}, front[200:177], 2'b00};
 	(* keep *) wire [31:0] thumb_target = front[176-:32] + {{7 {front[200]}}, front[200:177], 1'b0};
@@ -6858,8 +6860,10 @@ module arm925t_decode (
 				prefix_target <= d2[77-:32];
 			if (i_serial_continue)
 				fenced <= 0;
-			if (d1_load)
+			if (d1_load) begin
 				d1[tail] <= incoming;
+				d1_kind[tail] <= incoming_kind;
+			end
 			if (push)
 				tail <= !tail;
 			if (accept) begin

@@ -12729,3 +12729,18 @@ decodes; exact under the bus protocol. Checked here: lint, the miter
 against the files before the change (the block alone at seeds 1 and 2,
 inside the peripheral bench, and a broken protocol stops it), `make test`.
 
+**Decode: an instruction's class is stored with it** (second cut).
+`classify()` ran on each of D1's two slots in the clock the slot's packet
+went on to D2, in front of D2's tags and destinations: the path from
+`d1[..].ins` to `d2_q.dest[0]` was ten logic levels, five of them the
+classifier, and failed in nine of ten fits (-1.24 ns on average, the worst
+path of seed 30 at -2.17). The class is now worked out once, as the packet
+is written into D1 (`d1_kind`, loaded with `d1` from the same packet), so
+it is the same value in every clock a slot holds a packet, and one
+classifier serves where two stood. Its levels now lie behind the Thumb
+expander on the way into D1; whether that path holds is what the fits
+have to show. Checked: the CPU suite, 360 of 360 on the generated netlist
+and on the sources with every pinned clock count as before; 29 unit
+benches; lint; `make test`; the flash sector-copy bench at 6,498,617
+clocks as before; dfill.
+
