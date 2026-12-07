@@ -658,8 +658,7 @@ struct Bench {
 		bool we = h.emu__DOT__wb_we;
 		unsigned be = h.emu__DOT__wb_sel;
 		uint32_t d = we ? h.emu__DOT__wb_dat_w : h.emu__DOT__wb_dat_r;
-		const bool nem4 = h.emu__DOT__nem4;
-		bool fl = a < (nem4 ? 0x06000000u : 0x04000000u);
+		bool fl = a < 0x04000000u;
 		bool sd = a >= 0x0A000000u && a < 0x0C000000u;
 		if (buslog && (fl || sd))
 			fprintf(buslog, "%" PRIu64 " %c %08x %x %08x %u\n", clocks, we ? 'W' : 'R', a, be, d,
@@ -667,7 +666,7 @@ struct Bench {
 		if (!check_flash || we || !fl) return;
 		unsigned chip_n = a >> 25;
 		if (!array_prev[chip_n] || array_since[chip_n] >= beat_start) return;
-		uint32_t cs0_size = nem4 ? 8u << 20 : 16u << 20;
+		uint32_t cs0_size = 16u << 20;
 		uint32_t off = a & ((chip_n ? 8u << 20 : cs0_size) - 1);
 		constexpr uint32_t chip_offsets[] = {0, 0x01000000u, 0x01800000u};
 		uint32_t base = DDR_BASE + chip_offsets[chip_n] + (off & ~3u) - DdramModel::BASE;
@@ -1002,9 +1001,8 @@ int main(int argc, char **argv) {
 
 	// the flash images
 	std::vector<uint8_t> cs0 = read_file(cs0p), cs1 = read_file(cs1p);
-	const bool nem4 = cs0.size() == (8u << 20) && cs1.size() == (16u << 20);
-	if (!nem4 && (cs0.size() != (16u << 20) || cs1.size() != (8u << 20))) {
-		fprintf(stderr, "expected an 8 + 16 MiB NEM-4 pair or a 16 + 8 MiB QD pair\n");
+	if (cs0.size() != (16u << 20) || cs1.size() != (8u << 20)) {
+		fprintf(stderr, "expected a 16 + 8 MiB QD pair\n");
 		return 2;
 	}
 	memcpy(&b.dm.mem[b.DDR_BASE - DdramModel::BASE], cs0.data(), cs0.size());

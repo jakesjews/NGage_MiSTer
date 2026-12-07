@@ -265,8 +265,10 @@ wire reset = reset_slow;
 // The date block (pmm_date) also reads; it is the only loader reader.
 wire        ld_busy, ld_we, ld_rd, ld_valid, dl_we, fs_we, tr_we, kt_we, pm_we, pd_we, pd_rd;
 wire  [1:0] dl_loaded;
-wire        nem4 /* verilator public_flat_rd */;
-wire        profile_match;
+// The core is a QD's: the original N-Gage's mode (three flash chips, its
+// own LCD, keypad and audio DSP link) is off. Its parts are being taken out
+// of the sources; until they are, they are held in reset by this.
+wire        nem4 = 1'b0;
 wire  [7:0] ld_be, dl_be, fs_be, tr_be, kt_be, pm_be, pd_be;
 wire [28:0] ld_addr, dl_addr, fs_addr, tr_addr, kt_addr, pm_addr, pd_addr;
 wire [63:0] ld_din, dl_din, fs_din, tr_din, kt_din, pm_din, pd_din, ld_data;
@@ -310,9 +312,7 @@ ddram_loader ddram_loader
 	.ddram_be(dl_be),
 	.ddram_we(dl_we),
 	.ddram_rd(),
-	.loaded(dl_loaded),
-	.profile_match(profile_match),
-	.nem4(nem4)
+	.loaded(dl_loaded)
 );
 
 assign DDRAM_CLK = clk_sys;
@@ -675,7 +675,7 @@ end endgenerate
 // The start also waits for MiSTer's clock, up to RTC_WAIT_CLKS.
 // Main sends it once, after the launcher's files.
 localparam int RTC_WAIT_CLKS = 312_000_000;
-wire        images_in /* verilator public_flat_rd */ = (&dl_loaded) && profile_match;
+wire        images_in /* verilator public_flat_rd */ = &dl_loaded;
 reg  [28:0] rtc_timer = 0;
 reg         rtc_wait = 1'b1;
 always @(posedge clk_sys) begin
