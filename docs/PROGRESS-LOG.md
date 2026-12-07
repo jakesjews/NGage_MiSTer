@@ -12744,3 +12744,26 @@ and on the sources with every pinned clock count as before; 29 unit
 benches; lint; `make test`; the flash sector-copy bench at 6,498,617
 clocks as before; dfill.
 
+**The peripherals' held decodes, measured** (ten seeds, `e225a80`): best
+-1.311 ns (seed 13; master's best is -1.384), worse corner -1.702 ns on
+average against -1.963 before, 2,040 failing endpoints a fit against
+3,161. `upp_periph` to itself went from -1.34 to -0.82 ns on average and
+the paths from the memory system into the block from 590 endpoints a fit
+to 34; with that group gone the whole front moved.
+
+**The scaler's switch taken out again.** The same tree without
+`MISTER_DOWNSCALE_NN`, ten seeds (`fit/no-nn`): best -1.221 ns (seed 50),
+-1.669 ns on average, 1,858 failing endpoints, and 413 ALMs FEWER in the
+whole fit than with the switch. Eight of ten seeds are better without
+it; on 2026-12-03 six of ten were. Fourteen of twenty is no proof, but
+the switch buys nothing that shows, so `NGage.qsf` is master's again.
+
+**The memory bus's line buffer** (third cut): its four words were loaded
+from the read-ahead line under the comparison of the bus address with
+that line's block, 128 registers on one late enable (about 80 failing
+endpoints a fit). They are read under `lb_v` alone and every accepted
+SDRAM read sets `lb_v` anew, so the buffer takes the read-ahead line in
+every idle clock and the comparison stays in `lb_v`. The bus bench, `make
+test`, the flash sector-copy bench (6,498,617 clocks) and the fill
+bench's twelve clock figures are as before.
+
