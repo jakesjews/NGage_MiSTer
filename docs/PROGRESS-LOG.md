@@ -12672,8 +12672,11 @@ at power-on. The date is now taken into a register at the start and the
 day number made over the two clocks after; the date written is the same.
 
 **The scaler** shrinks a picture by nearest neighbour
-(`MISTER_DOWNSCALE_NN=1` in `NGage.qsf`; the framework's switch): about
-790 ALMs less, and the core's picture is only ever enlarged.
+(`MISTER_DOWNSCALE_NN=1` in `NGage.qsf`; the framework's switch), and the
+core's picture is only ever enlarged. In the fits (seed 13, master beside
+this branch) the scaler is 66 ALMs and 6 DSP blocks smaller for it (1,991
+to 1,924 ALMs; an earlier figure here of 790 ALMs was wrong), and its own
+paths fail in 5 of 10 fits where they failed in 10 of 10.
 
 **Ten seeds for a pull request** (5, 6, 7, 9, 13, 20, 30, 40, 50, 80),
 in place of four and of sweeps beside them.
@@ -12691,4 +12694,38 @@ install makes the registered check stale on the instruction side as on
 the data side, so no second walk follows every install. The count of
 instructions between the fetch and execute, which the gate asks for, is
 new in fetch and decode. Test `arm9_itlb_spec_rtl`.
+
+**The flash read cache at 32 KB** (1024 lines of 32 bytes; it was 128 KB):
+99 M10Ks less. The fits did not move (best -1.528 ns against -1.583 over
+ten seeds) and the flash sector-copy bench is unchanged; what it costs
+when the phone's ROM code runs from the cache is to be measured on the
+board. The flash bench failed on a third of its seeds at any cache size,
+for a write still in flight when the bench applied a reset; fixed.
+
+**Tried and taken back: the original N-Gage's mode off.** With `nem4`
+tied to 0 the build dropped that mode's five blocks (1,255 ALMs on seed
+13) and the ten fits were no better (best -1.961 ns), so the mode is back
+as it was. Area and memory blocks do not buy slack on this design.
+
+**What fails, over ten fits of master and of this branch.** Master's
+-1.384 ns is the best of forty seeds; on the ten seeds of a pull request
+the two trees are level (worse corner -1.89 and -1.96 ns on average;
+master's forty averaged -1.97). The failing front is broad: with a fit's
+twenty worst from-to groups cured, the worst slack left is still -1.2 ns
+on average. Four groups fail in nearly every fit of both trees, at -1.0
+to -1.7 ns on average, and a fit's worst path is usually one of them:
+`upp_periph` to itself (the access-decode chain into `done` and the
+strobes), the data TLB's `o_phy_addr` into the D-cache FSM's flags
+(`o_live_trust`, `o_live_lookup`, `o_lock_any`, `o_fill_kept`), the same
+check's outputs into the bus merger's address, and decode's `d1.ins` into
+`d2_q.dest[0]`. This branch lost the date converter's paths (they failed
+in 8 of 10 fits of master) and gained one from the walk gate: the I-TLB's
+`check_stale` into the bus address, the worst path of seed 20.
+
+**The peripherals' held decodes** (first cut of this pass; written and
+parked on 2026-12-02, branch `timing/periph-held`): `done`, `wr`, `rd`
+and the strobes behind them read registered copies of the payload
+decodes; exact under the bus protocol. Checked here: lint, the miter
+against the files before the change (the block alone at seeds 1 and 2,
+inside the peripheral bench, and a broken protocol stops it), `make test`.
 
