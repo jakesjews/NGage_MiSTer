@@ -238,13 +238,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # One table for a pull request's builds, on the run's summary page. It is
-  # the check that fails when a build has no figures to show.
+  # One table for a pull request's builds: on the run's summary page and as
+  # a comment in the pull request, each row with links to its build's timing
+  # reports and core. It is the check that fails when a build has no figures
+  # to show. A pull request from a fork gets the summary page only: its token
+  # cannot write a comment.
   results:
     name: timing results
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@v7
@@ -256,10 +263,26 @@ jobs:
 
       - name: Results table
         env:
+          GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | [.name, .id] | @tsv' > artifacts.tsv
+          status=0
           {
             echo "## NGage build of ${HEAD_SHA:0:7}"
             echo
-            python3 tools/ci_summary.py table results
-          } >> "$GITHUB_STEP_SUMMARY"
+            python3 tools/ci_summary.py table results artifacts.tsv "$RUN_URL" || status=$?
+            echo
+            echo "[The run]($RUN_URL) has each build's log and warnings."
+          } > results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Comment in the pull request
+        if: ${{ !cancelled() && hashFiles('results.md') != '' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.number }}" --repo "$GITHUB_REPOSITORY" --body-file results.md

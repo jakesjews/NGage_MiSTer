@@ -69,10 +69,11 @@ way gives the released file bit for bit, on any day (see below).
   slack at any analyzed corner fails the job, as a build error does. The
   RBF and available Quartus outputs and reports are uploaded either way.
 - A pull request that changes the design, the timing scripts or the
-  workflow is built by itself with four seeds (5, 13, 40 and 80). The run's
-  summary page, reached from the pull request's checks, shows their figures
-  in one table (`tools/ci_summary.py`). A newer push stops the builds of
-  the push before it.
+  workflow is built by itself with four seeds (5, 13, 40 and 80). Their
+  figures come as one table (`tools/ci_summary.py`) in a comment in the
+  pull request and on the run's summary page, each seed with links to its
+  timing reports and its core. A newer push stops the builds of the push
+  before it. A pull request from a fork gets the summary page only.
 - `./deploy.sh [host]` copies `output_files/NGage.rbf` to a MiSTer (default
   `root@mister`) and loads it.
 
