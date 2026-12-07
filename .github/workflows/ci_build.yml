@@ -1,5 +1,5 @@
 name: CI Build
-run-name: NGage build (seed ${{ inputs.seed || 'project default' }})
+run-name: ${{ github.event_name == 'pull_request' && format('NGage build (pull request {0})', github.event.number) || format('NGage build (seed {0})', inputs.seed || 'project default') }}
 
 on:
   workflow_dispatch:
@@ -8,13 +8,36 @@ on:
         description: Quartus fitter seed (1 to 2147483647, blank uses NGage.qsf)
         type: string
         required: false
+  # A pull request that changes what a build reads is built with four seeds,
+  # and the run's summary page shows their figures in one table.
+  pull_request:
+    paths:
+      - 'rtl/**'
+      - 'sys/**'
+      - 'NGage.*'
+      - 'files.qip'
+      - 'tools/*.tcl'
+      - 'tools/ci_summary.py'
+      - '.github/workflows/ci_build.yml'
 
 permissions:
   contents: read
 
+# A newer push to a pull request stops the builds of the push before it.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pull-request-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: ${{ matrix.seed && format('build (seed {0})', matrix.seed) || 'build' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # A pull request's four seeds; a dispatched build has the one seed of
+        # its input (the empty entry).
+        seed: ${{ fromJSON(github.event_name == 'pull_request' && '["5","13","40","80"]' || '[""]') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +45,7 @@ jobs:
       - name: Select fitter seed
         id: seed
         env:
-          FITTER_SEED: ${{ inputs.seed }}
+          FITTER_SEED: ${{ matrix.seed || inputs.seed }}
         run: |
           python3 - <<'PY'
           import os
@@ -67,10 +90,14 @@ jobs:
             2>&1 | tee quartus_build.log
           exit "${PIPESTATUS[0]}"
 
-      # Use the timing script's default zero-slack limit at every corner.
+      # Use the timing script's default zero-slack limit at every corner. A
+      # dispatched build fails on a negative slack. In a pull request's builds
+      # the slack is a figure in the results table: the job fails only when
+      # the build itself does.
       - name: Export and check timing
         id: timing
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -109,7 +136,8 @@ jobs:
           exit "$detail"
 
       # A compiled core remains available for board experiments when timing
-      # fails. The job stays failed; the artifact explicitly records timing.
+      # fails. A dispatched job stays failed; the artifact explicitly records
+      # timing.
       - name: Check and label build output
         id: rbf
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
@@ -147,10 +175,23 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'label={"timing-met" if met else "timing-check-failed"}\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('### NGage build\n\n```text\n' + text + '```\n')
+              summary.write(f'### NGage build, seed {seed}\n\n```text\n' + text + '```\n')
           if timing == 'success' and not met:
               raise SystemExit('Timing analysis did not report non-negative slack.')
           PY
+
+      # This build's figures for the pull request's results table.
+      - name: Figures for the results table
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.compile.outcome == 'success' }}
+        run: python3 tools/ci_summary.py leg "${{ steps.seed.outputs.value }}" fit-result.json
+
+      - name: Upload figures
+        if: ${{ !cancelled() && hashFiles('fit-result.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fit-result-seed${{ steps.seed.outputs.value }}
+          path: fit-result.json
+          retention-days: 14
 
       - name: Print errors on failure
         if: failure()
@@ -162,7 +203,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quartus-logs
+          name: quartus-logs${{ matrix.seed && format('-seed{0}', matrix.seed) || '' }}
           path: |
             quartus_build.log
             quartus_timing_details.log
@@ -183,9 +224,35 @@ jobs:
         if: ${{ !cancelled() && hashFiles('output_files/NGage.rbf') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: NGage-rbf-${{ steps.rbf.outputs.label || 'unverified' }}
+          name: NGage-rbf-${{ steps.rbf.outputs.label || 'unverified' }}${{ matrix.seed && format('-seed{0}', matrix.seed) || '' }}
           path: |
             output_files/NGage.rbf
             build-info.txt
           if-no-files-found: error
           retention-days: 14
+
+  # One table for a pull request's builds, on the run's summary page. It is
+  # the check that fails when a build has no figures to show.
+  results:
+    name: timing results
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fit-result-seed*
+          path: results
+
+      - name: Results table
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "## NGage build of ${HEAD_SHA:0:7}"
+            echo
+            python3 tools/ci_summary.py table results
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -65,6 +65,12 @@ part of the core, see below).
   Negative setup, hold, recovery or removal slack at any analyzed corner
   fails the job. The RBF and available Quartus outputs and reports are
   uploaded even when the timing check fails.
+- A pull request that changes the design, the timing scripts or the
+  workflow is built by itself with four seeds (5, 13, 40 and 80). The run's
+  summary page, reached from the pull request's checks, shows their figures
+  in one table (`tools/ci_summary.py`). There a negative slack is a figure,
+  not a failed check: a job fails only when the build itself does. A newer
+  push stops the builds of the push before it.
 - `./deploy.sh [host]` copies `output_files/NGage.rbf` to a MiSTer (default
   `root@mister`) and loads it.
 
