@@ -11,9 +11,9 @@ and the best seed by the worse of the two slow corners. It exits 1 when
 there is no build to show or one has no setup slack.
 .github/workflows/ci_build.yml runs both for a pull request's builds.
 
-The build date is part of the logic (the menu's version string), so a
-seed's figures hold for the day it was built on: compare trees on builds of
-the same day (docs/BUILDING.md).
+The menu's version string (rtl/version.vh) is part of the logic, so a
+seed's figures hold for one version date: with the same date, builds of
+different days compare (docs/BUILDING.md).
 """
 import json
 import re
@@ -102,7 +102,7 @@ def table(folder):
               f'104 MHz met by {met} of {len(rows)} builds.')
         print()
     print('Slack in ns; failing endpoints and total negative slack at slow 100C. '
-          "A seed's figures hold for the build date only, so compare with builds of the same day. "
+          "A seed's figures hold for one version date (rtl/version.vh): builds with the same date compare, whatever day they ran. "
           "Each seed's RBF and reports are in the run's artifacts.")
     return 0 if len(timed) == len(rows) else 1
 

@@ -39,19 +39,21 @@ The project is an ordinary MiSTer one. Open `NGage.qpf` in Quartus Prime
 17.0.2 (the Lite edition is enough) and compile it, or run
 `quartus_sh --flow compile NGage` in the repository root. The core is
 `output_files/NGage.rbf`. Nothing else is needed: a fresh clone compiled this
-way on the release's date gives the released file bit for bit (the date is
-part of the core, see below).
+way gives the released file bit for bit, on any day (see below).
 
 - **The core does not meet its 104 MHz constraint yet.** Quartus finishes the
   compile without errors and with the critical warning "Timing requirements
   not met". The released build of 2026-12-02 has a worst setup slack of
   -1.38 ns with the fitter seed in `NGage.qsf` (`SEED`), the best of forty
   seeds, which gave -1.4 to -2.8 ns. The released core runs on the board.
-- A build is reproducible: the same source, seed and date give the same RBF.
-  The date (UTC) is the core's version string and part of the logic, so
-  another day's build is another file and can fit differently: the release
-  before, built again a day later with its own seed, went from -1.48 to
-  -1.65 ns.
+- A build is reproducible: the same source and seed give the same RBF on
+  any day. The menu's version string is the release's date in
+  `rtl/version.vh`, set by hand when a release's seeds are swept, and not
+  the day of the build. It is part of the logic: a core that took the
+  build's date fitted differently from one day to the next (a release
+  built again a day later with its own seed went from -1.48 to -1.65 ns).
+  The framework still writes `build_id.v` before each compile; nothing
+  reads it.
 - `./build.sh` is optional, for a build server: it copies the tree to a Linux
   machine over ssh, runs the same compile there in Docker (image
   `theypsilon/quartus-lite-c5:17.0.2.docker0`) and fetches the core and the
