@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// F3 loads CS0 (16 MiB) and F4 loads CS1 (8 MiB): the N-Gage QD's two
-// flash chips. A file of another length is refused (size_error) and its
-// chip counts as not loaded, which keeps the CPU in reset. (Until
-// 2026-12-07 an 8 MiB and a 16 MiB file chose the original N-Gage's
-// layout of three chips; the core is a QD's alone now.)
+// F3 loads CS0. F4 loads CS1 followed by CS2 for NEM-4. The ROM lengths
+// select the flash layout. Keep the CPU in reset until both lengths agree.
 module ddram_loader #(
 	parameter logic [28:0] CS0_BASE = 29'h0620_0000,   // 0x31000000 / 8
 	parameter logic [28:0] CS1_BASE = 29'h0640_0000    // 0x32000000 / 8
@@ -29,21 +26,25 @@ module ddram_loader #(
 	output logic        ddram_we,
 	output logic        ddram_rd,
 
-	output logic  [1:0] loaded
+	output logic  [1:0] loaded,
+	output logic        profile_match,
+	output logic        nem4
 );
 	localparam logic [26:0] CHIP_BYTES = 27'h080_0000;
 	wire is_cs0 = ioctl_index[5:0] == 6'd3;
 	wire is_cs1 = ioctl_index[5:0] == 6'd4;
-	wire in_range = ioctl_addr < (is_cs0 ? CHIP_BYTES << 1 : CHIP_BYTES);
+	wire in_range = ioctl_addr < (CHIP_BYTES << 1);
 	wire protected_word = is_cs1 && preserve_c &&
 	                      ioctl_addr >= (CHIP_BYTES >> 1) && ioctl_addr < CHIP_BYTES;
 
 	logic dl_q, too_large;
 	logic [1:0] chip;
 	logic [26:0] last_addr;
+	logic second_pair;
 
-	// the file that ended was the whole chip: CS0 two chip sizes, CS1 one
-	wire whole = last_addr == (chip[0] ? CHIP_BYTES << 1 : CHIP_BYTES) - 27'd2;
+	wire one_chip = last_addr == CHIP_BYTES - 27'd2;
+	wire two_chips = last_addr == (CHIP_BYTES << 1) - 27'd2;
+	assign profile_match = nem4 == second_pair;
 
 	assign ddram_burstcnt = 8'd1;
 	assign ddram_rd = 1'b0;
@@ -71,13 +72,23 @@ module ddram_loader #(
 			end
 		end
 		if (!ioctl_download && dl_q) begin
-			if (!too_large && whole) loaded <= loaded | chip;
-			else size_error <= 1'b1;
+			if (!too_large && (one_chip || two_chips)) begin
+				loaded <= loaded | chip;
+				if (chip[0]) begin
+					nem4 <= one_chip;
+					size_error <= loaded[1] && one_chip != second_pair;
+				end else begin
+					second_pair <= two_chips;
+					size_error <= loaded[0] && nem4 != two_chips;
+				end
+			end else size_error <= 1'b1;
 		end
 
 		if (reset) begin
 			ddram_we <= 1'b0;
 			loaded <= 2'b00;
+			nem4 <= 1'b0;
+			second_pair <= 1'b0;
 			dl_q <= 1'b0;
 		end
 	end
