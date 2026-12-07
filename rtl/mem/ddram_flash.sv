@@ -6,8 +6,7 @@
 // (flat/Phoenix writes and single-beat version-check reads) on the same port.
 //
 // Reads go through a direct-mapped read cache in block RAM (LINES of
-// 8 << LINE_LOG2 bytes, 1024 x 32 bytes = 32 KB by default, in M10K; 4096 lines,
-// 128 KB, until 2026-12-07: a trial of what the smaller cache gives the fit) and a one-beat
+// 8 << LINE_LOG2 bytes, 4096 x 32 bytes = 128 KB by default, in M10K) and a one-beat
 // buffer per chip in registers:
 //   * the chip's last 8-byte beat answers a read in the clock it is asked
 //     (sequential fetches hit it three times in four);
@@ -76,7 +75,7 @@ module ddram_flash #(
 	parameter int          CS0_AW     = 23,
 	parameter int          CS1_AW     = 22,
 	parameter int          LINE_LOG2  = 2,               // 8-byte beats a line
-	parameter int          LINES_LOG2 = 10              // 1024 x 32 bytes = 32 KB
+	parameter int          LINES_LOG2 = 12              // 4096 x 32 bytes = 128 KB
 ) (
 	input  logic              clk,
 	input  logic              reset,
