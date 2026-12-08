@@ -99,10 +99,6 @@ input   logic                      i_writebuffer_en,
 input   logic                      i_bufferable, i_swp,
 input   logic                      i_post_full,
 output  logic                      o_post_push,
-// ARM925T: o_post_push for either answer of the physical-synonym comparison,
-// and that comparison: o_post_push is o_victim_alias ? o_post_push_alias1 :
-// o_post_push_alias0. The bus arbitration takes the comparison last.
-output  logic                      o_post_push_alias0, o_post_push_alias1, o_victim_alias,
 input   logic                      i_cache_inv,
 input   logic                      i_cache_clean,
 
@@ -333,13 +329,6 @@ wire post_writeback = i_writebuffer_en && i_cache_en && i_cacheable && !i_wt &&
 wire post_eligible = i_wr && (post_stream || post_writeback);
 assign o_post_push = state_ff[IDLE] && post_eligible && !i_post_full &&
                     !i_align_fault && !i_fault && !i_busy;
-wire post_base    = state_ff[IDLE] && i_wr && !i_post_full &&
-                    !i_align_fault && !i_fault && !i_busy;
-wire post_wb_base = i_writebuffer_en && i_cache_en && i_cacheable && !i_wt && !i_cache_hit;
-assign o_post_push_alias0 = post_base && (post_stream || post_wb_base);
-assign o_post_push_alias1 = post_base && (post_stream ||
-                            (post_wb_base && !(i_cache_tag_valid && cache_dirty)));
-assign o_victim_alias     = victim_alias;
 // A VIVT synonym that replaces the same physical line must read the dirty
 // bytes after cleaning them. Retain the old order in that exceptional case.
 assign victim_alias = i_phy_addr[31:$clog2(CACHE_LINE)] == i_cache_tag[`ARM925T_CACHE_TAG__PA];

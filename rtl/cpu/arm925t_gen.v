@@ -3828,9 +3828,6 @@ module arm925t_dcache_fsm (
 	i_swp,
 	i_post_full,
 	o_post_push,
-	o_post_push_alias0,
-	o_post_push_alias1,
-	o_victim_alias,
 	i_cache_inv,
 	i_cache_clean,
 	o_cache_inv_done,
@@ -3938,9 +3935,6 @@ module arm925t_dcache_fsm (
 	input wire i_swp;
 	input wire i_post_full;
 	output wire o_post_push;
-	output wire o_post_push_alias0;
-	output wire o_post_push_alias1;
-	output wire o_victim_alias;
 	input wire i_cache_inv;
 	input wire i_cache_clean;
 	output reg o_cache_inv_done;
@@ -4447,11 +4441,6 @@ module arm925t_dcache_fsm (
 	wire post_writeback = ((((i_writebuffer_en && i_cache_en) && i_cacheable) && !i_wt) && !i_cache_hit) && !((i_cache_tag_valid && cache_dirty) && victim_alias);
 	wire post_eligible = i_wr && (post_stream || post_writeback);
 	assign o_post_push = ((((state_ff[IDLE] && post_eligible) && !i_post_full) && !i_align_fault) && !i_fault) && !i_busy;
-	wire post_base = ((((state_ff[IDLE] && i_wr) && !i_post_full) && !i_align_fault) && !i_fault) && !i_busy;
-	wire post_wb_base = (((i_writebuffer_en && i_cache_en) && i_cacheable) && !i_wt) && !i_cache_hit;
-	assign o_post_push_alias0 = post_base && (post_stream || post_wb_base);
-	assign o_post_push_alias1 = post_base && (post_stream || (post_wb_base && !(i_cache_tag_valid && cache_dirty)));
-	assign o_victim_alias = victim_alias;
 	assign victim_alias = i_phy_addr[31:$clog2(CACHE_LINE)] == i_cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1];
 	always @(posedge i_clk)
 		if (state_ff[IDLE])
@@ -5356,6 +5345,7 @@ module arm925t_dcache (
 	localparam [3:0] SELECT_POST = 4'b1000;
 	wire [3:0] wb_stb;
 	wire [3:0] wb_cyc;
+	wire [3:0] eligible_cyc;
 	wire [3:0] wb_wen;
 	wire [3:0] wb_sel [3:0];
 	wire [31:0] wb_dat [3:0];
@@ -5442,9 +5432,6 @@ module arm925t_dcache (
 	assign unused = |{wb_err[1]};
 	wire post_full;
 	wire post_push;
-	wire post_push_a0;
-	wire post_push_a1;
-	wire victim_alias_live;
 	wire victim_writeback_busy;
 	arm925t_dcache_fsm #(
 		.CACHE_SIZE(CACHE_SIZE),
@@ -5481,9 +5468,6 @@ module arm925t_dcache (
 		.i_swp(i_swp),
 		.i_post_full(post_full),
 		.o_post_push(post_push),
-		.o_post_push_alias0(post_push_a0),
-		.o_post_push_alias1(post_push_a1),
-		.o_victim_alias(victim_alias_live),
 		.i_cache_inv(i_cache_inv_req),
 		.i_cache_clean(i_cache_clean_req),
 		.o_cache_inv_done(o_cache_inv_done),
@@ -5559,8 +5543,7 @@ module arm925t_dcache (
 	);
 	wire post_busy;
 	assign o_writeback_busy = victim_writeback_busy || post_busy;
-	wire [3:0] elig_quiet = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy}}};
-	wire [3:0] elig_push = {wb_cyc[3], 3'b000};
+	assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy && !post_push}}};
 	assign wb_stb[3] = wb_cyc[3];
 	assign wb_wen[3] = 1'b1;
 	assign wb_cti[3] = CTI_EOB;
@@ -5816,34 +5799,19 @@ module arm925t_dcache (
 			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
-	wire bus_free = (!o_wb_stb || i_wb_ack) || i_wb_err;
-	function automatic [3:0] grant;
-		input reg [3:0] elig;
-		input reg [3:0] hold;
-		casez (elig)
-			4'b1zzz: grant = SELECT_POST;
-			4'b01zz: grant = SELECT_TLB;
-			4'b001z: grant = SELECT_TAG;
-			4'b0001: grant = SELECT_CCH;
-			default: grant = hold;
-		endcase
-	endfunction
-	function automatic strobe;
-		input reg [3:0] e;
-		input reg [3:0] s;
-		strobe = (((e[3] && s[3]) || ((!e[3] && e[2]) && s[2])) || (((!e[3] && !e[2]) && e[1]) && s[1])) || ((((!e[3] && !e[2]) && !e[1]) && e[0]) && s[0]);
-	endfunction
-	(* keep *) wire [3:0] state_quiet = (bus_free ? grant(elig_quiet, state_ff) : state_ff);
-	(* keep *) wire [3:0] state_push = (bus_free ? grant(elig_push, state_ff) : state_ff);
-	(* keep *) wire cyc_quiet = (bus_free ? |elig_quiet : |(state_ff & wb_cyc));
-	(* keep *) wire cyc_push = (bus_free ? |elig_push : |(state_ff & wb_cyc));
-	(* keep *) wire stb_quiet = (bus_free ? strobe(elig_quiet, wb_stb) : |(state_ff & wb_stb));
-	(* keep *) wire stb_push = (bus_free ? strobe(elig_push, wb_stb) : |(state_ff & wb_stb));
-	wire push_sel = (victim_alias_live ? post_push_a1 : post_push_a0);
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		state_nxt = (push_sel ? state_push : state_quiet);
+		if (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)))
+			casez (eligible_cyc)
+				4'b1zzz: state_nxt = SELECT_POST;
+				4'b01zz: state_nxt = SELECT_TLB;
+				4'b001z: state_nxt = SELECT_TAG;
+				4'b0001: state_nxt = SELECT_CCH;
+				default: state_nxt = state_ff;
+			endcase
+		else
+			state_nxt = state_ff;
 	end
 	always @(*) begin
 		if (_sv2v_0)
@@ -5856,8 +5824,8 @@ module arm925t_dcache (
 			default: {wb_err, wb_ack} = {8 {1'bx}};
 		endcase
 	end
-	assign o_wb_cyc_nxt = (push_sel ? cyc_push : cyc_quiet);
-	assign o_wb_stb_nxt = (push_sel ? stb_push : stb_quiet);
+	assign o_wb_cyc_nxt = (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ? |eligible_cyc : |(state_ff & wb_cyc));
+	assign o_wb_stb_nxt = ((!o_wb_stb || i_wb_ack) || i_wb_err ? (((eligible_cyc[3] && wb_stb[3]) || ((!eligible_cyc[3] && eligible_cyc[2]) && wb_stb[2])) || (((!eligible_cyc[3] && !eligible_cyc[2]) && eligible_cyc[1]) && wb_stb[1])) || ((((!eligible_cyc[3] && !eligible_cyc[2]) && !eligible_cyc[1]) && eligible_cyc[0]) && wb_stb[0]) : |(state_ff & wb_stb));
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -11726,7 +11694,6 @@ module arm925t_tlb_check (
 	o_walk,
 	o_walk_va,
 	o_fsr,
-	o_fsr_any,
 	o_far,
 	o_cacheable,
 	o_bufferable,
@@ -11763,7 +11730,6 @@ module arm925t_tlb_check (
 	output reg o_walk;
 	output reg [31:0] o_walk_va;
 	output reg [7:0] o_fsr;
-	(* dont_retime *) output reg o_fsr_any;
 	output reg [31:0] o_far;
 	output reg o_cacheable;
 	output reg o_bufferable;
@@ -12030,7 +11996,6 @@ module arm925t_tlb_check (
 	always @(posedge i_clk)
 		if (i_clkena) begin
 			o_fsr <= fsr_nxt;
-			o_fsr_any <= |fsr_nxt[3:0];
 			o_far <= far_nxt;
 			o_phy_addr <= phy_addr_nxt;
 			o_walk <= walk_nxt;
@@ -12197,7 +12162,6 @@ module arm925t_tlb_fsm (
 	i_walk,
 	i_walk_go,
 	i_fsr,
-	i_fsr_any,
 	i_far,
 	i_cacheable,
 	i_phy_addr,
@@ -12247,7 +12211,6 @@ module arm925t_tlb_fsm (
 	input wire i_walk;
 	input wire i_walk_go;
 	input wire [7:0] i_fsr;
-	input wire i_fsr_any;
 	input wire [31:0] i_far;
 	input wire i_cacheable;
 	input wire [31:0] i_phy_addr;
@@ -12515,7 +12478,7 @@ module arm925t_tlb_fsm (
 	assign o_busy = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
 	assign fault_match = (walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ? i_far[31:20] == address[31:20] : i_far[31:10] == address[31:10]);
 	assign walk_fault = ((((state_ff[TRANSLATION_FAULT] && i_mmu_en) && !i_inv) && i_idle) && i_walk) && fault_match;
-	assign o_fault = (examine_fsr & i_fsr_any) || walk_fault;
+	assign o_fault = (examine_fsr & |i_fsr[3:0]) || walk_fault;
 	assign o_fsr = (walk_fault ? walk_fault_fsr : (o_fault ? i_fsr : 'd0));
 	assign o_far = (o_fault ? i_far : 'd0);
 	assign dac_nxt = (state_ff[FETCH_L1_DESC] ? (dff[1:0] == PAGE_ID ? dff[8:5] : (dff[1:0] == FINE_ID ? dff[8:5] : dac_ff)) : dac_ff);
@@ -12952,7 +12915,6 @@ module arm925t_tlb (
 	end
 	wire walk_go = CHECK_WALK || (((walk_ok_q1 && walk_ok_q2) && !answered_q) && i_access);
 	wire [7:0] fsr;
-	wire fsr_any;
 	wire [31:0] far;
 	wire cacheable;
 	wire wt;
@@ -13202,7 +13164,6 @@ module arm925t_tlb (
 		.o_hit_ok(o_hit_ok),
 		.o_hit_ok_short(o_hit_ok_short),
 		.o_fsr(fsr),
-		.o_fsr_any(fsr_any),
 		.o_far(far),
 		.o_cacheable(cacheable),
 		.o_wt(wt),
@@ -13223,7 +13184,6 @@ module arm925t_tlb (
 		.i_walk(walk && !check_stale),
 		.i_walk_go(walk_go),
 		.i_fsr(fsr),
-		.i_fsr_any(fsr_any),
 		.i_far(far),
 		.i_cacheable(cacheable),
 		.i_phy_addr(phy_addr),

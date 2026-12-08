@@ -12789,3 +12789,18 @@ best -1.692 ns, -1.945 on average, 2,773 failing endpoints, against
 -1.311, -1.702 and 2,040 without the region. As on 2026-11-09 and
 2026-11-16, a region takes the fitter's freedom and gives nothing back.
 
+**Three cuts at once, measured: worse; the two in the D-cache taken off.**
+Ten seeds of `7add70c` (the held decodes, the line buffer, the D-cache's
+fault bit and its arbitration, no scaler switch): best -1.594 ns, -2.159
+on average, 2,833 failing endpoints, against -1.221, -1.669 and 1,858
+for the same tree with the held decodes alone (`fit/no-nn`). The paths
+from the D-TLB's `o_phy_addr` went from 27 failing endpoints a fit to 228
+(88 of them into the store queue, where there had been none), and from
+its `o_hit_ok` registers from 88 to 304; those from `o_fsr` fell from 81
+to 34, as the fault bit meant them to. In the path traced the
+arbitration's rewrite saved no level: the synonym comparison still went
+through `push_sel`, the next strobe and the merger's select, nine levels
+as before, now with the comparison feeding two cones. Both D-cache
+changes are reverted (713e3b8) and the line buffer and the fault bit go
+through ten seeds each on their own. Lesson kept: one cut a build.
+

@@ -74,9 +74,6 @@ output logic                            o_hit_ok,       // ARM925T: translated, 
 output logic                            o_walk,         // Signal page walk.
 output logic [31:0]                     o_walk_va,      // ARM925T: the address o_walk is for.
 output logic [7:0]                      o_fsr,          // FSR. 0 means all OK.
-// ARM925T: |o_fsr[3:0] as a register of its own, loaded with o_fsr from the
-// same value: the fault starts at one flop, not behind an OR of four.
-(* dont_retime *) output logic          o_fsr_any,
 output logic [31:0]                     o_far,          // Fault Address Register.
 output logic                            o_cacheable,    // Cacheble stats of the PTE.
 output logic                            o_bufferable,
@@ -139,7 +136,6 @@ logic walk_nxt, cacheable_nxt, wt_nxt, bufferable_nxt, dummy_nxt;
 always_ff @(posedge i_clk)
         if (i_clkena) begin
                 o_fsr <= fsr_nxt;
-                o_fsr_any <= |fsr_nxt[3:0];
                 o_far <= far_nxt;
                 o_phy_addr <= phy_addr_nxt;
                 o_walk <= walk_nxt;
