@@ -1007,12 +1007,36 @@ module arm925t_cache_tag_ram (
 					valid_live <= 1'sb0;
 				else if (pend_en && pend_sel[w])
 					valid_live[pend_addr[SET_W - 1:VG_W]] <= 1'b1;
-				if ((!i_hold || tag_ram_clear) || line_clear) begin
+				if ((!i_hold || tag_ram_clear) || line_clear)
 					valid_read_bit <= rd_set[VG_W - 1:0];
-					valid_live_q <= valid_live[rd_set[SET_W - 1:VG_W]];
+			end
+			if (TRACK_DIRTY && (SET_W > (VG_W + 2))) begin : g_live_banks
+				(* dont_retime *) reg [3:0] live_bank_q;
+				genvar _gv_bank_1;
+				for (_gv_bank_1 = 0; _gv_bank_1 < 4; _gv_bank_1 = _gv_bank_1 + 1) begin : g_bank
+					localparam bank = _gv_bank_1;
+					wire [(LINES / (4 * VALID_GROUP)) - 1:0] live_bank;
+					genvar _gv_group_1;
+					for (_gv_group_1 = 0; _gv_group_1 < (LINES / (4 * VALID_GROUP)); _gv_group_1 = _gv_group_1 + 1) begin : g_group
+						localparam group = _gv_group_1;
+						assign live_bank[group] = valid_live[(4 * group) + bank];
+					end
+					always @(posedge i_clk)
+						if (i_reset)
+							live_bank_q[bank] <= 1'b0;
+						else if ((!i_hold || tag_ram_clear) || line_clear)
+							live_bank_q[bank] <= live_bank[rd_set[SET_W - 1:VG_W + 2]];
 				end
-				if (i_reset)
-					valid_live_q <= 1'b0;
+				wire [1:1] sv2v_tmp_F076B;
+				assign sv2v_tmp_F076B = live_bank_q[meta_v_read[VG_W+:2]];
+				always @(*) valid_live_q = sv2v_tmp_F076B;
+			end
+			else begin : g_live_single
+				always @(posedge i_clk)
+					if (i_reset)
+						valid_live_q <= 1'b0;
+					else if ((!i_hold || tag_ram_clear) || line_clear)
+						valid_live_q <= valid_live[rd_set[SET_W - 1:VG_W]];
 			end
 			wire [VALID_GROUP - 1:0] valid_lane_we;
 			wire [VALID_GROUP - 1:0] valid_lane_wd;
