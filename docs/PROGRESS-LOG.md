@@ -12804,3 +12804,28 @@ as before, now with the comparison feeding two cones. Both D-cache
 changes are reverted (713e3b8) and the line buffer and the fault bit go
 through ten seeds each on their own. Lesson kept: one cut a build.
 
+**The line buffer and the fault bit, each on its own: no gain; both off.**
+Ten seeds each on the tree with the held decodes and no scaler switch
+(best -1.221 ns, -1.669 on average, 1,858 failing endpoints):
+
+| Tree | Best | Average | Failing endpoints a fit |
+|---|---|---|---|
+| with the line buffer change (`3df913c`) | -1.397 ns (seed 50) | -1.859 ns | 2,372 |
+| with it and the fault bit (`fit/fsr`) | -1.393 ns (seed 5) | -1.813 ns | 2,110 |
+
+Each took its own paths away and neither made the fits better; a tenth
+or two of a nanosecond on a ten-seed average is also what one netlist
+differs from another by with nothing meant (the log of 2026-12-02). The
+branch keeps the best tree measured: the held decodes, without the
+scaler's switch. What moved the fits tonight was the one change that took
+some 700 failing endpoints a fit away; cuts of a few dozen endpoints do
+not show, and the ones that added a late signal's fan-out (decode's class
+behind the expander, the arbitration's two cones) cost a third to a half
+of a nanosecond. Left for a later pass, in order of what they carry: the
+memory bus's front end (the address through the arbiter's multiplexer
+into upp_bus's decode, some 450 failing endpoints a fit over three
+groups), which wants a registered first clock, one clock more a bus
+access and so no exact change; the D-TLB check's outputs into the
+D-cache's control; decode's classifier for Thumb words beside the
+expander.
+

@@ -487,15 +487,6 @@ module upp_bus #(
 			lb[sdr_rword]   <= sdr_rdata;
 			lb_v[sdr_rword] <= 1'b1;
 		end
-		// The read-ahead line's words go into the line buffer in EVERY idle
-		// clock, not only in the one that accepts a fill of that line: the
-		// buffer's words are read under lb_v alone (tb_have), and every
-		// accepted SDRAM read sets lb_v anew (all four for the line, none
-		// otherwise), so what the buffer holds while idle is never read. In
-		// the accepting clock it takes pb as before. This keeps the address
-		// comparison (pb_hit, behind the arbiter's multiplexer) out of the
-		// load enable of these 128 registers; it stays in lb_v's four.
-		if (state == S_IDLE) for (int i = 0; i < 4; i++) lb[i] <= pb[i];
 		if (sdr_rvalid && !lb_in) pb[sdr_rword] <= sdr_rdata;
 
 		// flash: wide line read in read-array mode
@@ -659,8 +650,8 @@ module upp_bus #(
 									sdr_we   <= 1'b0;
 									state    <= S_SDR_RD;
 									if (pb_hit) begin
-										// the read-ahead line is this fill: the
-										// line buffer has its words (see lb)
+										// the read-ahead line is this fill
+										for (int i = 0; i < 4; i++) lb[i] <= pb[i];
 										lb_v <= 4'b1111;
 									end else begin
 										lb_v     <= 4'b0000;
