@@ -650,11 +650,32 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         always_ff @(posedge i_clk) begin
                 if (i_reset || tag_ram_clear || !i_cache_en) valid_live <= '0;
                 else if (pend_en && pend_sel[w]) valid_live[pend_addr[SET_W-1:VG_W]] <= 1'b1;
-                if (!i_hold || tag_ram_clear || line_clear) begin
+                if (!i_hold || tag_ram_clear || line_clear)
                         valid_read_bit <= rd_set[VG_W-1:0];
-                        valid_live_q <= valid_live[rd_set[SET_W-1:VG_W]];
+        end
+        if (TRACK_DIRTY && SET_W > VG_W + 2) begin : g_live_banks
+                // Read four interleaved groups at the RAM edge. The
+                // captured set chooses the final bank alongside the RAM
+                // lanes, taking its low address bits off the wide read mux.
+                (* dont_retime *) logic [3:0] live_bank_q;
+                for (genvar bank=0; bank<4; bank++) begin : g_bank
+                        wire [LINES/(4*VALID_GROUP)-1:0] live_bank;
+                        for (genvar group=0; group<LINES/(4*VALID_GROUP); group++) begin : g_group
+                                assign live_bank[group] = valid_live[4*group + bank];
+                        end
+                        always_ff @(posedge i_clk) begin
+                                if (i_reset) live_bank_q[bank] <= 1'b0;
+                                else if (!i_hold || tag_ram_clear || line_clear)
+                                        live_bank_q[bank] <= live_bank[rd_set[SET_W-1:VG_W+2]];
+                        end
                 end
-                if (i_reset) valid_live_q <= 1'b0;
+                assign valid_live_q = live_bank_q[meta_v_read[VG_W +: 2]];
+        end else begin : g_live_single
+                always_ff @(posedge i_clk) begin
+                        if (i_reset) valid_live_q <= 1'b0;
+                        else if (!i_hold || tag_ram_clear || line_clear)
+                                valid_live_q <= valid_live[rd_set[SET_W-1:VG_W]];
+                end
         end
         logic [VALID_GROUP-1:0] valid_lane_we, valid_lane_wd, valid_lane_q;
         if (1) begin : g_valid_lanes
