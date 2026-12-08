@@ -147,7 +147,7 @@ localparam [3:0] SELECT_TLB = 4'b0100;
 localparam [3:0] SELECT_POST = 4'b1000;
 
 logic [3:0]                      wb_stb;
-logic [3:0]                      wb_cyc, eligible_cyc;
+logic [3:0]                      wb_cyc;
 logic [3:0]                      wb_wen;
 logic [3:0]                      wb_sel [3:0];
 logic [31:0]                     wb_dat [3:0];
@@ -260,6 +260,9 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .i_swp                  (i_swp),
         .i_post_full            (post_full),
         .o_post_push            (post_push),
+        .o_post_push_alias0     (post_push_a0),
+        .o_post_push_alias1     (post_push_a1),
+        .o_victim_alias         (victim_alias_live),
         .i_cache_inv            (i_cache_inv_req),
         .i_cache_clean          (i_cache_clean_req),
         .o_cache_inv_done       (o_cache_inv_done),
@@ -342,8 +345,15 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
 // no later fill, page-table read or maintenance write may pass them. An
 // already launched bus beat is held to completion by the existing arbiter.
 logic post_push, post_full, post_busy, victim_writeback_busy;
+logic post_push_a0, post_push_a1, victim_alias_live;
 assign o_writeback_busy = victim_writeback_busy || post_busy;
-assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy && !post_push}}};
+// The managers that may take the bus: all four, the other three only with
+// no buffered store waiting and none pushed in this clock. The push is the
+// last thing known in a clock (it waits for the physical-synonym comparison
+// of the address that has just arrived), so both cases are worked out in
+// full and the push chooses between them at the end (push_sel below).
+wire [3:0] elig_quiet = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy}}};   // no store pushed in this clock
+wire [3:0] elig_push  = {wb_cyc[3], 3'b000};                          // one pushed in this clock
 assign wb_stb[3] = wb_cyc[3];
 assign wb_wen[3] = 1'b1;
 assign wb_cti[3] = CTI_EOB;
@@ -602,25 +612,39 @@ begin
         end
 end
 
-// Next state logic.
-always_comb
-begin
-        // Change state only if strobe is inactive or strobe has just completed.
-        if ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) )
-        begin
-                casez(eligible_cyc)
-                4'b1??? : state_nxt = SELECT_POST;
-                4'b01?? : state_nxt = SELECT_TLB;
-                4'b001? : state_nxt = SELECT_TAG;
-                4'b0001 : state_nxt = SELECT_CCH;
-                default: state_nxt = state_ff;
-                endcase
-        end
-        else
-        begin
-            state_nxt = state_ff;
-        end
-end
+// Next state logic: the manager of highest priority when the bus may change
+// hands (the strobe inactive or just completed), else the present one.
+wire bus_free = !o_wb_stb || i_wb_ack || i_wb_err;
+function automatic logic [3:0] grant(input logic [3:0] elig, input logic [3:0] hold);
+        casez(elig)
+        4'b1??? : grant = SELECT_POST;
+        4'b01?? : grant = SELECT_TLB;
+        4'b001? : grant = SELECT_TAG;
+        4'b0001 : grant = SELECT_CCH;
+        default: grant = hold;
+        endcase
+endfunction
+// The selected manager's strobe, alongside the arbitration: a new request
+// keeps the POST > TLB > tag > cache priority even if a manager's CYC and
+// STB differ.
+function automatic logic strobe(input logic [3:0] e, input logic [3:0] s);
+        strobe = (e[3] && s[3]) ||
+                 (!e[3] && e[2] && s[2]) ||
+                 (!e[3] && !e[2] && e[1] && s[1]) ||
+                 (!e[3] && !e[2] && !e[1] && e[0] && s[0]);
+endfunction
+(* keep *) wire [3:0] state_quiet = bus_free ? grant(elig_quiet, state_ff) : state_ff;
+(* keep *) wire [3:0] state_push  = bus_free ? grant(elig_push,  state_ff) : state_ff;
+// ARM925T: the next CYC is any eligible manager's when the bus may change
+// hands, else the current manager's: the value the mux below would give,
+// since the manager the priority select chooses has CYC whenever any has.
+(* keep *) wire cyc_quiet = bus_free ? (|elig_quiet) : (|(state_ff & wb_cyc));
+(* keep *) wire cyc_push  = bus_free ? (|elig_push)  : (|(state_ff & wb_cyc));
+(* keep *) wire stb_quiet = bus_free ? strobe(elig_quiet, wb_stb) : (|(state_ff & wb_stb));
+(* keep *) wire stb_push  = bus_free ? strobe(elig_push,  wb_stb) : (|(state_ff & wb_stb));
+// post_push itself, with the synonym comparison as the last choice.
+wire push_sel = victim_alias_live ? post_push_a1 : post_push_a0;
+always_comb state_nxt = push_sel ? state_push : state_quiet;
 
 // Route ACKs to respective managers.
 always_comb
@@ -634,24 +658,8 @@ begin
         endcase
 end
 
-//
-// ARM925T: the next CYC is any manager's when the bus may change hands
-// (the condition the state machine uses), else the current manager's: the
-// value the mux below would give, since the manager the priority select
-// chooses has CYC whenever any has; one level after the acknowledge
-// instead of through the select (timing).
-//
-assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ) ? (|eligible_cyc) : (|(state_ff & wb_cyc));
-
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = (!o_wb_stb || i_wb_ack || i_wb_err) ?
-        ((eligible_cyc[3] && wb_stb[3]) ||
-         (!eligible_cyc[3] && eligible_cyc[2] && wb_stb[2]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && eligible_cyc[1] && wb_stb[1]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && !eligible_cyc[1] && eligible_cyc[0] && wb_stb[0])) :
-        (|(state_ff & wb_stb));
+assign o_wb_cyc_nxt = push_sel ? cyc_push : cyc_quiet;
+assign o_wb_stb_nxt = push_sel ? stb_push : stb_quiet;
 
 // Combo signals for external MUXing.
 always_comb
