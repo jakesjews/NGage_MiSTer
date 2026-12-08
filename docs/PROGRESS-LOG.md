@@ -12778,3 +12778,14 @@ has just arrived) as the last choice. Both exact: CPU suite 360 of 360
 with every pinned clock count as before, unit benches, `make test`, the
 two reference benches.
 
+**Placement by clock region, a third time: no.** In the fits 92 % of the
+failing register pairs lie in two different spine clock regions
+(boundaries at X 25, 45, 67 and Y 19, 37, 59) and are charged about
+0.4 ns more clock skew than a pair inside one; the D-cache's state
+machine alone is spread over five. Trial `fit/p1` on `e225a80`: the
+D-cache's state machine, the D-TLB's check and the bus merger confined to
+one region (X 45..66, Y 19..36; `CUSTOM_REGION`, 2,900 cells). Ten seeds:
+best -1.692 ns, -1.945 on average, 2,773 failing endpoints, against
+-1.311, -1.702 and 2,040 without the region. As on 2026-11-09 and
+2026-11-16, a region takes the fitter's freedom and gives nothing back.
+
