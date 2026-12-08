@@ -18,8 +18,9 @@ data waits and reports cycles per unit of work.
 ## Run
 
 Use Python 3 with Unicorn and Pillow 12.1 or later, the GNU ARM cross toolchain
-(`arm-none-eabi-gcc`, `ld`, `objcopy`, and `nm`), and the locally
-installed `jotego/simulator:arm64` Docker image. The container runs offline
+(`arm-none-eabi-gcc`, `ld`, `objcopy`, and `nm`), and Docker. The runner
+uses the Verilator project's image (`verilator/verilator:v5.054`, published
+for x86 and ARM hosts) and fetches it on first use. The container runs offline
 with the selected RTL and testbench copied to the run directory. Proprietary
 inputs are supplied from local dumps and stay out of Git.
 
@@ -43,12 +44,10 @@ python3 sim/cpu/payload-bench/run.py --name baseline \
   --rom /path/to/core.bin --spmark-dir /path/to/SPMark --fixtures /path/to/games
 ```
 
-The default is all 15 workloads at `0:0` and `2:9` code:data extra waits
-with Real caches (16 KiB I-cache and 8 KiB D-cache). Use repeatable
+The default is all 15 workloads at `0:0` and `2:9` code:data extra waits.
+The CPU has one cache size, 32 KiB each for code and data. Use repeatable
 `--case` and `--profile` options for a smaller run. For example, use
 `--case fill16_tail --profile 0:0` with the ROM and SPMark directory.
-Use `--cache real --cache 32k` to measure both cache geometries in the
-same run.
 
 Before measuring an SV change, update the generated CPU with
 `make cpu-gen`. The runner measures the generated source selected by the
@@ -67,8 +66,7 @@ Thumb BL suffix accounting.
 Repeat the command with a new name and add
 `--baseline build/cpu-payload/baseline/result.json` to print per-workload
 cycle and throughput changes. The two runs must use the same testbench,
-tool image, guest bytes, reference outputs, cache settings, and wait
-profiles. Workloads use the existing synthetic contract where scalar beats
+tool image, guest bytes, reference outputs, and wait profiles. Workloads use the existing synthetic contract where scalar beats
 have independent waits and read bursts transfer two halfwords per word.
 Cycle counts are for bounded CPU/cache workloads and depend on that
 contract. Measurements of physical SDRAM, device contention, or whole
