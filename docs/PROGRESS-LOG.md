@@ -12882,3 +12882,151 @@ evaluation, so the word is set in every clock. The payload bench of
 `sim/cpu/payload-bench` was not run (its Docker image and the NEM-4 ROM
 are not on this machine).
 
+
+## 2026-12-08: the payload bench run here; what its transpose case measures; its kernels as a program for the phone
+
+The payload bench of `sim/cpu/payload-bench` ran on this Mac after all,
+for master (`23dc0ce`) and the branch (`5dfb49f`). Its ROM input, the
+decoded NEM-4 factory `core.bin`, was made from the 4.03 firmware pair
+that was already here (the hash is the one the runner asks for); SPMark04's
+files and the three game programs are the card copies. The runner named a
+Docker image that is not published (`jotego/simulator:arm64`; Docker Hub
+has an x86 `latest` of it alone), so the runs used the Verilator project's
+own image.
+
+**The runner names that image now** (`verilator/verilator:v5.054`,
+published for x86 and ARM hosts), fetches it when it is missing and no
+longer asks for an ARM container, so it runs on either kind of machine.
+Its `--cache` option is gone with the menu option it stood for: on this
+branch both of its values measured the one 32 KB cache. A result file
+has no cache field any more (format `v2`), and one made by the earlier
+runner is refused as a baseline, since the runner's own hash and the
+image's are part of that comparison.
+
+**Clocks a window, no extra waits:**
+
+| Case | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|
+| matrix4 | 23,675 | 17,437 | 17,704 |
+| transpose4 | 1,910 | 1,899 | 2,910 |
+| triangle_edges | 12,634 | 12,634 | 13,164 |
+| fill16_frame | 105,069 | 104,301 | 104,313 |
+| fill16_tail | 707 | 707 | 716 |
+| fill8_tail | 717 | 716 | 737 |
+| monkey-forward | 16,875 | 16,413 | 16,436 |
+| monkey-reverse | 16,608 | 16,413 | 16,436 |
+| sega-span | 15,990 | 15,912 | 15,939 |
+| sega-fill | 2,596 | 2,596 | 2,621 |
+| asphalt-table | 22,524 | 21,306 | 21,320 |
+| asphalt-double | 12,960 | 12,331 | 12,358 |
+| asphalt-single | 8,332 | 8,250 | 8,264 |
+| sega-scan | 3,471,563 | 3,463,850 | 3,463,858 |
+| diffuse_m10_8x8_jpeg | 36,251 | 35,913 | 35,913 |
+
+Beside master at 32 KB the branch is within 0.2 % in nine cases and 1.0
+to 1.5 % slower in three (sega-fill, fill16_tail, matrix4); fill8_tail is
+2.9 % slower, triangle_edges 4.2 % and transpose4 53 %. With the 2:9
+waits the transposes read 3,477 and 3,927 (13 %) and no other case
+differs by more than 3 %.
+
+**The transpose case measures page-table walks.** The guest's page table
+(`GUEST_SETUP` in `workloads.py`) maps everything with 1 MB sections: the
+calling loop at 0x000xxxxx, the payload at 0x100xxxxx, RAM at 0x800xxxxx.
+The section TLB has 64 entries indexed by address bits 25 to 20, and all
+three give index 0: every call into the payload and every return puts
+out the entry the other side needs. In warm windows, with no line fill
+at all, the bus still shows 192 single-word reads a window on master and
+127 on the branch, the walks' table reads. The function is 25
+instructions (six swaps and the return), so most of the window is walks.
+The branch's walk gate (the entry of 2026-12-07) makes the I-TLB's walk
+wait until its fetch is the next instruction to execute, where master
+starts it under the instructions ahead: about 16 clocks a miss, two
+misses a call, and (2,910 - 1,899) / 32 = 31.6 clocks a transpose is the
+whole difference. Two experiments, neither kept in the tree:
+
+| 32 transposes, waits 0:0 and 2:9 | 0:0 | 2:9 |
+|---|---|---|
+| Master, 32 KB | 1,899 | 3,477 |
+| Branch | 2,910 | 3,927 |
+| Branch with the gate off (`walk_go` tied high) | 1,861 | 2,734 |
+| Payload's megabyte on 4 KB pages, master at 32 KB | 1,855 | 2,359 |
+| Payload's megabyte on 4 KB pages, branch | 1,855 | 2,359 |
+
+With the payload on pages (a coarse table of 256 entries in the guest's
+setup, as Symbian maps a program's code) master and the branch are equal
+to the clock, in matrix4 (17,662) and triangle_edges (12,046) as well.
+What stays true of the gate: an I-TLB miss costs about 16 clocks more
+than on master. On the phone's own map that is a matter of process
+switches, not of every call; Contacts and Calendar in SPMark04 (the entry
+before this one) may carry some of it.
+
+**QDBench** (`tools/phonebench`) is the bench's fifteen kernels as an
+application for the phone, made as QDProbe is (no SDK; that program's
+entry code, import stubs and image maker). `build.sh --rom core.bin
+--spmark-dir DIR --fixtures DIR` takes the bench's own three inputs and
+writes `build/phonebench/QDBench.app` (190 KB) and `QDBenchQ.app` (a
+quarter of the time a kernel, one pass).
+
+- `mkcases.py` takes the cases, their input data and their expected
+  results from the bench's modules. Of a program's code the table holds
+  what the kernels execute and the words they read, found by running each
+  SPMark and GLES case once in Unicorn: 2,980 bytes of the five programs
+  in all. The app puts each piece into a code chunk at the offset it has
+  in its own program's page, adds the load address to the three words
+  that are link addresses and fills the three import slots.
+- The code the bench takes from the original N-Gage's ROM is not copied:
+  the signed divide of EUser.dll (ordinal 1514), FbsCli.dll's ordinals 62
+  and 105 and MediaServerVideo.dll's error diffusion, with the one
+  function of Gdi.dll it calls. The QD's 4.10 ROM has the same files at
+  other addresses, and every byte the kernels execute of them is the
+  same; the app finds a file by its name in the ROM's directory.
+- A kernel is first run once on the bench's input and its memory
+  compared with the bench's expected result (a CRC-32 for the large
+  ones); a kernel that fails is reported and not timed. Then windows run
+  back to back for 512 ticks (8 s), and the same calls once more with a
+  return in place of the kernel; the difference is the kernel's own time.
+  Two passes, the faster reading counts; the clock is read from the add
+  loops, as in QDProbe's report (`report.py FILE...`). A loop cut out of
+  the middle of its function is entered with every register loaded and
+  leaves through four words written behind it.
+- So a figure is not the simulated bench's: the caches stay warm, the
+  calling loop is taken off, and the map is the firmware's own.
+
+In the reference model on the stock 4.10 firmware all fifteen pass their
+checks, and since the model charges 16 ns an instruction the report
+prints instruction counts: sega-scan 1,427,456 against the bench
+oracle's 1,427,978, sega-fill 2,560 against 2,560, matrix4 14,180
+against 14,176.
+
+**On the board** (everything from the MiSTer's RAM; the release
+`NGage_20261202.rbf`, which is master, at both settings of its "CPU
+caches" option, and the branch's seed 50 of `5e1555b`), clocks a window:
+
+| Kernel | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|
+| matrix4 | 18,774 | 18,663 | 18,700 |
+| transpose4 | 963 | 963 | 963 |
+| triangle_edges | 11,752 | 11,752 | 11,731 |
+| fill16_frame | 56,496 | 56,496 | 56,496 |
+| fill16_tail | 1,722 | 1,722 | 1,728 |
+| fill8_tail | 1,713 | 1,716 | 1,719 |
+| monkey-forward | 16,387 | 16,387 | 16,387 |
+| monkey-reverse | 16,387 | 16,387 | 16,387 |
+| sega-span | 15,893 | 15,893 | 15,893 |
+| sega-fill | 2,565 | 2,569 | 2,569 |
+| asphalt-table | 21,817 | 21,298 | 21,298 |
+| asphalt-double | 12,294 | 12,294 | 12,315 |
+| asphalt-single | 8,194 | 8,194 | 8,194 |
+| sega-scan | 2,357,510 | 2,353,153 | 2,353,153 |
+| diffuse_m10_8x8_jpeg | 36,733 | 36,188 | 36,188 |
+
+A reading is good to one tick of its run, 0.2 %. The branch and master
+at 32 KB are within that in every kernel, and the transposes take 963
+clocks on all three: 30 clocks for the function's 25 instructions, with
+no walk in sight. Master's Real caches cost 2.4 % in asphalt-table, 1.5 %
+in the error diffusion and 0.6 % in matrix4. The fills run at the SDRAM's
+write rate (56,496 clocks for a picture's 18,304 words). Result files:
+`tools/phonebench/results` (`core-...` and the model's quick run).
+
+Not run on the phone yet: the program has to go onto the phone's card
+(`System/Apps/QDBench/QDBench.app`) and be started from its menu.
