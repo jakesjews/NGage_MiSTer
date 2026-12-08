@@ -12729,20 +12729,20 @@ decodes; exact under the bus protocol. Checked here: lint, the miter
 against the files before the change (the block alone at seeds 1 and 2,
 inside the peripheral bench, and a broken protocol stops it), `make test`.
 
-**Decode: an instruction's class is stored with it** (second cut).
-`classify()` ran on each of D1's two slots in the clock the slot's packet
-went on to D2, in front of D2's tags and destinations: the path from
-`d1[..].ins` to `d2_q.dest[0]` was ten logic levels, five of them the
-classifier, and failed in nine of ten fits (-1.24 ns on average, the worst
-path of seed 30 at -2.17). The class is now worked out once, as the packet
-is written into D1 (`d1_kind`, loaded with `d1` from the same packet), so
-it is the same value in every clock a slot holds a packet, and one
-classifier serves where two stood. Its levels now lie behind the Thumb
-expander on the way into D1; whether that path holds is what the fits
-have to show. Checked: the CPU suite, 360 of 360 on the generated netlist
-and on the sources with every pinned clock count as before; 29 unit
-benches; lint; `make test`; the flash sector-copy bench at 6,498,617
-clocks as before; dfill.
+// refused_by: merge_ladder_exhausted · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+**Tried and taken back: decode storing an instruction's class in D1.**
+`classify()` runs on each of D1's two slots in the clock the slot's
+packet goes on to D2, in front of D2's tags and destinations: `d1.ins` to
+`d2_q.dest[0]` is ten logic levels, five of them the classifier, and
+fails in nine of ten fits. Classifying once, as the packet is written
+into D1 (`d1_kind`), was the same clock for clock (CPU suite 360 of 360)
+and took those levels away there, but put them behind the Thumb expander
+on the way into D1: that path failed in every one of ten fits (-1.3 to
+-2.1 ns, the worst path of three) and the fits were worse for it (best
+-1.727 ns against -1.311, -2.005 against -1.702 on average). Reverted
+(430803b). The classifier fits on neither side of D1 as it is; a class
+for Thumb words taken from the 16-bit word, beside the expander instead
+of behind it, is the idea left.
 
 **The peripherals' held decodes, measured** (ten seeds, `e225a80`): best
 -1.311 ns (seed 13; master's best is -1.384), worse corner -1.702 ns on
@@ -12766,4 +12766,15 @@ SDRAM read sets `lb_v` anew, so the buffer takes the read-ahead line in
 every idle clock and the comparison stays in `lb_v`. The bus bench, `make
 test`, the flash sector-copy bench (6,498,617 clocks) and the fill
 bench's twelve clock figures are as before.
+
+**The D-cache's fault bit and its bus arbitration** (after the line
+buffer): `|o_fsr[3:0]` is a register of its own beside `o_fsr`
+(`o_fsr_any`), where the TLB's `o_fault` began behind an OR of four
+status bits; and the arbitration among the cache's four bus managers
+works out its next state, CYC and STB both for a store pushed in this
+clock and for none, the push choosing at the end with the
+physical-synonym comparison (`victim_alias`, 28 bits of the address that
+has just arrived) as the last choice. Both exact: CPU suite 360 of 360
+with every pinned clock count as before, unit benches, `make test`, the
+two reference benches.
 
