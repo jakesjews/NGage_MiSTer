@@ -12829,3 +12829,56 @@ access and so no exact change; the D-TLB check's outputs into the
 D-cache's control; decode's classifier for Thumb words beside the
 expander.
 
+## 2026-12-08: the branch's speed beside master's, on the board and in simulation
+
+The core file is seed 50 of the head (`5e1555b`, -1.221 ns; the pull
+request's build and the earlier trial build give the same file byte for
+byte), against the release `NGage_20261202.rbf`, which is master. Master
+has the menu's "CPU caches" option (Real: 16 KB I, 8 KB D; or 32 KB); the
+branch has 32 KB alone, so master was measured both ways. Everything ran
+from the MiSTer's RAM (the kit is in `build/perf-20261208`).
+
+**SPMark04, the nine tests in one pass, two passes a core at 32 KB:**
+
+| Test | Phone | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|---|
+| 3D Game, fps | 8.05 | 8.98 | 9.68, 9.69 | 9.68, 9.68 |
+| 3D FillRate, Mtexels/s | 1.73 | 1.73 | 1.80, 1.80 | 1.80, 1.80 |
+| 3D PolyCount, Ktriangles/s | 27.52 | 29.64 | 37.50, 37.50 | 37.46, 37.54 |
+| 2D Image, fps | 37.33 | 38.05 | 38.22, 38.22 | 38.18, 38.18 |
+| Image Scaling, bitmaps/s | 1.58 | 1.90 | 1.94, 1.96 | 1.94, 1.94 |
+| JPEG Encoding, Kpixels/s | 156.78 | 169.64 | 172.09, 172.16 | 171.56, 171.56 |
+| Contacts, contacts/s | 2.37 | 3.47 | 3.23, 3.18 | 3.12, 3.13 |
+| Calendar, events/s | 2.33 | 7.23 | 6.99, 7.01 | 6.94, 6.90 |
+| Disk Access, files/s | 2.64 | 22.22 | 20.58, 21.84 | 21.05, 21.05 |
+
+Beside master at 32 KB the branch is level in the six graphics and
+compute tests (JPEG 0.3 % and 2D Image 0.1 % lower, both passes alike) and
+2 to 3 % lower in Contacts, 1 % in Calendar; Disk Access lies inside
+master's own two passes. The branch differs from master's 32 KB mode in
+two things that cost clocks, the walk gate (an I-TLB walk waits until its
+instruction is the next to execute) and the flash read cache at 32 KB;
+which of the two the storage tests feel was not separated. Beside
+master's default the branch is the 32 KB mode: 8 % more in 3D Game, 26 %
+in PolyCount, and 4 to 10 % less in the three storage tests, which
+master's own 32 KB mode loses as well. Nothing is under the phone.
+
+**Games, sixty seconds of play behind the same keys:** Tony Hawk's free
+skate in the Warehouse at 20.4, 20.8 and 20.6 frames a second (master
+Real, master 32 KB, the branch; the changes a second of a two-line band
+of the picture, `fpsband.py`), Sonic N's first act at 24.0, 24.0 and 24.1
+changes of the whole picture a second (not its frame rate: a picture
+torn over two video frames counts twice). No difference shows.
+
+**Simulation, the whole core:** the flash sector-copy bench takes
+6,455,273 clocks on master at Real, 6,503,523 at 32 KB and 6,498,617 on
+the branch; the fill bench's twelve figures are within four timer ticks
+(of 48,000 to 72,000) between master at 32 KB and the branch, and master
+at Real differs from both in `rmw` (3.3 % fewer ticks) and by a few
+ticks in three others. Master's bench takes the menu's status word from
+the environment for this (a scratch change to the harness, kept as a
+patch beside the kit): the stub's initial value is applied at the first
+evaluation, so the word is set in every clock. The payload bench of
+`sim/cpu/payload-bench` was not run (its Docker image and the NEM-4 ROM
+are not on this machine).
+
