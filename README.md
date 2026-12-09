@@ -10,8 +10,7 @@ The Nokia N-Gage QD as a MiSTer core.
 - The N-Gage QD firmware
   - Version 4.10 (model RH-29)
   - Search the Internet Archive for "Nokia DCT4 firmwares".
-  - `N-GageQD RH-29.zip` (811,528,203 bytes): SHA-256
-    `8cbfc6e54b9e59b4c8cb72712297629359db443af78505d9f7188eda8f38732b`
+  - `N-GageQD RH-29.zip` (811,528,203 bytes) SHA-256: `8cbfc6e54b9e59b4c8cb72712297629359db443af78505d9f7188eda8f38732b`
 - Game cards as `.mmc` images (see [Game cards](#game-cards)).
 
 ## Setup
