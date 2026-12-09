@@ -47,3 +47,14 @@ set periph_slow [get_registers {*upp_periph:upp_periph|rd_q[*] *upp_timers:timer
     *upp_intc:intc|en*}]
 set_multicycle_path -setup -end 2 -from $periph_payload -to $periph_slow
 set_multicycle_path -hold -end 1 -from $periph_payload -to $periph_slow
+
+# Which phone the firmware files are (ddram_loader's nem4: the QD or the
+# original N-Gage, from the files' sizes) is a level, not a signal. It
+# changes in the clock after a flash image ends loading and with the
+# power-on reset, and NGage.sv (load_settle) holds the core's reset seven
+# clocks past either. It reaches the bus, the display and the CPU's reset
+# across the chip, and timed as a one-clock signal it started 157 of a
+# fit's 902 failing endpoints. Its paths have two clocks.
+set phone_level [get_registers {*ddram_loader:ddram_loader|nem4*}]
+set_multicycle_path -setup -end 2 -from $phone_level
+set_multicycle_path -hold -end 1 -from $phone_level

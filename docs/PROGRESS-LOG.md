@@ -13050,3 +13050,33 @@ phone (Time dialog at 106 to 107 s, the idle screen after OK, OK) and
 eight restarts (idle screen at 47 s each time, the menu opened after the
 last). With the day's other runs that is eighteen starts on this core,
 none failed. Its sound has not been listened to.
+
+## 2026-12-09: the phone-select level gets two clocks
+
+Read from the release build's reports (seed 50 of pull request 18's ten,
+`build/timing-detail/endpoints-*.tsv` in its `quartus-logs` artifact): 157
+of its 902 failing endpoints at slow 100C, and 85 of 569 at slow -40C,
+START at one register, `ddram_loader`'s `nem4`. That is the level that says
+which phone the firmware files are, the QD or the original N-Gage, from
+their sizes. It goes to the duplicated `cpu_reset` registers (81 endpoints,
+worst -0.793 ns), to `upp_bus` (61, -0.408), to the display's scan-out
+(13, -1.050, the worst miss outside the CPU) and to the third flash chip
+(2). The rest of that fit: 574 endpoints inside the CPU (worst -1.205), the
+memory bus and the PCM path as before, and 17 of the framework's own (the
+HPS command decode into the composite-video settings, -0.302).
+
+The level changes in the clock after a flash image ends loading and with
+the power-on reset, never while the phone runs, so its paths do not need
+one clock. Two changes, no logic on any path:
+
+- `NGage.sv`: the reset of a load (and of power-on) is held seven clocks
+  longer (`load_settle`), so everything under the memory reset and the
+  CPU's reset starts with the level long settled. The display's scan-out,
+  which runs through resets, may show a wrong pixel for a clock or two at
+  the end of a firmware load, with the phone in reset.
+- `NGage.sdc`: two clocks for every path from the register (setup 2,
+  hold 1).
+
+Lint and the whole-core bench (`make -C sim top`) pass. The ten-seed table
+is the pull request's. Master's, for comparison (worse corner): best
+-1.221 ns (seed 50), mean -1.669, 1,858 failing endpoints a fit at 100C.

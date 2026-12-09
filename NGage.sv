@@ -251,12 +251,22 @@ wire sys_reset = por[1];
 wire fs_loading /* verilator public_flat_rd */;
 wire pm_loading /* verilator public_flat_rd */;
 wire flat_download = ioctl_download && (ioctl_index[5:0] == 6'd3 || ioctl_index[5:0] == 6'd4);
+// Which phone the firmware files are (nem4, from their sizes) is a level: the
+// loader changes it only in the clock after a flash image ends loading, and
+// with the power-on reset. The reset of a load is held seven clocks longer,
+// so that everything under it starts with the level long settled, and
+// NGage.sdc gives the level's paths two clocks.
+reg  [2:0] load_settle = 3'd7;
+always @(posedge clk_sys) begin
+	if (sys_reset | flat_download) load_settle <= 3'd7;
+	else if (load_settle != 3'd0) load_settle <= load_settle - 3'd1;
+end
 // The slow sources (the framework's reset, the OSD's reset bit and button,
 // a flash download and a save restore) are registered once; their OR fans out to
 // the whole memory side from hps_io in one clock.
 reg  reset_slow = 1'b1;
 always @(posedge clk_sys) reset_slow <= sys_reset | status[0] | buttons[1] | flat_download |
-	fs_loading | pm_loading | img_mounted[0] | img_mounted[2];
+	(load_settle != 3'd0) | fs_loading | pm_loading | img_mounted[0] | img_mounted[2];
 wire reset = reset_slow;
 
 ///////////////////////   MEMORY   ///////////////////////////////
