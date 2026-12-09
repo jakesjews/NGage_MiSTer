@@ -13050,3 +13050,51 @@ phone (Time dialog at 106 to 107 s, the idle screen after OK, OK) and
 eight restarts (idle screen at 47 s each time, the menu opened after the
 last). With the day's other runs that is eighteen starts on this core,
 none failed. Its sound has not been listened to.
+
+## 2026-12-09: a page that makes game cards, several games on one
+
+The site of the firmware unpacker has a second page,
+<https://ngage-mister.vercel.app/cards> (`web/cards.html`, `web/card.js`,
+`web/cards.js`): a game dropped on it comes out as the `.mmc` the core
+mounts. It takes what `tools/mkcard.py` takes (a game's folder or an
+archive of it, an Aaru dump) and also an `.mmc` or a raw image, and it
+puts several games on one card, which until now only the scripts behind
+the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
+
+- **Archives.** The games of the Internet Archive's collection are RAR 4
+  and RAR 5 files, a zip, a 7z, and a 7z named `.rar`. libarchive.js (the
+  ready-made WebAssembly build of libarchive) gave a wrong file in eight of
+  the 68 archives without an error and stopped early in a ninth, a solid
+  RAR 4 archive, which the current libarchive refuses as well (it read the
+  two of the eight tried). The page therefore has its own small module, `web/arc.wasm` (134 KB), built from
+  `tools/webarc`: dmc_unrar 1.8.0 (one C file, GPL-2.0-or-later) for RAR
+  and the LZMA SDK's 7z decoder (public domain), which also decodes the
+  LZMA blocks of an Aaru dump. Zip goes through the unpacker's inflate.
+  Read this way, the 64 archives of the collection that hold card files
+  give the same files as the unar extraction of 2026-11-20 (Bomberman's
+  three files beside its game folder are left out and said so); the six
+  BLZ packages are refused by name.
+- **The card.** The FAT writer is the page's own (mkcard.py uses mtools).
+  For Sonic N's folder it gives the partition table, boot sector and
+  registers of mkcard.py's card, but for the date in the CID: the page
+  takes the files' times from the archive, mkcard.py the extraction's.
+  `fsck.fat` finds the cards in order and `mcopy` returns the source
+  folder. The three Aaru dumps come out byte for byte as from mkcard.py.
+- **Several games.** The merge is the 48-game card's (the newest build of
+  a library in `System/Libs` is shared, another build goes beside the
+  program that imports it, root files stay out). From the same 48 folders
+  the page's library makes a 1 GB card whose 9,052 files and 376 folders
+  equal those of `build/cards/all-games.mmc`.
+- **In the model.** A first start from the release files, then: a 64 MB
+  card of three games made from a dump, a RAR 5 and a RAR 4 archive (the
+  phone's menu lists the three; High Seize, which needs its own GameComms
+  beside its program, runs into its first battle), and cards of 256 and
+  512 MB, sizes not made before (Tony Hawk runs into the Warehouse from
+  each). No card of the page's has been on the MiSTer yet.
+- **The page.** In Chrome, locally and on the deployment: files, a chosen
+  folder, one card and a card each, the refusals; the card saved from the
+  browser is the same file as the one made in Node (sha256 347d2f89...).
+  `web/vercel.json` now serves clean addresses and gives `/cards` a
+  content security policy of its own (WebAssembly, and loading from its
+  own address); the unpacker page keeps the strict one. `node
+  web/test-cards.mjs` is the library's test.

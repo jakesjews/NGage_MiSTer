@@ -113,7 +113,12 @@ screenshot of it. Every build without the macro is the plain core.
   back); without them it starts from the two files in releases/, a phone's
   first start. Its header lists the logs it writes and what else it takes
   (a card, a key script, the clock).
-- `tools/mkcard.py` makes card images, for the core (`.mmc`) and for the model.
+- `tools/mkcard.py` makes card images, for the core (`.mmc`) and for the
+  model: `tools/mkcard.py SonicN.aaruf sonicn` from an Aaru dump of a card,
+  `tools/mkcard.py --folder game.zip game` from a game's folder or an
+  archive of it (this needs mtools, and unar for archives). Its header has
+  the rest. The [game card page](#the-game-card-page) makes the same cards
+  in a browser, and cards with several games.
 
 ## On the MiSTer
 
@@ -186,3 +191,40 @@ with `RH2941.021`, they are held to the hashes of that tool's output.
   localhost.
 - `web/vercel.json` sends a content security policy that allows no
   connections: the page cannot send a file anywhere.
+
+## The game card page
+
+[web/cards.html](../web/cards.html) (<https://ngage-mister.vercel.app/cards>)
+makes `.mmc` card images from games as they are passed around; the README
+links to it. `web/card.js` is the library, `web/cards.js` the page around
+it.
+
+- It takes a game's files as a folder or an archive (zip, RAR, 7z; one game
+  or several in it), an Aaru dump (`.aaruf`, or the zip it came in), an
+  `.mmc` or a raw card image. A folder or archive becomes a FAT card laid
+  out as `tools/mkcard.py` lays it out (partition at sector 32, FAT12 at
+  16 MB, FAT16 above), in the sizes 16, 32, 64, 128, 256 and 512 MB and
+  1 GB, the smallest that leaves 128 KB free. A dump or an image by itself
+  comes out as it was read, with its own registers.
+- Several games go on one card the way the 48-game card of 2026-11-20 was
+  made: games bring differing builds of the phone's libraries in
+  `System/Libs`; the newest build is shared, and a game whose programs
+  import another build gets that one as a copy beside the importing program
+  (the loader looks there first). The files of a card's root are left out
+  (one game's copy-protection files stop another from starting). Two games
+  with the same `System/Apps` folder, or with differing files of the same
+  name elsewhere, are refused.
+- Archives are read by `web/arc.wasm`: dmc_unrar (RAR 1.5 to 5, solid
+  archives too; GPL-2.0-or-later) and the LZMA SDK's 7z decoder (public
+  domain), with a few calls of this project's around them. Sources and
+  build script are in [tools/webarc](../tools/webarc):
+  `tools/webarc/build.sh` (Emscripten) writes `web/arc.wasm`. Zip is read
+  by the page's own inflate (`web/unpack.js`). An archive is unpacked in
+  memory, so one larger than 512 MB is refused.
+- `node web/test-cards.mjs [GAME...]` checks the library: cards made from
+  files of its own are read back file by file, checked with `fsck.fat` and
+  listed with mtools where those are installed, and what must be refused is
+  refused; each GAME (an archive, a folder, a dump) is made into a card and
+  read back the same way.
+- The page's content security policy (`web/vercel.json`) allows it to load
+  `arc.wasm` from its own address and nothing else.

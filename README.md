@@ -48,16 +48,18 @@ mapping.
 
 ## Game cards
 
-`tools/mkcard.py` (Python 3) makes the `.mmc` images the core mounts:
+The core mounts game cards as `.mmc` images. The
+[game card maker](https://ngage-mister.vercel.app/cards) makes them in your
+browser:
 
-- From an [Aaru](https://www.aaru.app) dump of a card:
-  `tools/mkcard.py SonicN.aaruf sonicn` writes `sonicn.mmc`.
-- From a game's folder or an archive of it:
-  `tools/mkcard.py --folder game.zip game`. This needs
-  [mtools](https://www.gnu.org/software/mtools/), and
-  [unar](https://theunarchiver.com/command-line-tools) for archives.
+- Drop a game on it as it came: a `.zip`, `.rar` or `.7z` archive, the
+  game's folder, or an [Aaru](https://www.aaru.app) dump of its card.
+- Drop several games and they go on one card (up to 1 GB), or choose a card
+  for each.
 
-Only the `.mmc` file goes on the MiSTer.
+Only the `.mmc` file goes on the MiSTer. `tools/mkcard.py` makes the same
+cards from the command line
+([docs/BUILDING.md](docs/BUILDING.md)).
 
 ## Good to know
 
@@ -130,3 +132,7 @@ the CPU in [rtl/cpu](rtl/cpu), which is GPL-3.0-or-later
 writeback are derived from the ZAP processor by Revanth Kamaraj
 ([rtl/cpu/NOTICE](rtl/cpu/NOTICE)). The core as a whole is therefore
 distributed under the GPL version 3.
+
+[tools/webarc](tools/webarc) holds two works of others, from which the game
+card maker's archive reader is built: dmc_unrar by Sven Hesse
+(GPL-2.0-or-later) and decoders from Igor Pavlov's LZMA SDK (public domain).
