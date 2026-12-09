@@ -1,4 +1,6 @@
-# N-Gage QD for MiSTer
+# [N-Gage QD](https://en.wikipedia.org/wiki/N-Gage) for MiSTer
+
+**This core was developed using AI.**
 
 The Nokia N-Gage QD as a MiSTer core. The phone's own firmware boots on a
 reconstruction of its hardware, so N-Gage game cards run as they did on the
