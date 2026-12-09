@@ -19,7 +19,9 @@ import workloads
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-IMAGE = 'jotego/simulator:arm64'
+# The Verilator project's own image: published for x86 and ARM hosts, so the
+# container is the host's kind. Fetched on first use; the runs are offline.
+IMAGE = 'verilator/verilator:v5.054'
 RTL = ('rtl/cpu/arm925t_gen.v', 'sim/stubs/altsyncram.sv', 'sim/stubs/altdpram.sv')
 SPMARK = tuple(case['id'] for case in workloads.cases())
 GAMES = ('monkey-forward', 'monkey-reverse', *game.LOOPS, 'sega-scan')
@@ -233,7 +235,6 @@ def main():
     parser.add_argument('--fixtures', type=Path, help='root of the three local game fixture directories')
     parser.add_argument('--case', choices=(*SPMARK, *GAMES, JPEG), action='append')
     parser.add_argument('--profile', metavar='I:D', action='append', help='extra waits (defaults to 0:0 and 2:9)')
-    parser.add_argument('--cache', choices=('real', '32k'), action='append', help='defaults to real')
     parser.add_argument('--jobs', type=int, choices=range(1, 4), default=2)
     parser.add_argument('--baseline', type=Path, help='compare against a matching result.json from this runner')
     args = parser.parse_args()
@@ -249,10 +250,9 @@ def main():
             selected.intersection(GAMES) and not args.fixtures):
         parser.error('provide --rom, --spmark-dir for SPMark/GLES/JPEG, and --fixtures for game workloads')
     profiles = args.profile or ['0:0', '2:9']
-    caches = args.cache or ['real']
-    if (len(set(profiles)) != len(profiles) or len(set(caches)) != len(caches) or
+    if (len(set(profiles)) != len(profiles) or
             any(not re.fullmatch(r'(0|[1-9]\d{0,2}):(0|[1-9]\d{0,2})', p) for p in profiles)):
-        parser.error('use unique I:D profiles with waits from 0 to 999 and unique cache settings')
+        parser.error('use unique I:D profiles with waits from 0 to 999')
     out = ROOT / 'build/cpu-payload' / args.name
     out.mkdir(parents=True, exist_ok=False)
     result = dict(status='INCOMPLETE', rows=[], qualification=[])
@@ -265,8 +265,11 @@ def main():
                            args.spmark_dir / 'TEST.JPG' if args.spmark_dir else None)
         assert prepared.keys() == selected
         print('Original-code oracles passed. Compiling the ARM925T model.', flush=True)
-        image_id = subprocess.check_output(['docker', 'image', 'inspect', IMAGE,
-                                            '--format', '{{.Id}}'], text=True).strip()
+        inspect = ['docker', 'image', 'inspect', IMAGE, '--format', '{{.Id}}']
+        if subprocess.run(inspect, capture_output=True).returncode:
+            print(f'Fetching the Docker image {IMAGE}.', flush=True)
+            subprocess.run(['docker', 'pull', IMAGE], check=True)
+        image_id = subprocess.check_output(inspect, text=True).strip()
         inputs = {}
         for path in [*(ROOT / name for name in RTL), HERE / 'tb.v']:
             relative = path.relative_to(ROOT)
@@ -275,7 +278,7 @@ def main():
             data = path.read_bytes()
             target.write_bytes(data)
             inputs[str(relative)] = sha(data)
-        docker = ['docker', 'run', '--rm', '--pull=never', '--network', 'none', '--platform', 'linux/arm64',
+        docker = ['docker', 'run', '--rm', '--pull=never', '--network', 'none',
                   '--ulimit', 'core=0',
                   '-v', str(ROOT) + ':/work', '-w', '/work', '--entrypoint']
         obj = container_path(out / 'obj')
@@ -284,7 +287,7 @@ def main():
                               '--top-module', 'bench', '--Mdir', obj] +
                     [container_path(out / 'source' / name) for name in inputs], out / 'build.log')
         result['manifest'] = dict(
-            format='arm925t-payload-synthetic-v1', commit=subprocess.check_output(
+            format='arm925t-payload-synthetic-v2', commit=subprocess.check_output(
                 ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(), source_sha256=inputs,
             driver_sha256={path.name: sha(path.read_bytes()) for path in sorted(HERE.glob('*.py'))},
             rom_sha256=sha(rom), image_id=image_id,
@@ -293,42 +296,39 @@ def main():
             oracles={name: data[1] for name, data in prepared.items()})
         save(out / 'result.json', result)
         for name, (case, oracle, guests, firmware, base, helper) in prepared.items():
-            for cache in caches:
-                for profile in profiles:
-                    iw, dw = profile.split(':')
-                    for repeat, guest in enumerate((guests[0], guests[0], guests[1])):
-                        guest_name = guest['name']
-                        log = out / f'{name}-{cache}-{iw}-{dw}-{repeat}.log'
-                        command = docker + [obj + '/Vbench', image_id,
-                            '+program=' + container_path(out / f'{guest_name}.hex'),
-                            '+payload=' + container_path(out / f'{guest_name}-payload.hex'),
-                            '+firmware=' + container_path(out / f'{firmware}.hex'),
-                            f'+begin_pc={guest["begin_pc"]:x}', f'+end_pc={guest["end_pc"]:x}',
-                            f'+payload_base={base:x}', f'+helper_base={helper:x}',
-                            f'+i_wait={iw}', f'+d_wait={dw}', '+max_cycles=90000000']
-                        if cache == '32k':
-                            command.append('+big_caches')
-                        if name == JPEG:
-                            command.append('+compare_trace=1')
-                        code = run_command(command, log, check=False)
-                        contents = log.read_text()
-                        if repeat == 2:
-                            if not code or 'guest result check failed' not in contents:
-                                raise ValueError(f'Wrong-output control did not fail as expected. See {log}')
-                        else:
-                            if code:
-                                raise RuntimeError(f'Simulation exited {code}. See {log}')
-                            measured = observation(contents, case, oracle)
-                            if repeat == 0:
-                                first = measured
-                            elif measured != first:
-                                raise ValueError(f'Repeated measurements differ. See {log}')
-                    result['rows'].append(dict(case=name, cache=cache, profile=profile,
-                                               operations=case['operations'], unit=case['unit'], **first))
-                    result['qualification'].append(dict(case=name, cache=cache, profile=profile,
-                                                        identical_runs=2, wrong_output_rejected=True))
-                    save(out / 'result.json', result)
-                    print(f'{name:24} {cache:4} {profile:7} {first["body_cycles_median"]:>9} cycles', flush=True)
+            for profile in profiles:
+                iw, dw = profile.split(':')
+                for repeat, guest in enumerate((guests[0], guests[0], guests[1])):
+                    guest_name = guest['name']
+                    log = out / f'{name}-{iw}-{dw}-{repeat}.log'
+                    command = docker + [obj + '/Vbench', image_id,
+                        '+program=' + container_path(out / f'{guest_name}.hex'),
+                        '+payload=' + container_path(out / f'{guest_name}-payload.hex'),
+                        '+firmware=' + container_path(out / f'{firmware}.hex'),
+                        f'+begin_pc={guest["begin_pc"]:x}', f'+end_pc={guest["end_pc"]:x}',
+                        f'+payload_base={base:x}', f'+helper_base={helper:x}',
+                        f'+i_wait={iw}', f'+d_wait={dw}', '+max_cycles=90000000']
+                    if name == JPEG:
+                        command.append('+compare_trace=1')
+                    code = run_command(command, log, check=False)
+                    contents = log.read_text()
+                    if repeat == 2:
+                        if not code or 'guest result check failed' not in contents:
+                            raise ValueError(f'Wrong-output control did not fail as expected. See {log}')
+                    else:
+                        if code:
+                            raise RuntimeError(f'Simulation exited {code}. See {log}')
+                        measured = observation(contents, case, oracle)
+                        if repeat == 0:
+                            first = measured
+                        elif measured != first:
+                            raise ValueError(f'Repeated measurements differ. See {log}')
+                result['rows'].append(dict(case=name, profile=profile,
+                                           operations=case['operations'], unit=case['unit'], **first))
+                result['qualification'].append(dict(case=name, profile=profile,
+                                                    identical_runs=2, wrong_output_rejected=True))
+                save(out / 'result.json', result)
+                print(f'{name:24} {profile:7} {first["body_cycles_median"]:>9} cycles', flush=True)
         if args.baseline:
             compare(result, args.baseline)
         shutil.rmtree(out / 'obj')
@@ -354,10 +354,10 @@ def compare(result, baseline):
     if old['manifest']['source_sha256'][bench_path] != result['manifest']['source_sha256'][bench_path]:
         raise ValueError('Baseline testbench differs')
     def key(row):
-        return row['case'], row['cache'], row['profile']
+        return row['case'], row['profile']
     base = {key(row): row['body_cycles_median'] for row in old['rows']}
     if base.keys() != {key(row) for row in result['rows']}:
-        raise ValueError('Baseline workload, cache or wait profile selection differs')
+        raise ValueError('Baseline workload or wait profile selection differs')
     for row in result['rows']:
         cycles = base[key(row)]
         row['baseline_cycles'] = cycles

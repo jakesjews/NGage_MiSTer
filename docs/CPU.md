@@ -30,8 +30,8 @@ ARM925T, how it is tested, and the FPGA numbers.
 ## Files
 
 - `rtl/cpu/arm925t.sv`: the top, which the rest of the core instantiates.
-  It holds the core's configuration: constants, the two cache sizes as
-  its only parameters, and `real_caches`, its one setting.
+  It holds the core's configuration: constants and the two cache sizes,
+  its only parameters.
 - `rtl/cpu/arm925t_top.sv`: the pipeline, the two caches with their MMUs,
   the interrupt synchroniser and the bus merger.
 - `arm925t_core.sv` with `arm925t_fetch`, `arm925t_front_decode`,
@@ -78,41 +78,26 @@ ARM925T, how it is tested, and the FPGA numbers.
 `arm925t` has one clock, a synchronous active-high reset, two interrupt
 inputs and one memory bus master.
 
-Configuration. `arm925t` has two parameters, the cache sizes in bytes as
-they are built (`ICACHE_SIZE`, `DCACHE_SIZE`, 32 KB each; `emu` in
-`NGage.sv` and the CPU bench pass them on), kept for speed tests with other
-sizes: a bench takes `VEXTRA=-GDCACHE_SIZE=16384`, a Quartus build a
-changed default in `NGage.sv`. It has one setting, the input `real_caches`:
-high, the caches are the phone's sizes; low, the sizes built (the menu's
-"CPU caches", below). Everything else is one configuration, constants in
-`arm925t.sv`, so that no build and no test runs with another:
+Configuration. `arm925t` has two parameters, the cache sizes in bytes
+(`ICACHE_SIZE`, `DCACHE_SIZE`, 32 KB each; `emu` in `NGage.sv` and the CPU
+bench pass them on), kept for tests with other sizes: a bench takes
+`VEXTRA=-GDCACHE_SIZE=16384`, a Quartus build a changed default in
+`NGage.sv`. It has no settings. Everything else is one configuration,
+constants in `arm925t.sv`, so that no build and no test runs with another:
 
 - The reset value of control bit V, the ARM925T's HIVECS pin, is 0
   (vectors and reset address at 0; the N-Gage boots from CS0 at 0).
-- The caches are 2-way with 16-byte lines. With `real_caches` their sizes
-  are the phone's own, 16 KB for instructions (512 sets) and 8 KB for data
-  (256 sets, VA[11:4]). They were 32 KB each from 2026-11-09 to
-  NGage_20261114, which put SPMark04's 3D tests 18 to 38 % above a real
-  phone, and 16 KB each in the first release of 2026-11-16, because the
-  8 KB D-cache was then 4 % short of the phone in the fill-rate test; the
-  shorter end of a line fill (below) closed that, and with the phone's
-  sizes nothing is below it (docs/PROGRESS-LOG.md, 2026-11-16).
-- "CPU caches" in the core's menu (2026-11-27) chooses between the phone's
-  sizes (Real, the default) and 32 KB each. The RAMs are built for 32 KB,
-  1024 sets a way. For the phone's sizes the set index is cut to the
-  smaller cache's (`set_mask` in `arm925t_cache_tag_ram.sv`, and the
-  D-cache's own same-set compare), the sets above it are never read or
-  written, the whole-cache clean counts the smaller cache's lines, and an
-  operation by index visits one set. The tag is the smaller cache's in
-  either setting: at 32 KB its lowest bits repeat index bits and are left
-  out of the lookup's compare. So Real does in every clock what a cache
-  built small does, and 32 KB what one built at 32 KB does (Verification).
-  A cache cannot change its size with lines in it: `emu` takes the menu's
-  choice only while the CPU is in reset. Built large, the caches cost the
-  core about 1,100 ALMs, 46 M10Ks and 0.3 ns of mean setup slack in either
-  setting (FPGA resources and timing).
-- The cache type register reports 16 KB and 8 KB in either setting; at
-  32 KB an operation by index then visits the four sets of the D-cache
+- The caches are 2-way with 16-byte lines and 32 KB each, 1024 sets a
+  way, where the phone's are 16 KB for instructions and 8 KB for data.
+  Since 2026-12-07 that is the one geometry: the core is built to meet
+  its timing and to be fast, not to keep the phone's pace. They were
+  32 KB each from 2026-11-09 to NGage_20261114 too, the phone's sizes
+  from 2026-11-16, and from 2026-11-27 to 2026-12-07 either by a menu
+  option ("CPU caches") that made the 32 KB cache behave as the smaller
+  one: a mask on every set index and on the tag compare, which is gone
+  with it.
+- The cache type register reports the phone's 16 KB and 8 KB all the
+  same; an operation by index then visits the four sets of the D-cache
   that share the reported index. The caches are VIVT and rely on the firmware's
   alias and DMA maintenance, as the phone's do; the
   [capacity analysis](consults/2026-10-23-codex-dcache-report.md) of
@@ -188,6 +173,37 @@ The cycle shapes are pinned by tests with exact counts (`arm9_cycles`,
 `arm9_slots`, `arm9_branch_slots`, `arm9_predict`, `arm9_stream_timing`,
 `arm9_tail`; the counts are the `*-cycles.txt` files in `sim/cpu/units`),
 and the stages have unit benches there (`make -C sim/cpu units`).
+
+**No walk for a fetch that is not executed** (WALK_GATE in
+`arm925t_core`, since 2026-12-07 on master; it is not a matter of timing).
+The fetch runs up to a dozen instructions ahead of execute and through
+predicted branches and returns, and a prediction that is out of date
+sends it to an address the program does not go to. The I-TLB's tables
+used to be walked for such a fetch like for any other, and the entry
+stayed, for whatever the address mapped to at that moment. An ARM9 cannot
+make that entry: it fetches the two instructions behind the one it
+executes and nothing else. EKA1 counts on it: it moves a process's data
+chunks in and out of one range of addresses at every change of process
+and invalidates the D-TLB alone. SPMark04's FillRate runs code it has
+written into its heap; a predicted return into that code while another
+process was in left an I-TLB entry for the other process's memory at the
+heap's address, and the test was closed with KERN-EXEC 3 when it came
+back (seen on the board on 2026-12-05 in a trial build whose TLBs held
+64 entries a side; with these larger TLBs the page's own entry is nearly
+always still there and no walk is made, but the fault is the same). The
+I-TLB now walks only for a fetch that is the next instruction to execute:
+the request itself, with nothing in the fetch queue, decode, A, M, the
+skid record or W in the two clocks before and no fetch answered since
+(the TLB takes this from registers of its own; taken straight from the
+pipeline it cost the fits a quarter of a nanosecond). Until then the miss
+waits as it does while a walk runs, and a redirect takes it away. With
+it, an install makes the registered check stale on the instruction side
+too, as on the data side: no second walk behind every install, which the
+instruction side used to make for the next fetch address. Test
+`arm9_itlb_spec_rtl`: a call taught to go to a page, the page given other
+memory with the D-TLB alone invalidated, the call misled there and taken
+back, the page given its memory again: the page's routine runs (the other
+one's ran before).
 
 Three sets of registers in the front of the pipeline used to load under a
 decision that comes late in its clock; since 2026-12-02 they load without
@@ -542,21 +558,15 @@ for `upp_mdi`'s running flag, and the peripheral bench asserts the flag
 against the control word in every clock.
 
 Every test and bench runs the CPU in the core's configuration: the
-modules' own defaults, with nothing overridden, and the caches at the
-phone's sizes (`real_caches` high). `BENCH=--big-caches` with a `RESULTS`
-folder of its own runs the tests at 32 KB. The two cache-size parameters
-are for speed trials on a build or a bench run of their own (`VEXTRA`),
-not for tests.
+modules' own defaults, with nothing overridden. The two cache-size
+parameters are for trials on a build or a bench run of their own
+(`VEXTRA`), not for tests.
 
-The cache setting was checked against the CPU without it (2026-11-27;
-119 tests at three bus latencies, every log with its clock and
-instruction counts, every signature and trace): at the phone's sizes
-equal to the sources before the setting, at 32 KB equal to those sources
-built with 32 KB caches. `sim/cpu/units/small_cache_miter.py` holds the
-first half in the unit targets: the cache unit built at 32 KB with
-`i_small` against the unit built small, every output and the registered
-metadata, 400,000 clocks of random requests, for the D-cache's and the
-I-cache's configurations.
+The cache unit without the size setting (removed 2026-12-07) is held to
+the reviewed unit with it, built without a smaller cache, by
+`sim/cpu/units/valid_group_miter.py`: every output and the registered
+metadata in every clock of 600,000 of random requests, for the D-cache's
+and the I-cache's configurations.
 
 ### Bench
 

@@ -12628,3 +12628,404 @@ off and the files in `/tmp` gone.
 `make pmm-check`, `make scramble-check`. `make test`, the units at each
 commit and the CPU suite ran on these sources earlier the same day (the
 entry before).
+
+## 2026-12-07: a build that is the same on any day; one cache size; the date converter
+
+**A build is the same on any day** (pull request 14). The menu's version
+string was the day of the build (the framework's `build_id.v`), and it is
+part of the logic: the release's sources and seed 80 gave -1.384 ns on
+2026-12-02 and -2.054 ns on 2026-12-07. `NGage.sv` now takes the string
+from `rtl/version.vh` (261202, the release's). Proof, all built on
+2026-12-07 with seed 80: master with that file, and the release's own
+commit with `build_id.v` set to 261202 in two ways, each give the
+released file bit for bit (sha256 8b40d0f5...). The same pull request
+builds every pull request on several seeds and posts their figures as a
+table in it (`tools/ci_summary.py`), and makes a negative setup slack a
+warning on a passing job (hold, recovery and removal still fail it).
+Master's seeds with the fixed date, worse corner: 5 -1.745, 13 -2.042,
+40 -1.913, 80 -1.384.
+
+**The aims** (the user, the same day): the core has to meet its timing at
+104 MHz, and it should be fast, which a player likes better than the
+phone's exact pace; accuracy to the phone is kept where it costs neither.
+A best seed better than -1.0 ns is the first mark. What gains a percent
+of speed for more logic is not wanted.
+
+**One cache size.** The caches are 32 KB each and nothing else, and the
+menu has no "CPU caches". The switch that made a 32 KB cache behave as
+the phone's smaller one is gone from `arm925t_cache_tag_ram`: the mask
+on every set index, the mask on the tag compare (both in the way of the
+lookup and the hit), the smaller cache's own clean walk; the tags are
+the 32 KB cache's width. A line operation by index still visits the sets
+the firmware does not know of.
+- The cache unit without the switch against the reviewed unit of
+  631b6a0 built without a smaller cache, every output and the registered
+  metadata in every clock of 600,000 of random requests, five
+  configurations (`valid_group_miter.py`; the comparison of the 32 KB
+  cache told to be the phone's is removed).
+
+**The date converter.** `pmm_date` made the day number of MiSTer's date
+and loaded the multiplier's register in the clock of its start: 22
+levels of logic from `rtc_wall`'s date register, the worst path of the
+release's fit at the cold corner (-1.384 ns), for a figure wanted once
+at power-on. The date is now taken into a register at the start and the
+day number made over the two clocks after; the date written is the same.
+
+**The scaler** shrinks a picture by nearest neighbour
+(`MISTER_DOWNSCALE_NN=1` in `NGage.qsf`; the framework's switch), and the
+core's picture is only ever enlarged. In the fits (seed 13, master beside
+this branch) the scaler is 66 ALMs and 6 DSP blocks smaller for it (1,991
+to 1,924 ALMs; an earlier figure here of 790 ALMs was wrong), and its own
+paths fail in 5 of 10 fits where they failed in 10 of 10.
+
+**Ten seeds for a pull request** (5, 6, 7, 9, 13, 20, 30, 40, 50, 80),
+in place of four and of sweeps beside them.
+
+**No walk for a fetch that is not executed** (WALK_GATE, from branch
+`accuracy`, where it was found and tested on 2026-12-05). The fetch runs
+ahead through predicted branches and returns, and the I-TLB's tables were
+walked for a fetch the program never makes: the entry stayed for whatever
+the address mapped to then. EKA1 invalidates the D-TLB alone when it
+moves a process's data, so such an entry could send a later fetch into
+another process's memory (SPMark04's FillRate closed with KERN-EXEC 3 on
+a trial build). The I-TLB walks only for the next instruction to execute
+(docs/CPU.md). With it comes the one-line change it was tested beside: an
+install makes the registered check stale on the instruction side as on
+the data side, so no second walk follows every install. The count of
+instructions between the fetch and execute, which the gate asks for, is
+new in fetch and decode. Test `arm9_itlb_spec_rtl`.
+
+**The flash read cache at 32 KB** (1024 lines of 32 bytes; it was 128 KB):
+99 M10Ks less. The fits did not move (best -1.528 ns against -1.583 over
+ten seeds) and the flash sector-copy bench is unchanged; what it costs
+when the phone's ROM code runs from the cache is to be measured on the
+board. The flash bench failed on a third of its seeds at any cache size,
+for a write still in flight when the bench applied a reset; fixed.
+
+**Tried and taken back: the original N-Gage's mode off.** With `nem4`
+tied to 0 the build dropped that mode's five blocks (1,255 ALMs on seed
+13) and the ten fits were no better (best -1.961 ns), so the mode is back
+as it was. Area and memory blocks do not buy slack on this design.
+
+**What fails, over ten fits of master and of this branch.** Master's
+-1.384 ns is the best of forty seeds; on the ten seeds of a pull request
+the two trees are level (worse corner -1.89 and -1.96 ns on average;
+master's forty averaged -1.97). The failing front is broad: with a fit's
+twenty worst from-to groups cured, the worst slack left is still -1.2 ns
+on average. Four groups fail in nearly every fit of both trees, at -1.0
+to -1.7 ns on average, and a fit's worst path is usually one of them:
+`upp_periph` to itself (the access-decode chain into `done` and the
+strobes), the data TLB's `o_phy_addr` into the D-cache FSM's flags
+(`o_live_trust`, `o_live_lookup`, `o_lock_any`, `o_fill_kept`), the same
+check's outputs into the bus merger's address, and decode's `d1.ins` into
+`d2_q.dest[0]`. This branch lost the date converter's paths (they failed
+in 8 of 10 fits of master) and gained one from the walk gate: the I-TLB's
+`check_stale` into the bus address, the worst path of seed 20.
+
+**The peripherals' held decodes** (first cut of this pass; written and
+parked on 2026-12-02, branch `timing/periph-held`): `done`, `wr`, `rd`
+and the strobes behind them read registered copies of the payload
+decodes; exact under the bus protocol. Checked here: lint, the miter
+against the files before the change (the block alone at seeds 1 and 2,
+inside the peripheral bench, and a broken protocol stops it), `make test`.
+
+**Tried and taken back: decode storing an instruction's class in D1.**
+`classify()` runs on each of D1's two slots in the clock the slot's
+packet goes on to D2, in front of D2's tags and destinations: `d1.ins` to
+`d2_q.dest[0]` is ten logic levels, five of them the classifier, and
+fails in nine of ten fits. Classifying once, as the packet is written
+into D1 (`d1_kind`), was the same clock for clock (CPU suite 360 of 360)
+and took those levels away there, but put them behind the Thumb expander
+on the way into D1: that path failed in every one of ten fits (-1.3 to
+-2.1 ns, the worst path of three) and the fits were worse for it (best
+-1.727 ns against -1.311, -2.005 against -1.702 on average). Reverted
+(430803b). The classifier fits on neither side of D1 as it is; a class
+for Thumb words taken from the 16-bit word, beside the expander instead
+of behind it, is the idea left.
+
+**The peripherals' held decodes, measured** (ten seeds, `e225a80`): best
+-1.311 ns (seed 13; master's best is -1.384), worse corner -1.702 ns on
+average against -1.963 before, 2,040 failing endpoints a fit against
+3,161. `upp_periph` to itself went from -1.34 to -0.82 ns on average and
+the paths from the memory system into the block from 590 endpoints a fit
+to 34; with that group gone the whole front moved.
+
+**The scaler's switch taken out again.** The same tree without
+`MISTER_DOWNSCALE_NN`, ten seeds (`fit/no-nn`): best -1.221 ns (seed 50),
+-1.669 ns on average, 1,858 failing endpoints, and 413 ALMs FEWER in the
+whole fit than with the switch. Eight of ten seeds are better without
+it; on 2026-12-03 six of ten were. Fourteen of twenty is no proof, but
+the switch buys nothing that shows, so `NGage.qsf` is master's again.
+
+**The memory bus's line buffer** (third cut): its four words were loaded
+from the read-ahead line under the comparison of the bus address with
+that line's block, 128 registers on one late enable (about 80 failing
+endpoints a fit). They are read under `lb_v` alone and every accepted
+SDRAM read sets `lb_v` anew, so the buffer takes the read-ahead line in
+every idle clock and the comparison stays in `lb_v`. The bus bench, `make
+test`, the flash sector-copy bench (6,498,617 clocks) and the fill
+bench's twelve clock figures are as before.
+
+**The D-cache's fault bit and its bus arbitration** (after the line
+buffer): `|o_fsr[3:0]` is a register of its own beside `o_fsr`
+(`o_fsr_any`), where the TLB's `o_fault` began behind an OR of four
+status bits; and the arbitration among the cache's four bus managers
+works out its next state, CYC and STB both for a store pushed in this
+clock and for none, the push choosing at the end with the
+physical-synonym comparison (`victim_alias`, 28 bits of the address that
+has just arrived) as the last choice. Both exact: CPU suite 360 of 360
+with every pinned clock count as before, unit benches, `make test`, the
+two reference benches.
+
+**Placement by clock region, a third time: no.** In the fits 92 % of the
+failing register pairs lie in two different spine clock regions
+(boundaries at X 25, 45, 67 and Y 19, 37, 59) and are charged about
+0.4 ns more clock skew than a pair inside one; the D-cache's state
+machine alone is spread over five. Trial `fit/p1` on `e225a80`: the
+D-cache's state machine, the D-TLB's check and the bus merger confined to
+one region (X 45..66, Y 19..36; `CUSTOM_REGION`, 2,900 cells). Ten seeds:
+best -1.692 ns, -1.945 on average, 2,773 failing endpoints, against
+-1.311, -1.702 and 2,040 without the region. As on 2026-11-09 and
+2026-11-16, a region takes the fitter's freedom and gives nothing back.
+
+**Three cuts at once, measured: worse; the two in the D-cache taken off.**
+Ten seeds of `7add70c` (the held decodes, the line buffer, the D-cache's
+fault bit and its arbitration, no scaler switch): best -1.594 ns, -2.159
+on average, 2,833 failing endpoints, against -1.221, -1.669 and 1,858
+for the same tree with the held decodes alone (`fit/no-nn`). The paths
+from the D-TLB's `o_phy_addr` went from 27 failing endpoints a fit to 228
+(88 of them into the store queue, where there had been none), and from
+its `o_hit_ok` registers from 88 to 304; those from `o_fsr` fell from 81
+to 34, as the fault bit meant them to. In the path traced the
+arbitration's rewrite saved no level: the synonym comparison still went
+through `push_sel`, the next strobe and the merger's select, nine levels
+as before, now with the comparison feeding two cones. Both D-cache
+changes are reverted (713e3b8) and the line buffer and the fault bit go
+through ten seeds each on their own. Lesson kept: one cut a build.
+
+**The line buffer and the fault bit, each on its own: no gain; both off.**
+Ten seeds each on the tree with the held decodes and no scaler switch
+(best -1.221 ns, -1.669 on average, 1,858 failing endpoints):
+
+| Tree | Best | Average | Failing endpoints a fit |
+|---|---|---|---|
+| with the line buffer change (`3df913c`) | -1.397 ns (seed 50) | -1.859 ns | 2,372 |
+| with it and the fault bit (`fit/fsr`) | -1.393 ns (seed 5) | -1.813 ns | 2,110 |
+
+Each took its own paths away and neither made the fits better; a tenth
+or two of a nanosecond on a ten-seed average is also what one netlist
+differs from another by with nothing meant (the log of 2026-12-02). The
+branch keeps the best tree measured: the held decodes, without the
+scaler's switch. What moved the fits tonight was the one change that took
+some 700 failing endpoints a fit away; cuts of a few dozen endpoints do
+not show, and the ones that added a late signal's fan-out (decode's class
+behind the expander, the arbitration's two cones) cost a third to a half
+of a nanosecond. Left for a later pass, in order of what they carry: the
+memory bus's front end (the address through the arbiter's multiplexer
+into upp_bus's decode, some 450 failing endpoints a fit over three
+groups), which wants a registered first clock, one clock more a bus
+access and so no exact change; the D-TLB check's outputs into the
+D-cache's control; decode's classifier for Thumb words beside the
+expander.
+
+## 2026-12-08: the branch's speed beside master's, on the board and in simulation
+
+The core file is seed 50 of the head (`5e1555b`, -1.221 ns; the pull
+request's build and the earlier trial build give the same file byte for
+byte), against the release `NGage_20261202.rbf`, which is master. Master
+has the menu's "CPU caches" option (Real: 16 KB I, 8 KB D; or 32 KB); the
+branch has 32 KB alone, so master was measured both ways. Everything ran
+from the MiSTer's RAM (the kit is in `build/perf-20261208`).
+
+**SPMark04, the nine tests in one pass, two passes a core at 32 KB:**
+
+| Test | Phone | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|---|
+| 3D Game, fps | 8.05 | 8.98 | 9.68, 9.69 | 9.68, 9.68 |
+| 3D FillRate, Mtexels/s | 1.73 | 1.73 | 1.80, 1.80 | 1.80, 1.80 |
+| 3D PolyCount, Ktriangles/s | 27.52 | 29.64 | 37.50, 37.50 | 37.46, 37.54 |
+| 2D Image, fps | 37.33 | 38.05 | 38.22, 38.22 | 38.18, 38.18 |
+| Image Scaling, bitmaps/s | 1.58 | 1.90 | 1.94, 1.96 | 1.94, 1.94 |
+| JPEG Encoding, Kpixels/s | 156.78 | 169.64 | 172.09, 172.16 | 171.56, 171.56 |
+| Contacts, contacts/s | 2.37 | 3.47 | 3.23, 3.18 | 3.12, 3.13 |
+| Calendar, events/s | 2.33 | 7.23 | 6.99, 7.01 | 6.94, 6.90 |
+| Disk Access, files/s | 2.64 | 22.22 | 20.58, 21.84 | 21.05, 21.05 |
+
+Beside master at 32 KB the branch is level in the six graphics and
+compute tests (JPEG 0.3 % and 2D Image 0.1 % lower, both passes alike) and
+2 to 3 % lower in Contacts, 1 % in Calendar; Disk Access lies inside
+master's own two passes. The branch differs from master's 32 KB mode in
+two things that cost clocks, the walk gate (an I-TLB walk waits until its
+instruction is the next to execute) and the flash read cache at 32 KB;
+which of the two the storage tests feel was not separated. Beside
+master's default the branch is the 32 KB mode: 8 % more in 3D Game, 26 %
+in PolyCount, and 4 to 10 % less in the three storage tests, which
+master's own 32 KB mode loses as well. Nothing is under the phone.
+
+**Games, sixty seconds of play behind the same keys:** Tony Hawk's free
+skate in the Warehouse at 20.4, 20.8 and 20.6 frames a second (master
+Real, master 32 KB, the branch; the changes a second of a two-line band
+of the picture, `fpsband.py`), Sonic N's first act at 24.0, 24.0 and 24.1
+changes of the whole picture a second (not its frame rate: a picture
+torn over two video frames counts twice). No difference shows.
+
+**Simulation, the whole core:** the flash sector-copy bench takes
+6,455,273 clocks on master at Real, 6,503,523 at 32 KB and 6,498,617 on
+the branch; the fill bench's twelve figures are within four timer ticks
+(of 48,000 to 72,000) between master at 32 KB and the branch, and master
+at Real differs from both in `rmw` (3.3 % fewer ticks) and by a few
+ticks in three others. Master's bench takes the menu's status word from
+the environment for this (a scratch change to the harness, kept as a
+patch beside the kit): the stub's initial value is applied at the first
+evaluation, so the word is set in every clock. The payload bench of
+`sim/cpu/payload-bench` was not run (its Docker image and the NEM-4 ROM
+are not on this machine).
+
+
+## 2026-12-08: the payload bench run here; what its transpose case measures; its kernels as a program for the phone
+
+The payload bench of `sim/cpu/payload-bench` ran on this Mac after all,
+for master (`23dc0ce`) and the branch (`5dfb49f`). Its ROM input, the
+decoded NEM-4 factory `core.bin`, was made from the 4.03 firmware pair
+that was already here (the hash is the one the runner asks for); SPMark04's
+files and the three game programs are the card copies. The runner named a
+Docker image that is not published (`jotego/simulator:arm64`; Docker Hub
+has an x86 `latest` of it alone), so the runs used the Verilator project's
+own image.
+
+**The runner names that image now** (`verilator/verilator:v5.054`,
+published for x86 and ARM hosts), fetches it when it is missing and no
+longer asks for an ARM container, so it runs on either kind of machine.
+Its `--cache` option is gone with the menu option it stood for: on this
+branch both of its values measured the one 32 KB cache. A result file
+has no cache field any more (format `v2`), and one made by the earlier
+runner is refused as a baseline, since the runner's own hash and the
+image's are part of that comparison.
+
+**Clocks a window, no extra waits:**
+
+| Case | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|
+| matrix4 | 23,675 | 17,437 | 17,704 |
+| transpose4 | 1,910 | 1,899 | 2,910 |
+| triangle_edges | 12,634 | 12,634 | 13,164 |
+| fill16_frame | 105,069 | 104,301 | 104,313 |
+| fill16_tail | 707 | 707 | 716 |
+| fill8_tail | 717 | 716 | 737 |
+| monkey-forward | 16,875 | 16,413 | 16,436 |
+| monkey-reverse | 16,608 | 16,413 | 16,436 |
+| sega-span | 15,990 | 15,912 | 15,939 |
+| sega-fill | 2,596 | 2,596 | 2,621 |
+| asphalt-table | 22,524 | 21,306 | 21,320 |
+| asphalt-double | 12,960 | 12,331 | 12,358 |
+| asphalt-single | 8,332 | 8,250 | 8,264 |
+| sega-scan | 3,471,563 | 3,463,850 | 3,463,858 |
+| diffuse_m10_8x8_jpeg | 36,251 | 35,913 | 35,913 |
+
+Beside master at 32 KB the branch is within 0.2 % in nine cases and 1.0
+to 1.5 % slower in three (sega-fill, fill16_tail, matrix4); fill8_tail is
+2.9 % slower, triangle_edges 4.2 % and transpose4 53 %. With the 2:9
+waits the transposes read 3,477 and 3,927 (13 %) and no other case
+differs by more than 3 %.
+
+**The transpose case measures page-table walks.** The guest's page table
+(`GUEST_SETUP` in `workloads.py`) maps everything with 1 MB sections: the
+calling loop at 0x000xxxxx, the payload at 0x100xxxxx, RAM at 0x800xxxxx.
+The section TLB has 64 entries indexed by address bits 25 to 20, and all
+three give index 0: every call into the payload and every return puts
+out the entry the other side needs. In warm windows, with no line fill
+at all, the bus still shows 192 single-word reads a window on master and
+127 on the branch, the walks' table reads. The function is 25
+instructions (six swaps and the return), so most of the window is walks.
+The branch's walk gate (the entry of 2026-12-07) makes the I-TLB's walk
+wait until its fetch is the next instruction to execute, where master
+starts it under the instructions ahead: about 16 clocks a miss, two
+misses a call, and (2,910 - 1,899) / 32 = 31.6 clocks a transpose is the
+whole difference. Two experiments, neither kept in the tree:
+
+| 32 transposes, waits 0:0 and 2:9 | 0:0 | 2:9 |
+|---|---|---|
+| Master, 32 KB | 1,899 | 3,477 |
+| Branch | 2,910 | 3,927 |
+| Branch with the gate off (`walk_go` tied high) | 1,861 | 2,734 |
+| Payload's megabyte on 4 KB pages, master at 32 KB | 1,855 | 2,359 |
+| Payload's megabyte on 4 KB pages, branch | 1,855 | 2,359 |
+
+With the payload on pages (a coarse table of 256 entries in the guest's
+setup, as Symbian maps a program's code) master and the branch are equal
+to the clock, in matrix4 (17,662) and triangle_edges (12,046) as well.
+What stays true of the gate: an I-TLB miss costs about 16 clocks more
+than on master. On the phone's own map that is a matter of process
+switches, not of every call; Contacts and Calendar in SPMark04 (the entry
+before this one) may carry some of it.
+
+**QDBench** (`tools/phonebench`) is the bench's fifteen kernels as an
+application for the phone, made as QDProbe is (no SDK; that program's
+entry code, import stubs and image maker). `build.sh --rom core.bin
+--spmark-dir DIR --fixtures DIR` takes the bench's own three inputs and
+writes `build/phonebench/QDBench.app` (190 KB) and `QDBenchQ.app` (a
+quarter of the time a kernel, one pass).
+
+- `mkcases.py` takes the cases, their input data and their expected
+  results from the bench's modules. Of a program's code the table holds
+  what the kernels execute and the words they read, found by running each
+  SPMark and GLES case once in Unicorn: 2,980 bytes of the five programs
+  in all. The app puts each piece into a code chunk at the offset it has
+  in its own program's page, adds the load address to the three words
+  that are link addresses and fills the three import slots.
+- The code the bench takes from the original N-Gage's ROM is not copied:
+  the signed divide of EUser.dll (ordinal 1514), FbsCli.dll's ordinals 62
+  and 105 and MediaServerVideo.dll's error diffusion, with the one
+  function of Gdi.dll it calls. The QD's 4.10 ROM has the same files at
+  other addresses, and every byte the kernels execute of them is the
+  same; the app finds a file by its name in the ROM's directory.
+- A kernel is first run once on the bench's input and its memory
+  compared with the bench's expected result (a CRC-32 for the large
+  ones); a kernel that fails is reported and not timed. Then windows run
+  back to back for 512 ticks (8 s), and the same calls once more with a
+  return in place of the kernel; the difference is the kernel's own time.
+  Two passes, the faster reading counts; the clock is read from the add
+  loops, as in QDProbe's report (`report.py FILE...`). A loop cut out of
+  the middle of its function is entered with every register loaded and
+  leaves through four words written behind it.
+- So a figure is not the simulated bench's: the caches stay warm, the
+  calling loop is taken off, and the map is the firmware's own.
+
+In the reference model on the stock 4.10 firmware all fifteen pass their
+checks, and since the model charges 16 ns an instruction the report
+prints instruction counts: sega-scan 1,427,456 against the bench
+oracle's 1,427,978, sega-fill 2,560 against 2,560, matrix4 14,180
+against 14,176.
+
+**On the board** (everything from the MiSTer's RAM; the release
+`NGage_20261202.rbf`, which is master, at both settings of its "CPU
+caches" option, and the branch's seed 50 of `5e1555b`), clocks a window:
+
+| Kernel | Master, Real | Master, 32 KB | Branch |
+|---|---|---|---|
+| matrix4 | 18,774 | 18,663 | 18,700 |
+| transpose4 | 963 | 963 | 963 |
+| triangle_edges | 11,752 | 11,752 | 11,731 |
+| fill16_frame | 56,496 | 56,496 | 56,496 |
+| fill16_tail | 1,722 | 1,722 | 1,728 |
+| fill8_tail | 1,713 | 1,716 | 1,719 |
+| monkey-forward | 16,387 | 16,387 | 16,387 |
+| monkey-reverse | 16,387 | 16,387 | 16,387 |
+| sega-span | 15,893 | 15,893 | 15,893 |
+| sega-fill | 2,565 | 2,569 | 2,569 |
+| asphalt-table | 21,817 | 21,298 | 21,298 |
+| asphalt-double | 12,294 | 12,294 | 12,315 |
+| asphalt-single | 8,194 | 8,194 | 8,194 |
+| sega-scan | 2,357,510 | 2,353,153 | 2,353,153 |
+| diffuse_m10_8x8_jpeg | 36,733 | 36,188 | 36,188 |
+
+A reading is good to one tick of its run, 0.2 %. The branch and master
+at 32 KB are within that in every kernel, and the transposes take 963
+clocks on all three: 30 clocks for the function's 25 instructions, with
+no walk in sight. Master's Real caches cost 2.4 % in asphalt-table, 1.5 %
+in the error diffusion and 0.6 % in matrix4. The fills run at the SDRAM's
+write rate (56,496 clocks for a picture's 18,304 words). Result files:
+`tools/phonebench/results` (`core-...` and the model's quick run).
+
+Not run on the phone yet: the program has to go onto the phone's card
+(`System/Apps/QDBench/QDBench.app`) and be started from its menu.

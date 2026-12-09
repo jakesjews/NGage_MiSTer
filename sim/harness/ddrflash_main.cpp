@@ -420,12 +420,24 @@ int main(int argc, char **argv) {
 		if ((r & 1) && !b.win_on) { b.settle(); b.plant_window(0xA000, 0x2AD000); }
 		b.new_windows(r & 1);
 		b.run(20000, true);
-		// a reset in the middle of things; nor_flash drops its requests
+		// a reset in the middle of things; nor_flash drops its requests. A
+		// write still waiting when the reset comes has reached DDR3 or it has
+		// not (its command may already have been taken): either is right, as
+		// for a word a phone is programming when it is reset, but the word
+		// is whole, the old one or the new.
 		if (r % 3 == 1) {
+			struct { bool on; uint32_t addr; uint16_t wdata; } pend[2];
+			for (int n = 0; n < 2; n++) pend[n] = {b.p[n].req && b.p[n].we, b.p[n].addr, b.p[n].wdata};
 			b.reset = true;
 			b.p[0].req = b.p[1].req = false;
 			for (int i = 0, n = b.rng.range(1, 6); i < n; i++) b.tick();
 			b.reset = false;
+			for (int i = 0; i < 64; i++) b.tick();
+			for (int n = 0; n < 2; n++) if (pend[n].on) {
+				uint16_t now = b.ddr.half(b.phys(n, pend[n].addr));
+				CHECK(now == b.shadow[n][pend[n].addr] || now == pend[n].wdata, "a write under a reset is whole: the old word or the new");
+				b.shadow[n][pend[n].addr] = now;
+			}
 		}
 		// a download over a part of the image the reads use
 		if (r % 4 == 2) {

@@ -7,6 +7,7 @@ module upp_euart (
     input  wire        clk,
     input  wire        reset,
     input  wire        req,
+    input  wire        req_held,      // req with the size decode of a clock ago (upp_periph)
     input  wire        enabled,
     input  wire        commit,
     input  wire        we,
@@ -14,8 +15,10 @@ module upp_euart (
     input  wire [31:0] din,
     input  wire [ 3:0] sel,
     output wire        claim,
+    output wire        claim_held,    // claim and ready with the address decodes of a clock ago
     output wire        bad,
     output wire        ready,
+    output wire        ready_held,
     output reg  [31:0] dout,
     output wire        irq_pending,
     output wire        tx_valid,
@@ -70,12 +73,25 @@ module upp_euart (
         .raddr(rx_consumer),
         .rdata(rx_q)
     );
-    assign claim = req && enabled && (a == 32'h0c150510 || a == 32'h0c150514 ||
+    wire hit = a == 32'h0c150510 || a == 32'h0c150514 ||
         data_word || a == 32'h0c150558 || a == 32'h0c15055c ||
-        a == 32'h0c150560 || status_word);
+        a == 32'h0c150560 || status_word;
+    assign claim = req && enabled && hit;
     assign bad = claim && (!lanes_ok || (rx_read && rx_count == 0));
     assign ready = !claim || (!tx_write || tx_count < 16) &&
         (!rx_read || rx_count == 0 || rx_sample == 2);
+    // The address decodes a clock later: in an access's second clock and
+    // after they equal the live ones (the address, the lanes and the
+    // direction hold for the whole access). The queues' state stays live.
+    reg hit_q, tx_write_q, rx_read_q;
+    always @(posedge clk) begin
+        hit_q      <= hit;
+        tx_write_q <= tx_write;
+        rx_read_q  <= rx_read;
+    end
+    assign claim_held = req_held && enabled && hit_q;
+    assign ready_held = !claim_held || (!tx_write_q || tx_count < 16) &&
+        (!rx_read_q || rx_count == 0 || rx_sample == 2);
     assign tx_valid = !reset && tx_count != 0 && tx_sample == 2;
     assign tx_data = tx_q;
     // Native RX producer/consumer indices are four bits; leave one slot empty.
