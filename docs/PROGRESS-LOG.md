@@ -12729,7 +12729,6 @@ decodes; exact under the bus protocol. Checked here: lint, the miter
 against the files before the change (the block alone at seeds 1 and 2,
 inside the peripheral bench, and a broken protocol stops it), `make test`.
 
-// refused_by: merge_ladder_exhausted · collision: none (1 contested hunk(s), neither side deleted the other's lines)
 **Tried and taken back: decode storing an instruction's class in D1.**
 `classify()` runs on each of D1's two slots in the clock the slot's
 packet goes on to D2, in front of D2's tags and destinations: `d1.ins` to
