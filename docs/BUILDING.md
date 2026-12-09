@@ -66,8 +66,10 @@ way gives the released file bit for bit, on any day (see below).
   rsync here and Docker on the server, and exits with status 2 while timing
   is not met.
 - Start a GitHub build from **Actions → CI Build → Run workflow**.
-  Choose the branch and enter the Quartus fitter seed. Leaving the field
-  blank uses the seed in the selected branch's `NGage.qsf`.
+  Choose the branch and enter one fitter seed or a comma-separated list such
+  as `7,13,50` in the `seed` field. Each seed gets its own build and artifacts.
+  Leaving the field blank runs one build using the seed in the selected
+  branch's `NGage.qsf`.
   A negative setup slack is a warning on the run's page, not a failed job,
   while the core does not meet 104 MHz. Negative hold, recovery or removal
   slack at any analyzed corner fails the job, as a build error does. The
