@@ -711,7 +711,8 @@
 		return fromPackage(bytes, progress);
 	}
 
-	const api = { unpack, images, contents, sha256, UnpackError, PACKAGE, ARCHIVE, FIRMWARE, PACK, CHIPS };
+	// inflate is also the zip reader of the game-card page (card.js)
+	const api = { unpack, images, contents, sha256, inflate, UnpackError, PACKAGE, ARCHIVE, FIRMWARE, PACK, CHIPS };
 	if (typeof module !== 'undefined' && module.exports) module.exports = api;
 	else root.NGageUnpack = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
