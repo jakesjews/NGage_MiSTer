@@ -43,15 +43,19 @@ way gives the released file bit for bit, on any day (see below).
 
 - **The core does not meet its 104 MHz constraint yet.** Quartus finishes the
   compile without errors and with the critical warning "Timing requirements
-  not met". The released build of 2026-12-02 has a worst setup slack of
-  -1.38 ns with the fitter seed in `NGage.qsf` (`SEED`), the best of forty
-  seeds, which gave -1.4 to -2.8 ns. The released core runs on the board.
+  not met". The released build of 2026-12-08 has a worst setup slack of
+  -1.22 ns with the fitter seed in `NGage.qsf` (`SEED`), the best of a
+  pull request's ten seeds, which gave -1.2 to -2.2 ns. The released core
+  runs on the board.
 - A build is reproducible: the same source and seed give the same RBF on
   any day. The menu's version string is the release's date in
   `rtl/version.vh`, set by hand when a release's seeds are swept, and not
   the day of the build. It is part of the logic: a core that took the
   build's date fitted differently from one day to the next (a release
   built again a day later with its own seed went from -1.48 to -1.65 ns).
+  The release of 2026-12-08 keeps the string of the release before it,
+  261202: its core is the pull request's own build, and a new string
+  would have been another fit.
   The framework still writes `build_id.v` before each compile; nothing
   reads it.
 - `./build.sh` is optional, for a build server: it copies the tree to a Linux
@@ -70,7 +74,7 @@ way gives the released file bit for bit, on any day (see below).
   RBF and available Quartus outputs and reports are uploaded either way.
 - A pull request that changes the design, the timing scripts or the
   workflow is built by itself with ten seeds (5, 6, 7, 9, 13, 20, 30, 40,
-  50 and 80; 80 is the release's). Their
+  50 and 80; 50 is the release's). Their
   figures come as one table (`tools/ci_summary.py`) in a comment in the
   pull request and on the run's summary page, each seed with links to its
   timing reports and its core. A newer push stops the builds of the push

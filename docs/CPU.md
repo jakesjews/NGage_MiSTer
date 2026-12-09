@@ -770,14 +770,14 @@ every time; the date is the core's version string, and another day's
 build of the same source and seed can fit differently (0.2 ns in the one
 case measured, 2026-11-20).
 
-- The release, NGage_20261202.rbf (seed 80 of forty, GitHub's build of
-  2026-12-02, with that day's timing pass: eight exact changes, each of
-  which takes a group of registers out of the failing paths or shortens
-  its path; docs/PROGRESS-LOG.md): worst setup slack -1.377 ns at the
-  slow 100C corner and -1.384 ns at slow -40C against 104 MHz, with
-  2,355 and 1,546 failing endpoints. Hold slack is positive at every
-  corner (0.066 ns at the least). 36,502 ALMs (87 %), 41,744 registers,
-  481 of 553 M10Ks.
+- The release, NGage_20261208.rbf (seed 50 of the ten of pull request
+  18, GitHub's build of 2026-12-08: one cache size, the date converter
+  over three clocks, the walk gate, a 32 KB flash read cache and the
+  peripherals' held decodes; docs/PROGRESS-LOG.md): worst setup slack
+  -1.205 ns at the slow 100C corner and -1.221 ns at slow -40C against
+  104 MHz, with 902 and 569 failing endpoints. Hold slack is positive at
+  every corner (0.054 ns at the least). 37,039 ALMs (88 %), 43,230
+  registers, 382 of 553 M10Ks.
 - Its sources' forty seeds, worse of the two slow corners: -1.97 ns on
   average (-1.38 to -2.81), 3,748 failing endpoints and -1,699 ns of
   negative slack a fit at slow 100C. The sources before the pass

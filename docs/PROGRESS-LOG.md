@@ -13029,3 +13029,24 @@ write rate (56,496 clocks for a picture's 18,304 words). Result files:
 
 Not run on the phone yet: the program has to go onto the phone's card
 (`System/Apps/QDBench/QDBench.app`) and be started from its menu.
+
+## 2026-12-08: release NGage_20261208.rbf
+
+Pull request 18 is merged (9698338) and its seed 50 build is the release:
+`releases/NGage_20261208.rbf` in place of `NGage_20261202.rbf`, with
+`NGage.qsf` naming seed 50. Worst setup slack -1.205 ns at slow 100C and
+-1.221 ns at slow -40C (the release before: -1.377 and -1.384), 902 and
+569 failing endpoints, hold 0.054 ns at the least, 37,039 ALMs, 382
+M10Ks. The file is the pull request's own build, the same bytes from
+its builds of `5e1555b` and `a92cbed` (sha256 8f9b3022...0468), and the
+version string stays 261202: a new string would have been another fit.
+The menu therefore still shows v261202; the file's name tells the two
+releases apart.
+
+It is the file that ran on the board today, from RAM: SPMark04 twice,
+Tony Hawk and Sonic N in play and QDBench (the two entries above), and
+a series of starts of the QD's firmware this evening, three from a blank
+phone (Time dialog at 106 to 107 s, the idle screen after OK, OK) and
+eight restarts (idle screen at 47 s each time, the menu opened after the
+last). With the day's other runs that is eighteen starts on this core,
+none failed. Its sound has not been listened to.
