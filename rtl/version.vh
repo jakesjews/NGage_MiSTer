@@ -5,4 +5,4 @@
 // same sources and fitter seed give the same core on any day
 // (docs/BUILDING.md). The framework still writes build_id.v with the
 // build's date before every compile; nothing reads it.
-`define NGAGE_VERSION "261202"
+`define NGAGE_VERSION "261208"
