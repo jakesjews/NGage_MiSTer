@@ -2,18 +2,14 @@
 
 **This core was developed using AI.**
 
-The Nokia N-Gage QD as a MiSTer core. The phone's own firmware boots on a
-reconstruction of its hardware, so N-Gage game cards run as they did on the
-phone. Its cellular software runs as well, with a test SIM in the slot and
-no radio behind it.
+The Nokia N-Gage QD as a MiSTer core.
 
 ## What you need
 
 - A MiSTer with an SDRAM module (32 MB or larger).
-- The N-Gage QD firmware, version 4.10 (model RH-29), as it comes in Nokia's
-  service packages for the phone: `N-GageQD RH-29.zip`. It is Nokia's and is
-  not included. Searching the Internet Archive for "Nokia DCT4 firmwares"
-  finds the collection that has it in its file list.
+- The N-Gage QD firmware
+  - Version 4.10 (model RH-29)
+  - Search the Internet Archive for "Nokia DCT4 firmwares".
   - `N-GageQD RH-29.zip` (811,528,203 bytes): SHA-256
     `8cbfc6e54b9e59b4c8cb72712297629359db443af78505d9f7188eda8f38732b`
 - Game cards as `.mmc` images (see [Game cards](#game-cards)).
