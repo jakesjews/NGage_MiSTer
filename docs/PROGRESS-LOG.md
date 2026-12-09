@@ -13062,18 +13062,21 @@ puts several games on one card, which until now only the scripts behind
 the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
 
 - **Archives.** The games of the Internet Archive's collection are RAR 4
-  and RAR 5 files, a zip, a 7z, and a 7z named `.rar`. libarchive.js (the
-  ready-made WebAssembly build of libarchive) gave a wrong file in eight of
-  the 68 archives without an error and stopped early in a ninth, a solid
-  RAR 4 archive, which the current libarchive refuses as well (it read the
-  two of the eight tried). The page therefore has its own small module, `web/arc.wasm` (134 KB), built from
-  `tools/webarc`: dmc_unrar 1.8.0 (one C file, GPL-2.0-or-later) for RAR
-  and the LZMA SDK's 7z decoder (public domain), which also decodes the
-  LZMA blocks of an Aaru dump. Zip goes through the unpacker's inflate.
-  Read this way, the 64 archives of the collection that hold card files
-  give the same files as the unar extraction of 2026-11-20 (Bomberman's
-  three files beside its game folder are left out and said so); the six
-  BLZ packages are refused by name.
+  and RAR 5 files, a zip, a 7z, and a 7z named `.rar`. RAR and 7z are read
+  by 7-Zip itself, the npm package 7z-wasm (7-Zip 24.09 as WebAssembly),
+  run on a file system in memory; it also unpacks the LZMA blocks of an
+  Aaru dump. Zip goes through the unpacker's inflate. Read this way, the
+  64 archives of the collection that hold card files give the same files
+  as the unar extraction of 2026-11-20 (Bomberman's three files beside its
+  game folder are left out and said so); the six BLZ packages are refused
+  by name. Two readers were tried before it. libarchive.js (the ready-made
+  WebAssembly build of libarchive) gave a wrong file in eight of the 68
+  RAR archives without an error and stopped early in a ninth, a solid
+  RAR 4 archive. The page then had a module of its own, built from
+  dmc_unrar and the LZMA SDK's decoder (25,000 lines of their C in
+  `tools/webarc`), chosen for their licences; it read everything, and it
+  was replaced by the package the same day at the user's word, who did not
+  want that much foreign code in the repository for it.
 - **The card.** The FAT writer is the page's own (mkcard.py uses mtools).
   For Sonic N's folder it gives the partition table, boot sector and
   registers of mkcard.py's card, but for the date in the CID: the page
@@ -13092,9 +13095,18 @@ the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
   512 MB, sizes not made before (Tony Hawk runs into the Warehouse from
   each). No card of the page's has been on the MiSTer yet.
 - **The page.** In Chrome, locally and on the deployment: files, a chosen
-  folder, one card and a card each, the refusals; the card saved from the
-  browser is the same file as the one made in Node (sha256 347d2f89...).
-  `web/vercel.json` now serves clean addresses and gives `/cards` a
-  content security policy of its own (WebAssembly, and loading from its
-  own address); the unpacker page keeps the strict one. `node
-  web/test-cards.mjs` is the library's test.
+  folder, one card and a card each, the refusals (a BLZ package, an
+  archive with a password; in Node also one cut short, one with a changed
+  bit and one part of several); the card saved from the browser is the
+  same file as the one made in Node.
+  `web/vercel.json` serves clean addresses and gives `/cards` a content
+  security policy of its own (WebAssembly, and loading from its own
+  address); the unpacker page keeps the strict one. The site now has a
+  build step (`web/build.mjs`: the pages and the package's files into
+  `web/public`), which Vercel runs. `node web/test-cards.mjs` is the
+  library's test.
+- **Times.** A card's file times are the archive's: RAR 4 and zip store
+  wall-clock times, which are kept; RAR 5 and 7z store moments, taken as
+  UTC. 7-Zip turns a RAR 4 time into a moment with today's offset of the
+  computer's time zone, so the page takes that offset off again: cards
+  made under four time zones are the same files.

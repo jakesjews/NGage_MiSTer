@@ -19,10 +19,11 @@
 	const waiting = [];              // what was dropped while something else was being read
 	let busy = false, links = [];
 
-	// the unpacker for RAR and 7z; without it zip, folders and images still work
+	// 7-Zip (the 7z-wasm package) reads RAR and 7z; without it zip, folders and images still work
 	let arc = null;
-	const arcReady = fetch('arc.wasm').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('arc.wasm')))).then(loadArc)
-		.then((a) => { arc = a; }, () => {});
+	const arcReady = !window.SevenZip ? Promise.resolve()
+		: fetch('vendor/7zz.wasm').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('7zz.wasm'))))
+			.then((wasm) => { arc = loadArc(window.SevenZip, wasm); }, () => {});
 
 	function say(text, isError) {
 		status.textContent = text;

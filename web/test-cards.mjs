@@ -9,6 +9,7 @@
 // read back, and with more than one, all of them into one card.
 // Where dosfstools and mtools are installed, fsck.fat must find every card
 // made here in order and mtools must list it.
+// It needs the page's one package: `npm install` in web/ first.
 import { readFileSync, writeFileSync, statSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, basename, relative, sep, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const card = require('./card.js'), { inflate } = require('./unpack.js');
-const arc = await card.loadArc(readFileSync(join(here, 'arc.wasm')));
+const arc = card.loadArc(require('7z-wasm'), readFileSync(join(here, 'node_modules/7z-wasm/7zz.wasm')));
 const opts = { arc, inflate };
 
 let failed = 0;

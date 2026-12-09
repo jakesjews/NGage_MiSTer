@@ -110,103 +110,113 @@
 
 	// ------------------------------------------------- the archive reader
 	//
-	// tools/webarc built to WebAssembly (arc.wasm): RAR, 7z and Aaru's LZMA.
-	// A fresh instance is made for every archive, so that its memory goes
-	// when the archive is done.
+	// RAR and 7z are read by 7-Zip itself, as the npm package 7z-wasm has it
+	// compiled to WebAssembly: its command line, run on a file system that
+	// lives in memory. Every run gets a fresh instance, so that its memory
+	// goes when the archive is done.
 
-	// source: the module's bytes, or a Response for it
-	async function loadArc(source) {
-		const module = source instanceof ArrayBuffer || ArrayBuffer.isView(source)
-			? await WebAssembly.compile(source) : await WebAssembly.compileStreaming(source);
-		return { module };
+	// factory: the package's export (SevenZip); wasm: the bytes of its 7zz.wasm
+	function loadArc(factory, wasm) {
+		return { factory, wasm: new Uint8Array(wasm) };
 	}
 
-	async function arcInstance(arc) {
-		let x = null;
-		const imports = {
-			env: { emscripten_notify_memory_growth() {} },
-			// only assert's message comes through here: it is dropped
-			wasi_snapshot_preview1: {
-				fd_close: () => 0,
-				fd_seek: () => 0,
-				fd_write(fd, iov, n, written) {
-					const m = new DataView(x.memory.buffer);
-					let total = 0;
-					for (let i = 0; i < n; i++) total += m.getUint32(iov + 8 * i + 4, true);
-					m.setUint32(written, total, true);
-					return 0;
-				},
-			},
-		};
-		x = (await WebAssembly.instantiate(arc.module, imports)).exports;
-		if (x._initialize) x._initialize();
-		return x;
+	// One run of 7-Zip: put(fs) writes its input, argv is its command line.
+	// Returns { fs, code, said }: its file system, exit code and messages.
+	async function sevenZip(arc, put, argv) {
+		const said = [];
+		const z = await arc.factory({
+			wasmBinary: arc.wasm,
+			print: (line) => said.push(line),
+			printErr: (line) => said.push(line),
+			stdin: () => null,              // it must never stop to ask for anything
+		});
+		put(z.FS);
+		let code;
+		try {
+			code = z.callMain(argv);
+		} catch (e) {
+			code = typeof e.status === 'number' ? e.status : 2;
+			said.push(String(e.message || e));
+		}
+		return { fs: z.FS, code, said: said.join('\n') };
 	}
 
-	const cstr = (x, p) => {
-		if (!p) return '';
-		const m = new Uint8Array(x.memory.buffer);
-		let e = p;
-		while (m[e]) e++;
-		return new TextDecoder().decode(m.subarray(p, e));
+	// A card's times are wall-clock times, as FAT keeps them: ms whose UTC
+	// fields are the clock's reading. A file's time on this computer is
+	// taken in this computer's time zone.
+	const wallClock = (ms) => {
+		const d = new Date(ms);
+		return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
 	};
-	function arcError(x, code) {
-		const what = cstr(x, x.arc_error());
-		if (code === 2) return new CardError('unsupported', what);
-		if (code === 4) return new CardError('too-large', 'not enough memory to unpack it');
-		return damaged(what);
-	}
-	function arcPut(x, bytes) {
-		const p = x.malloc(bytes.length || 1);
-		if (!p) throw new CardError('too-large', 'not enough memory to unpack it');
-		new Uint8Array(x.memory.buffer).set(bytes, p);
-		return p;
-	}
 
 	// The files of a RAR or 7z archive: { entries: [{ path, data, size, time }], dirs }
 	async function arcEntries(arc, bytes, tick) {
-		const x = await arcInstance(arc);
-		const at = arcPut(x, bytes);
-		const code = x.arc_open(at, bytes.length);
-		if (code) throw arcError(x, code);
-		const entries = [], dirs = [];
-		const n = x.arc_count();
-		for (let i = 0; i < n; i++) {
-			const path = cstr(x, x.arc_name(i)).replace(/\\/g, '/');
-			if (x.arc_is_dir(i)) {
-				dirs.push(path);
-				continue;
-			}
-			const size = x.arc_size(i);
-			const out = x.malloc(size || 1);
-			if (!out) throw new CardError('too-large', 'not enough memory to unpack it');
-			const r = x.arc_extract(i, out, size);
-			if (r) throw arcError(x, r);
-			const data = new Blob([new Uint8Array(x.memory.buffer).slice(out, out + size)]);
-			x.free(out);
-			const t = x.arc_time(i);
-			entries.push({ path, data, size, time: t < 0 ? null : t * 1000 });
-			await tick((i + 1) / n);
+		const run = await sevenZip(arc, (fs) => {
+			fs.writeFile('/archive', bytes);
+			fs.mkdir('/out');
+		}, ['x', '/archive', '-o/out', '-y', '-bd', '-pnone']);
+		// 7-Zip's exit code 1 is a warning (data after the archive's end, say): its files are whole
+		if (run.code > 1) {
+			const said = run.said;
+			if (/Wrong password/i.test(said)) throw new CardError('unsupported', 'the archive is protected by a password');
+			if (/Missing volume|Multivolume = \+/i.test(said)) throw new CardError('unsupported', 'it is one part of an archive split in several');
+			if (/Unsupported/i.test(said)) throw new CardError('unsupported', 'the archive is packed in a way 7-Zip does not read');
+			if (run.code === 8 || /allocate/i.test(said)) throw new CardError('too-large', 'not enough memory to unpack it');
+			throw damaged(/Unexpected end/i.test(said) ? 'it ends early' : /CRC Failed|Data Error|Headers Error/i.test(said) ? 'a file in it fails its checksum' : 'it does not open as an archive');
 		}
-		x.arc_close();
+		// RAR 4 stores a file's time as wall clock, and 7-Zip turns it into a
+		// moment with the time zone's offset of today, whatever the date:
+		// taking the same offset off again gives the stored time back. RAR 5
+		// and 7z store a moment, which is taken as UTC. Either way an archive
+		// gives the same card on every computer.
+		const rar4 = bytes[0] === 0x52 && bytes[6] === 0;
+		const offset = rar4 ? new Date().getTimezoneOffset() * 60000 : 0;
+		const fs = run.fs, entries = [], dirs = [];
+		const walk = (dir, rel) => {
+			for (const name of fs.readdir(dir)) {
+				if (name === '.' || name === '..') continue;
+				const at = dir + '/' + name, st = fs.stat(at);
+				if (fs.isDir(st.mode)) {
+					dirs.push(rel + name);
+					walk(at, rel + name + '/');
+				} else if (fs.isFile(st.mode)) {
+					const data = fs.readFile(at);
+					fs.unlink(at);
+					entries.push({ path: rel + name, data: new Blob([data]), size: data.length, time: Math.floor((st.mtime.getTime() - offset) / 1000) * 1000 });
+				}
+			}
+		};
+		walk('/out', '');
+		await tick(1);
 		return { entries, dirs };
 	}
 
-	// Aaru's LZMA: five property bytes, then a raw LZMA1 stream. Returns the
-	// decoder for one dump: (stored bytes, unpacked length) -> bytes.
-	async function lzmaDecoder(arc) {
+	// Aaru's LZMA blocks: five property bytes, then a raw LZMA1 stream. Each
+	// becomes an .lzma file (the same with the unpacked length between the
+	// two), and 7-Zip unpacks them all in one run. blocks: [{ packed, length }].
+	async function unLzma(arc, blocks) {
 		if (!arc) throw new CardError('unsupported', 'the dump is compressed and the unpacker did not load');
-		const x = await arcInstance(arc);
-		return (stored, length) => {
-			const src = arcPut(x, stored), dst = x.malloc(length || 1);
-			if (!dst) throw new CardError('too-large', 'not enough memory to unpack it');
-			const bad = x.lzma_raw(src, src + 5, stored.length - 5, dst, length);
-			const out = new Uint8Array(x.memory.buffer).slice(dst, dst + length);
-			x.free(src);
-			x.free(dst);
-			if (bad) throw damaged('a compressed block of the dump does not unpack');
-			return out;
-		};
+		const run = await sevenZip(arc, (fs) => {
+			fs.mkdir('/in');
+			fs.mkdir('/out');
+			blocks.forEach((b, i) => {
+				const file = new Uint8Array(b.packed.length + 8);
+				file.set(b.packed.subarray(0, 5), 0);
+				new DataView(file.buffer).setUint32(5, b.length, true);
+				file.set(b.packed.subarray(5), 13);
+				fs.writeFile('/in/' + i + '.lzma', file);
+			});
+		}, ['x', '/in/*.lzma', '-o/out', '-y', '-bd']);
+		return blocks.map((b, i) => {
+			let data = null;
+			try {
+				data = run.fs.readFile('/out/' + i);
+			} catch (e) {
+				// reported below
+			}
+			if (run.code || !data || data.length !== b.length) throw damaged('a compressed block of the dump does not unpack');
+			return data;
+		});
 	}
 
 	// The files of a zip: stored or deflated members, their CRC-32 checked.
@@ -385,8 +395,8 @@
 
 	// ------------------------------------------------- card images
 
-	// FAT date and time words from a time in ms (UTC, so that the same input
-	// gives the same card everywhere)
+	// FAT date and time words from a wall-clock time (ms whose UTC fields are
+	// the clock's reading, see wallClock)
 	function dosTime(ms) {
 		const d = new Date(ms);
 		const y = Math.min(Math.max(d.getUTCFullYear(), 1980), 2107);
@@ -562,44 +572,60 @@
 		for (let i = 0, p = at + 14; i < u16(bytes, at + 4); i++, p += 14) index.push({ id: ascii(bytes, p, 4), type: u16(bytes, p + 4), at: u64(bytes, p + 6) });
 		const stored = (p) => bytes.subarray(p, p + 8);
 		const equal = (a, b) => a.every((v, i) => v === b[i]);
-		let lzma = null;
-		const payload = async (p, comp, clen, length, ccrc, crc, what) => {
+		// where a block's stored bytes are, how they are stored and how long they are stored and unpacked
+		const where = (p) => (ascii(bytes, p, 4) === 'DBLK' ? { at: p + 36, comp: u16(bytes, p + 6), clen: u32(bytes, p + 12), length: u32(bytes, p + 16) }
+			: { at: p + 49, comp: u16(bytes, p + 6), clen: u64(bytes, p + 17), length: u64(bytes, p + 25) });
+		// the compressed blocks are unpacked several at once, in one run of 7-Zip
+		const unpacked = new Map();
+		const unpack = async (positions) => {
+			const todo = [...new Set(positions)].map(where).filter((w) => w.comp === 1 && !unpacked.has(w.at));
+			if (!todo.length) return;
+			const got = await unLzma(arc, todo.map((w) => ({ packed: bytes.subarray(w.at, w.at + w.clen), length: w.length })));
+			todo.forEach((w, i) => unpacked.set(w.at, got[i]));
+		};
+		const payload = (p, comp, clen, length, ccrc, crc, what) => {
 			let data;
 			if (comp === 0) data = bytes.subarray(p, p + length);
 			else if (comp === 1) {
-				const packed = bytes.subarray(p, p + clen);
-				if (ccrc.some((v) => v) && !equal(crc64(packed), ccrc)) throw damaged(what + ' of the dump fails its checksum');
-				if (!lzma) lzma = await lzmaDecoder(arc);
-				data = lzma(packed, length);
+				if (ccrc.some((v) => v) && !equal(crc64(bytes.subarray(p, p + clen)), ccrc)) throw damaged(what + ' of the dump fails its checksum');
+				data = unpacked.get(p);
 			} else throw new CardError('unsupported', 'the dump uses a compression this page does not read');
-			if (data.length !== length || (crc.some((v) => v) && !equal(crc64(data), crc))) throw damaged(what + ' of the dump fails its checksum');
+			if (!data || data.length !== length || (crc.some((v) => v) && !equal(crc64(data), crc))) throw damaged(what + ' of the dump fails its checksum');
 			return data;
 		};
 		const blocks = new Map();
-		const block = async (p) => {
+		const block = (p) => {
 			if (!blocks.has(p)) {
 				if (ascii(bytes, p, 4) !== 'DBLK') throw damaged('the dump\'s index points at no data block');
-				blocks.set(p, { sector: u32(bytes, p + 8), data: await payload(p + 36, u16(bytes, p + 6), u32(bytes, p + 12), u32(bytes, p + 16), stored(p + 20), stored(p + 28), 'a block') });
+				blocks.set(p, { sector: u32(bytes, p + 8), data: payload(p + 36, u16(bytes, p + 6), u32(bytes, p + 12), u32(bytes, p + 16), stored(p + 20), stored(p + 28), 'a block') });
 			}
 			return blocks.get(p);
 		};
-		const tag = async (type) => {
+		const tag = (type) => {
 			const e = index.find((x) => x.id === 'DBLK' && x.type === type);
-			return e ? (await block(e.at)).data : null;
+			return e ? block(e.at).data : null;
 		};
-		const cid = await tag(55), csd = await tag(56);
+		await unpack(index.filter((x) => x.id === 'DBLK' || x.id === 'DDT*').map((x) => x.at));
+		const cid = tag(55), csd = tag(56);
 		if (!cid || !csd || cid.length < 15 || csd.length < 15) throw new CardError('unsupported', 'the dump has no card registers (CID and CSD)');
 		const tables = index.filter((x) => x.id === 'DDT*' && x.type === 1);
 		if (tables.length !== 1) throw damaged('the dump has no table of its sectors');
 		const t = tables[0].at, shift = bytes[t + 8], count = u64(bytes, t + 9);
-		const table = await payload(t + 49, u16(bytes, t + 6), u64(bytes, t + 17), u64(bytes, t + 25), stored(t + 33), stored(t + 41), 'the sector table');
+		const table = payload(t + 49, u16(bytes, t + 6), u64(bytes, t + 17), u64(bytes, t + 25), stored(t + 33), stored(t + 41), 'the sector table');
 		const sectors = new Uint8Array(count * SECTOR);
 		const per = 2 ** shift;
+		// blocks the table names that the index did not
+		const named = [];
+		for (let i = 0; i < count; i++) {
+			const e = u64(table, 8 * i);
+			if (e) named.push(Math.floor(e / per));
+		}
+		await unpack(named);
 		let missing = 0;
 		for (let i = 0; i < count; i++) {
 			const e = u64(table, 8 * i);
 			if (!e) { missing++; continue; }
-			const b = await block(Math.floor(e / per));
+			const b = block(Math.floor(e / per));
 			if (b.sector !== SECTOR) throw new CardError('unsupported', 'a dump with sectors of ' + b.sector + ' bytes');
 			const k = (e % per) * SECTOR;
 			sectors.set(b.data.subarray(k, k + SECTOR), i * SECTOR);
@@ -667,7 +693,7 @@
 				out.games.push(await readAaru(bytes, name, cicm, opts.arc));
 				return;
 			}
-			if (kind === 'arc' && !opts.arc) throw new CardError('unsupported', 'the unpacker for RAR and 7z did not load');
+			if (kind === 'arc' && !opts.arc) throw new CardError('unsupported', '7-Zip, which reads RAR and 7z here, did not load');
 			const got = kind === 'zip' ? await zipEntries(bytes, opts.inflate, opts.tick) : await arcEntries(opts.arc, bytes, opts.tick);
 			await readEntries(out, got.entries, got.dirs, stem(name), name, opts, depth + 1);
 		} catch (e) {
@@ -729,11 +755,12 @@
 	}
 
 	// The same for a dropped folder: entries [{ path, data, time }] with paths
-	// from the folder's own name on, and dirs [path] (so that empty folders
-	// are kept).
+	// from the folder's own name on and each file's time as a moment in ms,
+	// and dirs [path] (so that empty folders are kept).
 	async function readFolder(entries, dirs, name, opts) {
 		const out = { games: [], problems: [] };
-		await readEntries(out, entries, dirs, name, name, options(opts), 0);
+		const local = entries.map((e) => Object.assign({}, e, { time: typeof e.time === 'number' ? wallClock(e.time) : null }));
+		await readEntries(out, local, dirs, name, name, options(opts), 0);
 		return out;
 	}
 

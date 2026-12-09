@@ -132,7 +132,3 @@ the CPU in [rtl/cpu](rtl/cpu), which is GPL-3.0-or-later
 writeback are derived from the ZAP processor by Revanth Kamaraj
 ([rtl/cpu/NOTICE](rtl/cpu/NOTICE)). The core as a whole is therefore
 distributed under the GPL version 3.
-
-[tools/webarc](tools/webarc) holds two works of others, from which the game
-card maker's archive reader is built: dmc_unrar by Sven Hesse
-(GPL-2.0-or-later) and decoders from Igor Pavlov's LZMA SDK (public domain).
