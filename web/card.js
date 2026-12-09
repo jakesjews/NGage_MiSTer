@@ -41,7 +41,7 @@
 	const FREE = 128 * 1024;          // room kept on the smallest card that fits
 	const RETAIL_CSD = [0x8c, 0x08, 0x03, 0x2a, 0x00, 0x79, 0xa3, 0xff, 0xb6, 0xc0, 0x81, 0xe1, 0x80, 0x00, 0x20];   // SonicN
 	const OCR = [0x00, 0xFF, 0x80, 0x00];
-	const NO_TIME = Date.UTC(2004, 0, 1);     // for files whose source has no time
+	const NO_TIME = new Date(2004, 0, 1).getTime();     // for files whose source has no time
 	const ARCHIVE_MAX = 512 * 1024 * 1024;    // an archive is unpacked in memory
 	const JUNK_FILES = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
 	const JUNK_DIRS = new Set(['__macosx']);
@@ -110,10 +110,10 @@
 
 	// ------------------------------------------------- the archive reader
 	//
-	// RAR and 7z are read by 7-Zip itself, as the npm package 7z-wasm has it
-	// compiled to WebAssembly: its command line, run on a file system that
-	// lives in memory. Every run gets a fresh instance, so that its memory
-	// goes when the archive is done.
+	// Archives (zip, RAR, 7z) are read by 7-Zip itself, as the npm package
+	// 7z-wasm has it compiled to WebAssembly: its command line, run on a file
+	// system that lives in memory. Every run gets a fresh instance, so that
+	// its memory goes when the archive is done.
 
 	// factory: the package's export (SevenZip); wasm: the bytes of its 7zz.wasm
 	function loadArc(factory, wasm) {
@@ -141,15 +141,7 @@
 		return { fs: z.FS, code, said: said.join('\n') };
 	}
 
-	// A card's times are wall-clock times, as FAT keeps them: ms whose UTC
-	// fields are the clock's reading. A file's time on this computer is
-	// taken in this computer's time zone.
-	const wallClock = (ms) => {
-		const d = new Date(ms);
-		return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
-	};
-
-	// The files of a RAR or 7z archive: { entries: [{ path, data, size, time }], dirs }
+	// The files of an archive: { entries: [{ path, data, size, time }], dirs }
 	async function arcEntries(arc, bytes, tick) {
 		const run = await sevenZip(arc, (fs) => {
 			fs.writeFile('/archive', bytes);
@@ -164,13 +156,6 @@
 			if (run.code === 8 || /allocate/i.test(said)) throw new CardError('too-large', 'not enough memory to unpack it');
 			throw damaged(/Unexpected end/i.test(said) ? 'it ends early' : /CRC Failed|Data Error|Headers Error/i.test(said) ? 'a file in it fails its checksum' : 'it does not open as an archive');
 		}
-		// RAR 4 stores a file's time as wall clock, and 7-Zip turns it into a
-		// moment with the time zone's offset of today, whatever the date:
-		// taking the same offset off again gives the stored time back. RAR 5
-		// and 7z store a moment, which is taken as UTC. Either way an archive
-		// gives the same card on every computer.
-		const rar4 = bytes[0] === 0x52 && bytes[6] === 0;
-		const offset = rar4 ? new Date().getTimezoneOffset() * 60000 : 0;
 		const fs = run.fs, entries = [], dirs = [];
 		const walk = (dir, rel) => {
 			for (const name of fs.readdir(dir)) {
@@ -182,7 +167,7 @@
 				} else if (fs.isFile(st.mode)) {
 					const data = fs.readFile(at);
 					fs.unlink(at);
-					entries.push({ path: rel + name, data: new Blob([data]), size: data.length, time: Math.floor((st.mtime.getTime() - offset) / 1000) * 1000 });
+					entries.push({ path: rel + name, data: new Blob([data]), size: data.length, time: st.mtime.getTime() });
 				}
 			}
 		};
@@ -217,60 +202,6 @@
 			if (run.code || !data || data.length !== b.length) throw damaged('a compressed block of the dump does not unpack');
 			return data;
 		});
-	}
-
-	// The files of a zip: stored or deflated members, their CRC-32 checked.
-	async function zipEntries(bytes, inflate, tick) {
-		let end = -1;
-		for (let p = bytes.length - 22; p >= 0 && p >= bytes.length - 65557; p--) {
-			if (bytes[p] === 0x50 && bytes[p + 1] === 0x4B && bytes[p + 2] === 5 && bytes[p + 3] === 6) { end = p; break; }
-		}
-		if (end < 0) throw damaged('the zip has no directory at its end');
-		const count = u16(bytes, end + 10), at = u32(bytes, end + 16);
-		if (count === 0xFFFF || at === 0xFFFFFFFF) throw new CardError('unsupported', 'a zip64 archive');
-		const entries = [], dirs = [];
-		let p = at;
-		for (let i = 0; i < count; i++) {
-			if (p + 46 > bytes.length || u32(bytes, p) !== 0x02014B50) throw damaged('the zip\'s directory is cut short');
-			const flags = u16(bytes, p + 8), method = u16(bytes, p + 10), time = u16(bytes, p + 12), date = u16(bytes, p + 14);
-			const crc = u32(bytes, p + 16), packed = u32(bytes, p + 20), size = u32(bytes, p + 24);
-			const nlen = u16(bytes, p + 28), local = u32(bytes, p + 42);
-			const raw = bytes.subarray(p + 46, p + 46 + nlen);
-			let path;
-			try {
-				path = new TextDecoder('utf-8', { fatal: true }).decode(raw);
-			} catch (e) {
-				path = ascii(raw, 0, raw.length);
-			}
-			p += 46 + nlen + u16(bytes, p + 30) + u16(bytes, p + 32);
-			path = path.replace(/\\/g, '/');
-			if (path.endsWith('/')) {
-				dirs.push(path);
-				continue;
-			}
-			if (flags & 1) throw new CardError('unsupported', 'the zip is encrypted');
-			if (local + 30 > bytes.length || u32(bytes, local) !== 0x04034B50) throw damaged('the zip is cut short');
-			const from = local + 30 + u16(bytes, local + 26) + u16(bytes, local + 28);
-			if (from + packed > bytes.length) throw damaged('the zip is cut short');
-			let data;
-			if (method === 0) data = bytes.subarray(from, from + size);
-			else if (method === 8) {
-				if (!inflate) throw new CardError('unsupported', 'the zip is compressed and the unpacker did not load');
-				data = new Uint8Array(size);
-				let got;
-				try {
-					got = inflate(bytes, from, from + packed, data, 0, 0);
-				} catch (e) {
-					throw damaged(path + ' does not unpack');
-				}
-				if (got !== size) throw damaged(path + ' has the wrong size');
-			} else throw new CardError('unsupported', 'the zip uses a compression this page does not read');
-			if (data.length !== size || crc32(data) !== crc) throw damaged(path + ' fails its checksum');
-			const when = date ? Date.UTC(1980 + (date >> 9), ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2) : null;
-			entries.push({ path, data: new Blob([data]), size, time: when });
-			await tick((i + 1) / count);
-		}
-		return { entries, dirs };
 	}
 
 	// ------------------------------------------------- a game's files
@@ -395,16 +326,14 @@
 
 	// ------------------------------------------------- card images
 
-	// FAT date and time words from a wall-clock time (ms whose UTC fields are
-	// the clock's reading, see wallClock)
+	// FAT date and time words for a file's time, in this computer's time zone
 	function dosTime(ms) {
 		const d = new Date(ms);
-		const y = Math.min(Math.max(d.getUTCFullYear(), 1980), 2107);
-		if (y !== d.getUTCFullYear()) return [((y - 1980) << 9) | (1 << 5) | 1, 0];
-		return [((y - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate(),
-			(d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1)];
+		const y = Math.min(Math.max(d.getFullYear(), 1980), 2107);
+		if (y !== d.getFullYear()) return [((y - 1980) << 9) | (1 << 5) | 1, 0];
+		return [((y - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)];
 	}
-	const fromDos = (date, time) => date ? Date.UTC(1980 + (date >> 9), ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2) : null;
+	const fromDos = (date, time) => date ? new Date(1980 + (date >> 9), ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2).getTime() : null;
 
 	const isBoot = (s) => s[510] === 0x55 && s[511] === 0xAA && (s[0] === 0xEB || s[0] === 0xE9) && u16(s, 11) === SECTOR
 		&& s[13] !== 0 && (s[13] & (s[13] - 1)) === 0 && s[16] >= 1 && s[16] <= 2;
@@ -670,7 +599,7 @@
 		if (s === 'AARUFRMT' || s === 'DICMFRMT') return 'aaru';
 		if (s.startsWith('Rar!\x1a\x07')) return 'arc';
 		if (h[0] === 0x37 && h[1] === 0x7A && h[2] === 0xBC && h[3] === 0xAF && h[4] === 0x27 && h[5] === 0x1C) return 'arc';
-		if (h[0] === 0x50 && h[1] === 0x4B && ((h[2] === 3 && h[3] === 4) || (h[2] === 5 && h[3] === 6))) return 'zip';
+		if (h[0] === 0x50 && h[1] === 0x4B && ((h[2] === 3 && h[3] === 4) || (h[2] === 5 && h[3] === 6))) return 'arc';
 		if (s.startsWith('NGPK') || extOf(name) === 'blz') return 'blz';
 		if (extOf(name) === 'sis' || (h.length >= 12 && u32(h, 8) === 0x10000419)) return 'sis';
 		return 'image';
@@ -693,8 +622,8 @@
 				out.games.push(await readAaru(bytes, name, cicm, opts.arc));
 				return;
 			}
-			if (kind === 'arc' && !opts.arc) throw new CardError('unsupported', '7-Zip, which reads RAR and 7z here, did not load');
-			const got = kind === 'zip' ? await zipEntries(bytes, opts.inflate, opts.tick) : await arcEntries(opts.arc, bytes, opts.tick);
+			if (!opts.arc) throw new CardError('unsupported', '7-Zip, which reads the archives here, did not load');
+			const got = await arcEntries(opts.arc, bytes, opts.tick);
 			await readEntries(out, got.entries, got.dirs, stem(name), name, opts, depth + 1);
 		} catch (e) {
 			if (!(e instanceof CardError)) throw e;
@@ -743,10 +672,10 @@
 		}
 	}
 
-	const options = (opts) => Object.assign({ arc: null, inflate: null, tick: async () => {} }, opts || {});
+	const options = (opts) => Object.assign({ arc: null, tick: async () => {} }, opts || {});
 
 	// Takes a dropped file (a File or Blob) and its name. opts: { arc (from
-	// loadArc), inflate (unpack.js's), tick (called with the part done) }.
+	// loadArc), tick (called with the part done) }.
 	// Returns { games, problems: [{ name, error (a CardError) }] }.
 	async function read(source, name, opts) {
 		const out = { games: [], problems: [] };
@@ -755,12 +684,11 @@
 	}
 
 	// The same for a dropped folder: entries [{ path, data, time }] with paths
-	// from the folder's own name on and each file's time as a moment in ms,
-	// and dirs [path] (so that empty folders are kept).
+	// from the folder's own name on, and dirs [path] (so that empty folders
+	// are kept).
 	async function readFolder(entries, dirs, name, opts) {
 		const out = { games: [], problems: [] };
-		const local = entries.map((e) => Object.assign({}, e, { time: typeof e.time === 'number' ? wallClock(e.time) : null }));
-		await readEntries(out, local, dirs, name, name, options(opts), 0);
+		await readEntries(out, entries, dirs, name, name, options(opts), 0);
 		return out;
 	}
 
@@ -1231,8 +1159,8 @@
 	// the newest file's month. Cracked games do not check it.
 	function madeCid(name, stamp) {
 		const pnm = (name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'NGAGE').padEnd(6);
-		const d = new Date(stamp), year = Math.min(Math.max(d.getUTCFullYear(), 1997), 2012), serial = crc32(utf8(name));
-		return [0, 0, 0, ...utf8(pnm), 0x10, serial >>> 24, (serial >>> 16) & 255, (serial >>> 8) & 255, serial & 255, ((d.getUTCMonth() + 1) << 4) | (year - 1997)];
+		const d = new Date(stamp), year = Math.min(Math.max(d.getFullYear(), 1997), 2012), serial = crc32(utf8(name));
+		return [0, 0, 0, ...utf8(pnm), 0x10, serial >>> 24, (serial >>> 16) & 255, (serial >>> 8) & 255, serial & 255, ((d.getMonth() + 1) << 4) | (year - 1997)];
 	}
 	// CSD: the SonicN retail card's, made writable (as an ordinary card of
 	// the time), with this capacity: (cSize + 1) x 2^(mult + 2) blocks

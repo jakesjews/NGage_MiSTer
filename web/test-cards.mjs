@@ -19,9 +19,9 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const card = require('./card.js'), { inflate } = require('./unpack.js');
+const card = require('./card.js');
 const arc = card.loadArc(require('7z-wasm'), readFileSync(join(here, 'node_modules/7z-wasm/7zz.wasm')));
-const opts = { arc, inflate };
+const opts = { arc };
 
 let failed = 0;
 const check = (ok, what) => {

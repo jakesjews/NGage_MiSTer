@@ -214,20 +214,15 @@ it.
   (one game's copy-protection files stop another from starting). Two games
   with the same `System/Apps` folder, or with differing files of the same
   name elsewhere, are refused.
-- RAR and 7z archives are read by 7-Zip itself: the npm package
+- Archives (zip, RAR, 7z) are read by 7-Zip itself: the npm package
   [7z-wasm](https://www.npmjs.com/package/7z-wasm) (7-Zip 24.09 compiled to
   WebAssembly, under 7-Zip's licence: LGPL with the unRAR restriction), the
   site's one dependency (`web/package.json`). `npm install` in `web/`
   fetches it, and `npm run build` (`web/build.mjs`) puts the site together
   in `web/public/`: the pages' files, and the package's two files as
   `vendor/`. Vercel runs both at every deployment and serves that folder;
-  neither it nor `node_modules` is in the repository. Zip is read by the
-  page's own inflate (`web/unpack.js`). An archive is unpacked in memory,
-  so one larger than 512 MB is refused.
-- File times on a card are an archive's own: a time stored as wall clock
-  (zip, RAR 4) is kept, one stored as a moment (RAR 5, 7z) is taken as UTC,
-  so an archive gives the same card on every computer. A dropped folder's
-  times are this computer's local times, as mtools writes them.
+  neither it nor `node_modules` is in the repository. An archive is
+  unpacked in memory, so one larger than 512 MB is refused.
 - `node web/test-cards.mjs [GAME...]` (after `npm install` in `web/`) checks
   the library: cards made from files of its own are read back file by file,
   checked with `fsck.fat` and listed with mtools where those are installed,

@@ -13062,10 +13062,10 @@ puts several games on one card, which until now only the scripts behind
 the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
 
 - **Archives.** The games of the Internet Archive's collection are RAR 4
-  and RAR 5 files, a zip, a 7z, and a 7z named `.rar`. RAR and 7z are read
-  by 7-Zip itself, the npm package 7z-wasm (7-Zip 24.09 as WebAssembly),
-  run on a file system in memory; it also unpacks the LZMA blocks of an
-  Aaru dump. Zip goes through the unpacker's inflate. Read this way, the
+  and RAR 5 files, a zip, a 7z, and a 7z named `.rar`. All of them are
+  read by 7-Zip itself, the npm package 7z-wasm (7-Zip 24.09 as
+  WebAssembly), run on a file system in memory; it also unpacks the LZMA
+  blocks of an Aaru dump. Read this way, the
   64 archives of the collection that hold card files give the same files
   as the unar extraction of 2026-11-20 (Bomberman's three files beside its
   game folder are left out and said so); the six BLZ packages are refused
@@ -13105,8 +13105,3 @@ the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
   build step (`web/build.mjs`: the pages and the package's files into
   `web/public`), which Vercel runs. `node web/test-cards.mjs` is the
   library's test.
-- **Times.** A card's file times are the archive's: RAR 4 and zip store
-  wall-clock times, which are kept; RAR 5 and 7z store moments, taken as
-  UTC. 7-Zip turns a RAR 4 time into a moment with today's offset of the
-  computer's time zone, so the page takes that offset off again: cards
-  made under four time zones are the same files.

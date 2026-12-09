@@ -19,7 +19,7 @@
 	const waiting = [];              // what was dropped while something else was being read
 	let busy = false, links = [];
 
-	// 7-Zip (the 7z-wasm package) reads RAR and 7z; without it zip, folders and images still work
+	// 7-Zip (the 7z-wasm package) reads the archives; without it folders and card images still work
 	let arc = null;
 	const arcReady = !window.SevenZip ? Promise.resolve()
 		: fetch('vendor/7zz.wasm').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('7zz.wasm'))))
@@ -153,7 +153,7 @@
 				await new Promise((resolve) => setTimeout(resolve));
 				last = performance.now();
 			};
-			const opts = { arc, inflate: window.NGageUnpack && window.NGageUnpack.inflate, tick };
+			const opts = { arc, tick };
 			while (waiting.length) {
 				const it = waiting.shift();
 				const name = it.file ? it.file.name : it.name;
