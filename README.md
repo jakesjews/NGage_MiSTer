@@ -23,29 +23,16 @@ no radio behind it.
 1. Copy the `.rbf` from [releases/](releases/) to `/media/fat/_Console/`.
 2. Create the folder `/media/fat/games/NGage/` and copy
    [boot0.vhd](releases/boot0.vhd) and [boot2.vhd](releases/boot2.vhd) into
-   it. Together they are the phone's memory: its C: drive with your settings
-   and game saves, and what the phone keeps about itself.
-3. Drop the zip on the [firmware unpacker](https://ngage-mister.vercel.app/)
+   it.
+3. Drop the firmware zip on the [firmware unpacker](https://ngage-mister.vercel.app/)
    and save `boot0.rom` and `boot1.rom` into the folder.
-   - `boot0.rom` (16,777,216 bytes): SHA-256
-     `8ae1f84ae5893a6e5d04649e684ae600b093efb432cd052458294d1db5c2ef2e`
-   - `boot1.rom` (8,388,608 bytes): SHA-256
-     `1058c15e99e363e42362282c4264db8e68776def8fdcc6e4e72ad9b0fcf4a8d1`
 4. Copy your `.mmc` images into the folder.
 5. Start **NGage** from the Console menu. The first start formats C:, which
    keeps the Nokia logo on screen for about two minutes, and then asks for
    the time and date: press Enter for each.
 6. Open the OSD, choose **Mount MMC card** and pick a game.
-7. If the game does not start by itself, press Menu (F5), move to its icon and
-   press OK (Enter).
 
-If you have the firmware as `RH2941.0C1` and one of its language packs
-(`RH2941.021`, or another for 4.10), drop those two on the unpacker instead
-of the zip. The checksums in step 3 are those of the files made with
-`RH2941.021`; another language pack gives its own.
 
-To have a card in the slot at every start, name a copy of its image
-`boot1.vhd`. The game is then in the phone's menu from the start.
 
 ## Controls
 
@@ -79,6 +66,11 @@ Only the `.mmc` file goes on the MiSTer.
 
 ## Good to know
 
+- If you have the firmware as `RH2941.0C1` and one of its language packs
+(`RH2941.021`, or another for 4.10), drop those two on the unpacker instead
+of the firmware zip.
+- To have a card in the slot at every start, name a copy of its image
+`boot1.vhd`. The game is then in the phone's menu from the start.
 - **Saves reach `boot0.vhd` a few seconds after the phone writes them.**
   Choose **Save C: and PMM now** in the OSD before switching off right after
   a save.
