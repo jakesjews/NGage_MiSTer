@@ -4530,7 +4530,7 @@ module arm925t_dcache_fsm (
 			line_req_ff <= line_req_nxt;
 			adr_ctr_ff <= adr_ctr_nxt;
 			lock_ff <= lock_nxt;
-			o_lock_any <= |lock_nxt;
+			o_lock_any <= lock_set_nxt || |(lock_ff & ~o_reg_idx);
 			o_lock_owner <= (i_lock_owner_move ? owner_advance_locked : owner_held_locked);
 			o_lock_return <= owner_held_locked;
 			state_ff <= state_nxt;
@@ -11693,6 +11693,7 @@ module arm925t_tlb_check (
 	o_hit_ok_short,
 	o_walk,
 	o_walk_va,
+	o_fsr_nonzero,
 	o_fsr,
 	o_far,
 	o_cacheable,
@@ -11729,6 +11730,7 @@ module arm925t_tlb_check (
 	(* dont_retime, preserve *) output reg o_hit_ok_short;
 	output reg o_walk;
 	output reg [31:0] o_walk_va;
+	(* dont_retime, preserve *) output reg o_fsr_nonzero;
 	output reg [7:0] o_fsr;
 	output reg [31:0] o_far;
 	output reg o_cacheable;
@@ -11995,6 +11997,7 @@ module arm925t_tlb_check (
 	reg dummy_nxt;
 	always @(posedge i_clk)
 		if (i_clkena) begin
+			o_fsr_nonzero <= |fsr_nxt[3:0];
 			o_fsr <= fsr_nxt;
 			o_far <= far_nxt;
 			o_phy_addr <= phy_addr_nxt;
@@ -12162,6 +12165,7 @@ module arm925t_tlb_fsm (
 	i_walk,
 	i_walk_go,
 	i_fsr,
+	i_fsr_nonzero,
 	i_far,
 	i_cacheable,
 	i_phy_addr,
@@ -12211,6 +12215,7 @@ module arm925t_tlb_fsm (
 	input wire i_walk;
 	input wire i_walk_go;
 	input wire [7:0] i_fsr;
+	input wire i_fsr_nonzero;
 	input wire [31:0] i_far;
 	input wire i_cacheable;
 	input wire [31:0] i_phy_addr;
@@ -12478,7 +12483,7 @@ module arm925t_tlb_fsm (
 	assign o_busy = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
 	assign fault_match = (walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ? i_far[31:20] == address[31:20] : i_far[31:10] == address[31:10]);
 	assign walk_fault = ((((state_ff[TRANSLATION_FAULT] && i_mmu_en) && !i_inv) && i_idle) && i_walk) && fault_match;
-	assign o_fault = (examine_fsr & |i_fsr[3:0]) || walk_fault;
+	assign o_fault = (examine_fsr & i_fsr_nonzero) || walk_fault;
 	assign o_fsr = (walk_fault ? walk_fault_fsr : (o_fault ? i_fsr : 'd0));
 	assign o_far = (o_fault ? i_far : 'd0);
 	assign dac_nxt = (state_ff[FETCH_L1_DESC] ? (dff[1:0] == PAGE_ID ? dff[8:5] : (dff[1:0] == FINE_ID ? dff[8:5] : dac_ff)) : dac_ff);
@@ -12915,6 +12920,7 @@ module arm925t_tlb (
 	end
 	wire walk_go = CHECK_WALK || (((walk_ok_q1 && walk_ok_q2) && !answered_q) && i_access);
 	wire [7:0] fsr;
+	wire fsr_nonzero;
 	wire [31:0] far;
 	wire cacheable;
 	wire wt;
@@ -13164,6 +13170,7 @@ module arm925t_tlb (
 		.o_hit_ok(o_hit_ok),
 		.o_hit_ok_short(o_hit_ok_short),
 		.o_fsr(fsr),
+		.o_fsr_nonzero(fsr_nonzero),
 		.o_far(far),
 		.o_cacheable(cacheable),
 		.o_wt(wt),
@@ -13184,6 +13191,7 @@ module arm925t_tlb (
 		.i_walk(walk && !check_stale),
 		.i_walk_go(walk_go),
 		.i_fsr(fsr),
+		.i_fsr_nonzero(fsr_nonzero),
 		.i_far(far),
 		.i_cacheable(cacheable),
 		.i_phy_addr(phy_addr),
