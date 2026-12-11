@@ -607,21 +607,10 @@ always_comb begin
         // (The dirty write's way, enable and data are formed per way below.)
         dirty_write_set = pend_addr;
         if (tag_ram_clean || line_clear) dirty_write_set = rd_flat_ff[SET_W-1:0];
-end
-
-// The execute address arrives late. Prepare the dirty RAM's maintenance
-// address independently so a normal lookup only crosses the last mux.
-// A clean starts at group zero. Line operations and invalidate use rd_flat_ff.
-wire [SET_W-1:0] lookup_set = i_address_nxt[`ARM925T_VA__CACHE_INDEX];
-if (TRACK_DIRTY) begin : g_dirty_address
-        (* keep *) wire [SET_W-5:0] maintenance_group =
-                state_ff == IDLE ? {(SET_W-4){1'b0}} :
-                (line_mode_ff || state_ff == CACHE_INV) ? rd_flat_ff[SET_W-1:4] :
-                blk_ctr_nxt[SET_W-5:0];
-        assign dirty_read_group = state_ff == IDLE && !i_cache_clean_req ?
-                                  lookup_set[SET_W-1:4] : maintenance_group;
-end else begin : g_no_dirty_address
-        assign dirty_read_group = '0;
+        dirty_read_group = rd_set[SET_W-1:4];
+        if (state_ff == IDLE && i_cache_clean_req) dirty_read_group = '0;
+        else if (!line_mode_ff && state_ff != IDLE && state_ff != CACHE_INV)
+                dirty_read_group = blk_ctr_nxt[SET_W-5:0];
 end
 assign dirty_scan = dirty_group_q[WAY_W'(blk_ctr_ff >> (SET_W-4))];
 always_ff @(posedge i_clk) if (!i_hold || tag_ram_clean || line_clear) dirty_read_bit_ff <= rd_set[3:0];
@@ -820,7 +809,9 @@ end
 
 // The set the RAMs read: the next access in IDLE, else the walk's or line
 // operation's line (ARM925T: and its way, for that line's outputs).
-assign rd_set = state_ff == IDLE ? lookup_set : rd_flat_ff[SET_W-1:0];
+assign rd_set = state_ff == IDLE ?
+                i_address_nxt [`ARM925T_VA__CACHE_INDEX] :
+                rd_flat_ff [SET_W-1:0];
 
 assign rd_way = WAY_W'(rd_flat_ff >> SET_W);
 
