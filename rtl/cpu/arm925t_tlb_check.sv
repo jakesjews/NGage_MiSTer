@@ -73,7 +73,6 @@ output logic                            o_hit_ok,       // ARM925T: translated, 
 (* dont_retime, preserve *) output logic o_hit_ok_short,
 output logic                            o_walk,         // Signal page walk.
 output logic [31:0]                     o_walk_va,      // ARM925T: the address o_walk is for.
-(* dont_retime, preserve *) output logic o_fsr_nonzero,
 output logic [7:0]                      o_fsr,          // FSR. 0 means all OK.
 output logic [31:0]                     o_far,          // Fault Address Register.
 output logic                            o_cacheable,    // Cacheble stats of the PTE.
@@ -136,9 +135,6 @@ logic walk_nxt, cacheable_nxt, wt_nxt, bufferable_nxt, dummy_nxt;
 // TLB check. It remains meaningful while the walker waits for cache IDLE.
 always_ff @(posedge i_clk)
         if (i_clkena) begin
-                // Capture the status test with the FSR. The walker still
-                // qualifies this result and supplies its own translation faults.
-                o_fsr_nonzero <= |fsr_nxt[3:0];
                 o_fsr <= fsr_nxt;
                 o_far <= far_nxt;
                 o_phy_addr <= phy_addr_nxt;

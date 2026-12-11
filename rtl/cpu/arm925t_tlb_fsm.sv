@@ -67,7 +67,6 @@ input   logic                    i_walk,
 // start one is still a miss for a failed walk's response below.
 input   logic                     i_walk_go,
 input   logic    [7:0]           i_fsr,
-input   logic                    i_fsr_nonzero,
 input   logic    [31:0]          i_far,
 input   logic                    i_cacheable,
 input   logic    [31:0]          i_phy_addr,
@@ -208,7 +207,7 @@ assign fault_match = walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ?
                      i_far[31:10] == address[31:10];
 assign walk_fault = state_ff[TRANSLATION_FAULT] && i_mmu_en && !i_inv &&
                     i_idle && i_walk && fault_match;
-assign o_fault = (examine_fsr & i_fsr_nonzero) || walk_fault;
+assign o_fault = (examine_fsr & |i_fsr[3:0]) || walk_fault;
 
 // Generate FSR and FAR on fault - else drive 0.
 assign o_fsr   = walk_fault ? walk_fault_fsr : o_fault ? i_fsr : 'd0;

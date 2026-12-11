@@ -158,7 +158,6 @@ end
 wire                             walk_go = CHECK_WALK ||
                                            (walk_ok_q1 && walk_ok_q2 && !answered_q && i_access);
 logic [7:0]                      fsr;
-logic                            fsr_nonzero;
 logic [31:0]                     far;
 logic                            cacheable;
 logic                            wt;           // ARM925T
@@ -498,7 +497,6 @@ u_tlb_check (
 .o_hit_ok       (o_hit_ok),
 .o_hit_ok_short (o_hit_ok_short),
 .o_fsr          (fsr),
-.o_fsr_nonzero  (fsr_nonzero),
 .o_far          (far),
 .o_cacheable    (cacheable),
 .o_wt           (wt),
@@ -523,7 +521,6 @@ arm925t_tlb_fsm #(
 .i_walk         (walk && !check_stale),
 .i_walk_go      (walk_go),
 .i_fsr          (fsr),
-.i_fsr_nonzero  (fsr_nonzero),
 .i_far          (far),
 .i_cacheable    (cacheable),
 .i_phy_addr     (phy_addr),
