@@ -7311,8 +7311,8 @@ module arm925t_execute (
 	wire [127:0] forwarded;
 	reg [127:0] operand;
 	(* dont_retime *) reg [3:0] s_pending;
-	reg [3:0] s_wait;
-	reg [3:0] a_wait;
+	wire [3:0] s_wait;
+	wire [3:0] a_wait;
 	(* dont_retime *) reg [3:0] return_a_match;
 	reg [7:0] s_return_match;
 	reg [7:0] a_return_match;
@@ -7337,42 +7337,29 @@ module arm925t_execute (
 				a_return_match[src * 2+:2] = {i_return_select[{26'd0, a[41 + (src * 6)+:6]}], i_return_ready && return_a_match[src]};
 			end
 	end
-	always @(*) begin
+	reg [3:0] s_fixed;
+	reg [3:0] s_from_w;
+	reg [3:0] a_fixed;
+	reg [3:0] a_from_w;
+	wire [3:0] s_prior = (holding ? s_pending : i_pending);
+	always @(*) begin : sv2v_autoblock_3
+		reg signed [31:0] src;
 		if (_sv2v_0)
 			;
-		s_wait = (holding ? s_pending : i_pending);
-		a_wait = a[36-:4];
-		begin : sv2v_autoblock_3
-			reg signed [31:0] src;
-			for (src = 0; src < 4; src = src + 1)
-				begin : sv2v_autoblock_4
-					reg signed [31:0] prod;
-					for (prod = 1; prod >= 0; prod = prod - 1)
-						begin
-							if (|i_forward_match[((src * 2) + prod) * 2+:2])
-								s_wait[src] = (i_forward_match[((src * 2) + prod) * 2] && i_load_owner[prod]) && ((prod == 0) || !s_load_hit);
-							if (|a[65 + (((src * 2) + prod) * 2)+:2])
-								a_wait[src] = (a[65 + (((src * 2) + prod) * 2)] && i_load_owner[prod]) && ((prod == 0) || !a_load_hit);
-						end
-				end
-		end
+		for (src = 0; src < 4; src = src + 1)
+			begin
+				s_fixed[src] = (s_prior[src] && !(|i_forward_match[2 * (src * 2)+:4])) || (i_forward_match[(src * 2) * 2] && i_load_owner[0]);
+				a_fixed[src] = (a[33 + src] && !(|a[65 + (2 * (src * 2))+:4])) || (a[65 + ((src * 2) * 2)] && i_load_owner[0]);
+				s_from_w[src] = (!(|i_forward_match[(src * 2) * 2+:2]) && i_forward_match[((src * 2) + 1) * 2]) && i_load_owner[1];
+				a_from_w[src] = (!(|a[65 + ((src * 2) * 2)+:2]) && a[65 + (((src * 2) + 1) * 2)]) && i_load_owner[1];
+			end
 	end
-	reg [3:0] a_wait_nohit;
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		a_wait_nohit = a[36-:4];
-		begin : sv2v_autoblock_5
-			reg signed [31:0] src;
-			for (src = 0; src < 4; src = src + 1)
-				begin : sv2v_autoblock_6
-					reg signed [31:0] prod;
-					for (prod = 1; prod >= 0; prod = prod - 1)
-						if (|a[65 + (((src * 2) + prod) * 2)+:2])
-							a_wait_nohit[src] = a[65 + (((src * 2) + prod) * 2)] && i_load_owner[prod];
-				end
-		end
-	end
+	assign s_wait = s_fixed | (s_from_w & {4 {!s_load_hit}});
+	assign a_wait = a_fixed | (a_from_w & {4 {!a_load_hit}});
+	(* keep *) wire s_needs_w = |(s_from_w & i_early);
+	(* keep *) wire a_needs_w = |a_from_w;
+	wire s_blocked = |(s_fixed & i_early) || (s_needs_w && !s_load_hit);
+	wire a_blocked = |a_fixed || (a_needs_w && !a_load_hit);
 	wire [31:0] shifted;
 	reg [7:0] shift_amount;
 	reg [1:0] shift_type;
@@ -7407,7 +7394,7 @@ module arm925t_execute (
 	);
 	reg [3:0] tag_pc;
 	reg [3:0] tag_psr;
-	always @(*) begin : sv2v_autoblock_7
+	always @(*) begin : sv2v_autoblock_4
 		reg signed [31:0] s;
 		if (_sv2v_0)
 			;
@@ -7421,7 +7408,7 @@ module arm925t_execute (
 		if (_sv2v_0)
 			;
 		operand = forwarded;
-		begin : sv2v_autoblock_8
+		begin : sv2v_autoblock_5
 			reg signed [31:0] s;
 			for (s = 0; s < 4; s = s + 1)
 				begin
@@ -7521,7 +7508,7 @@ module arm925t_execute (
 		if (_sv2v_0)
 			;
 		late_own = {a[153-:32], a[121-:32], a[185-:32], a[217-:32]};
-		begin : sv2v_autoblock_9
+		begin : sv2v_autoblock_6
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
 				late_value[src * 32+:32] = ((((({32 {a[0 + ((src * 6) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 6)]}} & i_mw_value[64+:32])) | ({32 {a[0 + ((src * 6) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 6) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 6) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 6) + 5)]}} & block_base);
@@ -7570,14 +7557,14 @@ module arm925t_execute (
 	assign space = !a_valid || finish;
 	assign o_shift_wait = (i_valid && i_reg_shift) && !prepared;
 	assign o_multiply_wait = product_phase || mac_phase;
-	assign o_ready_payload = (((i_admit && space) && !i_load_wait) && !(|(s_wait & i_early))) && !o_shift_wait;
+	assign o_ready_payload = (((i_admit && space) && !i_load_wait) && !s_blocked) && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
 	assign accept = i_valid && o_ready;
-	assign o_valid = ((((a_valid && !(|a_wait)) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect;
+	assign o_valid = ((((a_valid && !a_blocked) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect;
 	assign finish = o_valid && i_ready;
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = finish;
-	assign o_a_can_finish_nohit = (((((a_valid && !(|a_wait_nohit)) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect) && i_ready;
+	assign o_a_can_finish_nohit = ((((((a_valid && !(|a_fixed)) && !a_needs_w) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect) && i_ready;
 	wire [1:0] writes_lanes = {((i_kind == MULL) || (i_kind == MEM)) || (i_kind == BLOCK), ((((((i_kind == DP) || (i_kind == MRS)) || (i_kind == MUL)) || (i_kind == MULL)) || (i_kind == BR)) || (i_kind == PREFIX)) || (i_kind == SUFFIX)};
 	assign planned_writes = i_writes & writes_lanes;
 	assign o_s_write = planned_writes & {2 {i_valid}};
@@ -7682,7 +7669,7 @@ module arm925t_execute (
 		o_memory = ((((a[263-:4] == MEM) || (a[263-:4] == BLOCK)) || (a[263-:4] == SWP)) && condition_pass) && !a[254];
 		o_store = (((a[263-:4] == SWP) || (((a[263-:4] == MEM) || (a[263-:4] == BLOCK)) && !a[408])) && condition_pass) && !a[254];
 		o_pc_write = (((a[218] && (a[226+:6] == 15)) || ((a[263-:4] == SUFFIX) && !a[251])) && condition_pass) && !a[254];
-		begin : sv2v_autoblock_10
+		begin : sv2v_autoblock_7
 			reg signed [31:0] lane;
 			for (lane = 0; lane < 2; lane = lane + 1)
 				if (a[226 + (lane * 6)+:6] == 15)
@@ -7719,12 +7706,12 @@ module arm925t_execute (
 	(* keep *) reg [31:0] a_candidate_match;
 	(* keep *) reg [15:0] s_new_m_match;
 	(* keep *) reg [15:0] a_new_m_match;
-	always @(*) begin : sv2v_autoblock_11
+	always @(*) begin : sv2v_autoblock_8
 		reg signed [31:0] src;
 		if (_sv2v_0)
 			;
 		for (src = 0; src < 4; src = src + 1)
-			begin : sv2v_autoblock_12
+			begin : sv2v_autoblock_9
 				reg signed [31:0] lane;
 				for (lane = 0; lane < 2; lane = lane + 1)
 					begin
@@ -7737,15 +7724,15 @@ module arm925t_execute (
 	end
 	reg [15:0] late_hold;
 	reg [15:0] late_accept;
-	always @(*) begin : sv2v_autoblock_13
+	always @(*) begin : sv2v_autoblock_10
 		reg signed [31:0] src;
 		if (_sv2v_0)
 			;
 		for (src = 0; src < 4; src = src + 1)
-			begin : sv2v_autoblock_14
+			begin : sv2v_autoblock_11
 				reg signed [31:0] prod;
 				for (prod = 0; prod < 2; prod = prod + 1)
-					begin : sv2v_autoblock_15
+					begin : sv2v_autoblock_12
 						reg signed [31:0] lane;
 						for (lane = 0; lane < 2; lane = lane + 1)
 							begin
@@ -7755,15 +7742,15 @@ module arm925t_execute (
 					end
 			end
 	end
-	always @(*) begin : sv2v_autoblock_16
+	always @(*) begin : sv2v_autoblock_13
 		reg signed [31:0] src;
 		if (_sv2v_0)
 			;
 		for (src = 0; src < 4; src = src + 1)
-			begin : sv2v_autoblock_17
+			begin : sv2v_autoblock_14
 				reg signed [31:0] prod;
 				for (prod = 0; prod < 2; prod = prod + 1)
-					begin : sv2v_autoblock_18
+					begin : sv2v_autoblock_15
 						reg signed [31:0] lane;
 						for (lane = 0; lane < 2; lane = lane + 1)
 							begin
@@ -7817,10 +7804,10 @@ module arm925t_execute (
 				flags <= i_cpsr[31:28];
 			if (i_valid) begin
 				held <= operand;
-				begin : sv2v_autoblock_19
+				begin : sv2v_autoblock_16
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_20
+						begin : sv2v_autoblock_17
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (((holding ? s_pending[src] : i_pending[src]) && !(|i_forward_match[2 * (src * 2)+:4])) && s_return_match[(src * 2) + port])
@@ -7831,10 +7818,10 @@ module arm925t_execute (
 			if (i_valid && !accept) begin
 				holding <= 1;
 				s_pending <= s_wait;
-				begin : sv2v_autoblock_21
+				begin : sv2v_autoblock_18
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_22
+						begin : sv2v_autoblock_19
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if ((s_wait[src] && !(|i_forward_match[2 * (src * 2)+:4])) && s_return_match[(src * 2) + port])
@@ -7842,7 +7829,7 @@ module arm925t_execute (
 						end
 				end
 			end
-			if ((((((i_valid && i_admit) && space) && !i_load_wait) && !(|(s_wait & i_early))) && i_reg_shift) && !prepared)
+			if ((((((i_valid && i_admit) && space) && !i_load_wait) && !s_blocked) && i_reg_shift) && !prepared)
 				prepared <= 1;
 			if (i_valid && !prepared) begin
 				if (i_reg_shift) begin
@@ -7856,10 +7843,10 @@ module arm925t_execute (
 				a[153-:32] <= store_a;
 				a[121-:32] <= special_a;
 				a[36-:4] <= a_wait;
-				begin : sv2v_autoblock_23
+				begin : sv2v_autoblock_20
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_24
+						begin : sv2v_autoblock_21
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if ((a_wait[src] && !(|a[65 + (2 * (src * 2))+:4])) && a_return_match[(src * 2) + port]) begin
@@ -7873,20 +7860,20 @@ module arm925t_execute (
 								end
 						end
 				end
-				begin : sv2v_autoblock_25
+				begin : sv2v_autoblock_22
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_26
+						begin : sv2v_autoblock_23
 							reg signed [31:0] prod;
 							for (prod = 0; prod < 2; prod = prod + 1)
-								begin : sv2v_autoblock_27
+								begin : sv2v_autoblock_24
 									reg signed [31:0] lane;
 									for (lane = 0; lane < 2; lane = lane + 1)
 										a[65 + ((((src * 2) + prod) * 2) + lane)] <= late_hold[(((src * 2) + prod) * 2) + lane];
 								end
 						end
 				end
-				begin : sv2v_autoblock_28
+				begin : sv2v_autoblock_25
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						a[0 + (src * 6)+:6] <= take_of(late_hold[2 * (src * 2)+:4], ((src == 0) && (a[263-:4] == BLOCK)) && !a[253]);
@@ -7965,22 +7952,22 @@ module arm925t_execute (
 				a[82] <= rrx;
 				a[31-:8] <= i_writeback_offset;
 				a[64-:24] <= i_tag;
-				begin : sv2v_autoblock_29
+				begin : sv2v_autoblock_26
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
 							a[33 + src] <= (i_used[src] && !i_early[src]) && s_wait[src];
-							begin : sv2v_autoblock_30
+							begin : sv2v_autoblock_27
 								reg signed [31:0] prod;
 								for (prod = 0; prod < 2; prod = prod + 1)
 									if (((i_used[src] && !i_early[src]) && i_next_load_owner[prod]) && s_candidate_match[((((i_next_advance * 4) + src) * 2) + prod) * 2])
 										a[33 + src] <= 1;
 							end
 							a[37 + src] <= ((i_used[src] && !i_early[src]) && !tag_pc[src]) && !tag_psr[src];
-							begin : sv2v_autoblock_31
+							begin : sv2v_autoblock_28
 								reg signed [31:0] prod;
 								for (prod = 0; prod < 2; prod = prod + 1)
-									begin : sv2v_autoblock_32
+									begin : sv2v_autoblock_29
 										reg signed [31:0] lane;
 										for (lane = 0; lane < 2; lane = lane + 1)
 											a[65 + ((((src * 2) + prod) * 2) + lane)] <= late_accept[(((src * 2) + prod) * 2) + lane];
@@ -8016,10 +8003,10 @@ module arm925t_execute (
 					a[185-:32] <= {20'd0, i_instruction[10:0], 1'b0};
 					a[82] <= 0;
 				end
-				begin : sv2v_autoblock_33
+				begin : sv2v_autoblock_30
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_34
+						begin : sv2v_autoblock_31
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if ((((i_used[src] && !i_early[src]) && s_wait[src]) && !(|i_forward_match[2 * (src * 2)+:4])) && s_return_match[(src * 2) + port]) begin
