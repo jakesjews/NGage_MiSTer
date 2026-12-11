@@ -569,7 +569,7 @@ module arm925t_cache_tag_ram (
 	reg [WAYS - 1:0] valid_write_way;
 	reg valid_write_data;
 	reg [SET_W - 1:0] dirty_write_set;
-	reg [SET_W - 5:0] dirty_read_group;
+	wire [SET_W - 5:0] dirty_read_group;
 	reg [3:0] dirty_read_bit_ff;
 	wire [WAYS - 1:0] dirty_s1_raw;
 	wire [WAYS - 1:0] valid_s1_raw;
@@ -939,12 +939,17 @@ module arm925t_cache_tag_ram (
 		dirty_write_set = pend_addr;
 		if (tag_ram_clean || line_clear)
 			dirty_write_set = rd_flat_ff[SET_W - 1:0];
-		dirty_read_group = rd_set[SET_W - 1:4];
-		if ((state_ff == 13'b0000000000001) && i_cache_clean_req)
-			dirty_read_group = 1'sb0;
-		else if ((!line_mode_ff && (state_ff != 13'b0000000000001)) && (state_ff != 13'b0000001000000))
-			dirty_read_group = blk_ctr_nxt[SET_W - 5:0];
 	end
+	wire [SET_W - 1:0] lookup_set = i_address_nxt[($clog2(CACHE_LINE) + $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) - 1:$clog2(CACHE_LINE)];
+	generate
+		if (TRACK_DIRTY) begin : g_dirty_address
+			(* keep *) wire [SET_W - 5:0] maintenance_group = (state_ff == 13'b0000000000001 ? {SET_W - 4 {1'b0}} : (line_mode_ff || (state_ff == 13'b0000001000000) ? rd_flat_ff[SET_W - 1:4] : blk_ctr_nxt[SET_W - 5:0]));
+			assign dirty_read_group = ((state_ff == 13'b0000000000001) && !i_cache_clean_req ? lookup_set[SET_W - 1:4] : maintenance_group);
+		end
+		else begin : g_no_dirty_address
+			assign dirty_read_group = 1'sb0;
+		end
+	endgenerate
 	function automatic [WAY_W - 1:0] sv2v_cast_4BDF2;
 		input reg [WAY_W - 1:0] inp;
 		sv2v_cast_4BDF2 = inp;
@@ -1167,7 +1172,7 @@ module arm925t_cache_tag_ram (
 			line_done_ff <= line_done_nxt;
 			state_ff <= state_nxt;
 		end
-	assign rd_set = (state_ff == 13'b0000000000001 ? i_address_nxt[($clog2(CACHE_LINE) + $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) - 1:$clog2(CACHE_LINE)] : rd_flat_ff[SET_W - 1:0]);
+	assign rd_set = (state_ff == 13'b0000000000001 ? lookup_set : rd_flat_ff[SET_W - 1:0]);
 	assign rd_way = sv2v_cast_4BDF2(rd_flat_ff >> SET_W);
 	assign take = i_wb_ack && o_wb_stb_ff;
 	assign adr_ctr_inc = adr_ctr_ff + {{ZERO_WDT - 1 {1'd0}}, 1'd1};
