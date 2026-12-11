@@ -398,7 +398,9 @@ always_ff @ ( posedge i_clk )
 begin
         if ( state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err) )
         begin
-                unc_dat_ff <= i_wb_dat;
+                // ldfmt has been stable since IDLE. Use the same bus-word
+                // transform as critical_take, before the response register.
+                unc_dat_ff <= ld_transform(i_wb_dat, ldfmt);
                 unc_err_ff <= i_wb_err;
         end
 end
@@ -753,17 +755,12 @@ begin:next_state_logic
         // ======================================================
 
         //
-        // ARM925T: the load's data goes out formatted (rotated, sign or
-        // zero extended; ld_transform, the memory stage's transform), each
-        // way's word in parallel with the tag compares and the uncached
-        // data from its register, so that the hit chooses a finished
-        // value and the memory stage registers it as it is. The live
-        // format for a hit,
-        // the latched one for the uncached access that began in IDLE.
+        // Both sources hold a finished word. The hit uses its live
+        // format and the uncached response uses the saved request format.
         //
         if(state_ff[UNC_DONE])
         begin
-            o_dat = ld_transform(unc_dat_ff, ldfmt);
+            o_dat = unc_dat_ff;
         end
         else
         begin

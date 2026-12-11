@@ -4478,7 +4478,7 @@ module arm925t_dcache_fsm (
 	end
 	always @(posedge i_clk)
 		if (state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err)) begin
-			unc_dat_ff <= i_wb_dat;
+			unc_dat_ff <= ld_transform(i_wb_dat, ldfmt);
 			unc_err_ff <= i_wb_err;
 		end
 	always @(posedge i_clk)
@@ -4744,7 +4744,7 @@ module arm925t_dcache_fsm (
 		o_cache_clean_done = 0;
 		o_hold = 1'd0;
 		if (state_ff[UNC_DONE])
-			o_dat = ld_transform(unc_dat_ff, ldfmt);
+			o_dat = unc_dat_ff;
 		else
 			o_dat = i_cache_word;
 		case (1'd1)
