@@ -596,6 +596,9 @@ module arm925t_decode  (
     // For a speculative one, a consumer may own the destination too: its
     // pending read protects it from the older fill. Share that decision
     // per producer instead of nesting it separately under each write port.
+    // An independent overwrite waits for the older load to leave W even
+    // on a first-cycle hit. Keep the late cache hit out of the D2 step
+    // and grant enables. Readers still use it for o_pending below.
     logic [5:0] producer_hazard;
     always_comb begin
         logic [3:0] reads;
@@ -609,7 +612,7 @@ module arm925t_decode  (
                 ((!i_load_speculate[pending] || pending==0) ?
                     ((|reads)||(|writes)) :
                     ((pending==1 && |(reads & d2.early)) ||
-                     ((|writes) && !(|reads) && !(pending==4 && i_w_load_hit))));
+                     ((|writes) && !(|reads))));
         end
         load_hazard=(|producer_hazard) ||
             (d2.writes[0] && i_locked[d2.dest[0]]) ||

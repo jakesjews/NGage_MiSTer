@@ -942,9 +942,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // installation and W re-reads it (RETRY0), typically for the first
     // load after a W flush. Neither may be trusted where completion order
     // matters:
-    // - D2's WAW check: an independent younger writer passed before the
-    //   lock existed, hit and retired first; the older load's background
-    //   return then overwrote it (the EKA1 kernel's ip, 0x50321574).
+    // - D2 now holds independent overwrites until W leaves, even on a
+    //   hit. Only the pending-reader bits need the trusted hit in D2.
     // - S/A, for a younger writer that READS the destination (ldr r2,[r2]):
     //   D2 passes it on the premise that it waits for the older load's
     //   data. Taking the departing line's word early let it retire before
