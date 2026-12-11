@@ -200,29 +200,30 @@ module arm925t_execute  (
         a_return_match[src]={i_return_select[{26'd0,a.tag[src]}],i_return_ready&&return_a_match[src]};
     end
 
-    // Matches are already registered at D2/S and S/A. A short hit is itself
-    // a registered permission-qualified response. No ACK drives admission.
-    always_comb begin
-        s_wait=holding?s_pending:i_pending;a_wait=a.pending;
-        // Resolve readiness in exactly the data network's age order. A
-        // newer ready ALU writer cancels an older load's pending token;
-        // a newer unresolved load shadows an older hit/return.
-        for(int src=0;src<4;src++)for(int prod=1;prod>=0;prod--)begin
-            if(|i_forward_match[src][prod])
-                s_wait[src]=i_forward_match[src][prod][0]&&
-                    i_load_owner[prod]&&(prod==0||!s_load_hit);
-            if(|a.late[src][prod])
-                a_wait[src]=a.late[src][prod][0]&&
-                    i_load_owner[prod]&&(prod==0||!a_load_hit);
-        end
+    // A newer M match masks W, and either producer masks a pending
+    // return. Separate waits that only a W hit can release from the rest.
+    // The per-operand bits still capture the actual waits on a hold.
+    logic [3:0] s_fixed, s_from_w, a_fixed, a_from_w;
+    wire [3:0] s_prior = holding ? s_pending : i_pending;
+    always_comb for (int src=0; src<4; src++) begin
+        s_fixed[src] = (s_prior[src] && !(|i_forward_match[src])) ||
+                       (i_forward_match[src][0][0] && i_load_owner[0]);
+        a_fixed[src] = (a.pending[src] && !(|a.late[src])) ||
+                       (a.late[src][0][0] && i_load_owner[0]);
+        s_from_w[src] = !(|i_forward_match[src][0]) &&
+                        i_forward_match[src][1][0] && i_load_owner[1];
+        a_from_w[src] = !(|a.late[src][0]) &&
+                        a.late[src][1][0] && i_load_owner[1];
     end
-    // A's waits with W's short hit taken as absent (o_a_can_finish_nohit).
-    logic [3:0] a_wait_nohit;
-    always_comb begin
-        a_wait_nohit=a.pending;
-        for(int src=0;src<4;src++)for(int prod=1;prod>=0;prod--)
-            if(|a.late[src][prod])a_wait_nohit[src]=a.late[src][prod][0]&&i_load_owner[prod];
-    end
+    assign s_wait = s_fixed | (s_from_w & {4{!s_load_hit}});
+    assign a_wait = a_fixed | (a_from_w & {4{!a_load_hit}});
+
+    // Reduce the four operands before the late hit qualifies readiness.
+    // Only early operands block S. Every unresolved operand blocks A.
+    (* keep *) wire s_needs_w = |(s_from_w & i_early);
+    (* keep *) wire a_needs_w = |a_from_w;
+    wire s_blocked = (|(s_fixed & i_early)) || (s_needs_w && !s_load_hit);
+    wire a_blocked = (|a_fixed) || (a_needs_w && !a_load_hit);
     logic [31:0] shifted;
     logic [7:0] shift_amount;
     logic [1:0] shift_type;
@@ -349,14 +350,14 @@ module arm925t_execute  (
     assign space=!a_valid||finish;
     assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
     assign o_multiply_wait=product_phase||mac_phase;
-    assign o_ready_payload=i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&!o_shift_wait;
+    assign o_ready_payload=i_admit&&space&&!i_load_wait&&!s_blocked&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
-    assign o_valid=a_valid&&!(|a_wait)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
+    assign o_valid=a_valid&&!a_blocked&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
     assign o_a_can_finish=finish;
-    assign o_a_can_finish_nohit=a_valid&&!(|a_wait_nohit)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect&&i_ready;
+    assign o_a_can_finish_nohit=a_valid&&!(|a_fixed)&&!a_needs_w&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect&&i_ready;
     wire [1:0] writes_lanes={i_kind==MULL||i_kind==MEM||i_kind==BLOCK,
         i_kind==DP||i_kind==MRS||i_kind==MUL||i_kind==MULL||i_kind==BR||i_kind==PREFIX||i_kind==SUFFIX};
     assign planned_writes=i_writes&writes_lanes;
@@ -494,7 +495,7 @@ module arm925t_execute  (
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
                     if(s_wait[src]&&!(|i_forward_match[src])&&s_return_match[src][port])s_pending[src]<=0;
             end
-            if(i_valid&&i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&i_reg_shift&&!prepared)
+            if(i_valid&&i_admit&&space&&!i_load_wait&&!s_blocked&&i_reg_shift&&!prepared)
                 prepared<=1;
             if(i_valid&&!prepared)begin
                 if(i_reg_shift)begin held_amount<=operand[2][7:0];held_rot<=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];end
