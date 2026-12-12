@@ -354,10 +354,41 @@ module arm925t_decode  (
         incoming.pred_state=i_pred_state;incoming.pred_kind=i_pred_kind;
         incoming.ras_pointer=i_ras_pointer;incoming.ras_count=i_ras_count;
     end
-    // Select finished local classifications, not the input of a deep shared
-    // classifier. Each queue slot is already a registered instruction.
-    (* keep *) wire [3:0] kind0=classify(d1[0].ins,d1[0].raw[15:11],d1[0].thumb,d1[0].und,d1[0].mode==5'h10,d1[0].nregs==0);
-    (* keep *) wire [3:0] kind1=classify(d1[1].ins,d1[1].raw[15:11],d1[1].thumb,d1[1].und,d1[1].mode==5'h10,d1[1].nregs==0);
+    // Classify the raw Thumb halfword beside u_thumb. Waiting for the
+    // expanded instruction here puts both decoders on the path into D1.
+    function automatic [3:0] thumb_kind(input logic [15:0] op);
+        logic [3:0] k;
+        k=K_UND;
+        case (op[15:12])
+            4'h0,4'h1,4'h2,4'h3,4'ha: k=K_DP;
+            4'h4: begin
+                if (op[11]) k=K_MEM;                     // PC-relative load
+                else if (op[11:6]==6'b001101) k=K_MUL;
+                else if (op[11:8]==4'h7 && op[2:0]==0)
+                    k=op[7] ? K_UND : K_BX;              // no BLX on ARMv4T
+                else k=K_DP;
+            end
+            4'h5,4'h6,4'h7,4'h8,4'h9: k=K_MEM;
+            4'hb: begin
+                if (op[11:8]==0) k=K_DP;                 // adjust SP
+                else if (op[10:9]==2'b10 && op[8:0]!=0) k=K_BLOCK;
+            end
+            4'hc: if (op[7:0]!=0) k=K_BLOCK;
+            4'hd: begin
+                if (op[11:8]==4'hf) k=K_SWI;
+                else if (op[11:8]!=4'he) k=K_BRANCH;
+            end
+            4'he: if (!op[11]) k=K_BRANCH;
+            4'hf: k=op[11] ? K_BL_SUFFIX : K_BL_PREFIX;
+        endcase
+        return k;
+    endfunction
+
+    // ARM already arrives in its final encoding. Capture the selected
+    // class with the same slot and enable as the packet, including stalls.
+    wire [3:0] incoming_kind = i_thumb ? thumb_kind(i_word[15:0]) :
+        classify(i_word,5'd0,1'b0,1'b0,i_mode==5'h10,i_word[15:0]==0);
+    (* dont_retime *) logic [3:0] d1_kind[0:1];
     assign front=(d1[0]&{$bits(packet_t){head_select[0]}})|
                  (d1[1]&{$bits(packet_t){head_select[1]}});
     // Complete sums in parallel; instruction classification only selects a
@@ -392,7 +423,7 @@ module arm925t_decode  (
     end
     always_comb begin
         decoded=decoded_t'(0);decoded.p=front;
-        decoded.kind=(kind0&{4{head_select[0]}})|(kind1&{4{head_select[1]}});
+        decoded.kind=(d1_kind[0]&{4{head_select[0]}})|(d1_kind[1]&{4{head_select[1]}});
         decoded.condition=front.ins[31:28];
         if (decoded.kind==K_BL_PREFIX || decoded.kind==K_BL_SUFFIX ||
             (front.thumb&&decoded.kind==K_UND) || (!front.thumb&&front.ins[31:28]==4'hf)) decoded.condition=4'he;
@@ -689,7 +720,10 @@ module arm925t_decode  (
             if(i_ready)out_valid<=0;
             if(d2_valid&&d2.kind==K_BL_PREFIX)prefix_target<=d2.target;
             if(i_serial_continue)fenced<=0;
-            if(d1_load)d1[tail]<=incoming;
+            if(d1_load)begin
+                d1[tail]<=incoming;
+                d1_kind[tail]<=incoming_kind;
+            end
             if(push)begin
                 tail<=!tail;
             end

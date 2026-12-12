@@ -158,6 +158,26 @@ module decode_tb;
     endtask
     initial begin
         i_clk=0;i_reset=0;i_flush=0;i_valid=0;i_pc=0;i_word=0;i_thumb=0;i_fault=0;i_mode=0;i_predicted=0;i_pred_hit=0;i_pred_target=0;i_pred_state=0;i_pred_kind=0;i_ras_pointer=0;i_ras_count=0;i_wen=0;i_wr_addr_a=0;i_wr_addr_b=0;i_wr_addr_c=0;i_locked=0;i_early_valid=0;i_early_tag=0;i_wr_data_a=0;i_wr_data_b=0;i_wr_data_c=0;i_ready=0;
+        // Compare both raw classifiers to the original expansion followed
+        // by classify(). Include empty register lists and both BL halves.
+        for(int mode=0;mode<2;mode++)begin
+            i_mode=mode==0 ? 5'h10 : 5'h13;
+            for(int op=0;op<65536;op++)begin
+                i_thumb=1;
+                i_word={16'ha55a,op[15:0]};
+                #1;
+                assert(dut.incoming_kind==dut.classify(dut.expanded[31:0],i_word[15:11],
+                    i_thumb,dut.thumb_und,i_mode==5'h10,dut.reg_list==0))
+                    else $fatal(1,"Thumb class word=%h expanded=%h got=%d",i_word,dut.expanded,dut.incoming_kind);
+                i_thumb=0;
+                i_word={op[15:0],op[0] ? 16'h0000 : 16'hf090};
+                #1;
+                assert(dut.incoming_kind==dut.classify(dut.expanded[31:0],i_word[15:11],
+                    i_thumb,dut.thumb_und,i_mode==5'h10,dut.reg_list==0))
+                    else $fatal(1,"ARM class word=%h",i_word);
+            end
+        end
+        i_word=0;
         i_reset=1;i_ready=1;i_mode=5'h13;tick();i_reset=0;seed_rf();
         single(32'he0812003,0);check(o_used==3&&o_tag[0]==1&&o_tag[1]==3&&o_dest[0]==2,"ADD indices");
         check(o_early==0,"unshifted ALU operands are late");
