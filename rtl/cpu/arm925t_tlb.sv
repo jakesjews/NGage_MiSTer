@@ -105,6 +105,7 @@ input   logic            i_access,
 input   logic            i_walk_ok,
 
 // Wishbone memory interface - Needs to go through some OR gates.
+output logic             o_wb_request,
 output logic             o_wb_stb_nxt,
 output logic             o_wb_cyc_nxt,
 output logic [31:0]      o_wb_adr_nxt,
@@ -565,6 +566,7 @@ arm925t_tlb_fsm #(
 
 .o_wb_sel_nxt   (o_wb_sel_nxt),
 .o_wb_cyc_nxt   (o_wb_cyc_nxt),
+.o_wb_request   (o_wb_request),
 .o_wb_stb_nxt   (o_wb_stb_nxt),
 .o_wb_adr_nxt   (o_wb_adr_nxt)
 );

@@ -92,6 +92,7 @@ input   logic [31:0]           i_dac_reg,
 input   logic                  i_tlb_inv,
 
 // Wishbone. Signals from all 4 modules are ORed.
+output logic              o_wb_request,
 output logic              o_wb_stb, o_wb_stb_nxt,
 output logic              o_wb_cyc, o_wb_cyc_nxt,
 output logic              o_wb_wen, o_wb_wen_nxt,
@@ -147,6 +148,7 @@ logic [`ARM925T_CACHE_TAG_WDT-1:0] raw_cache_tag;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_cache_way;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
 logic                            tr_cache_inv_done, tr_cache_clean_done;
+logic [2:0]                      wb_request;
 logic [2:0]                      wb_ack;
 logic [2:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
@@ -229,6 +231,7 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .o_wb_cti_ff            (),
         /* verilator lint_on PINCONNECTEMPTY */
 
+        .o_wb_request           (wb_request[0]),
         .o_wb_stb_nxt           (wb_stb[0]),
         .o_wb_adr_nxt           (wb_adr[0]),
         .o_wb_dat_nxt           (wb_dat[0]),
@@ -306,6 +309,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         /* verilator lint_on PINCONNECTEMPTY */
 
         .o_wb_cyc_nxt           (wb_cyc[1]),
+        .o_wb_request           (wb_request[1]),
         .o_wb_stb_nxt           (wb_stb[1]),
         .o_wb_adr_nxt           (wb_adr[1]),
         .o_wb_dat_nxt           (wb_dat[1]),
@@ -380,6 +384,7 @@ u_tlb (
         .o_cacheable    (tlb_cacheable),
         .o_busy         (tlb_busy),
         .o_hit_ready    (),
+        .o_wb_request   (wb_request[2]),
         .o_wb_stb_nxt   (wb_stb[2]),
         .o_wb_cyc_nxt   (wb_cyc[2]),
         .o_wb_adr_nxt   (wb_adr[2]),
@@ -419,6 +424,9 @@ begin
                 o_wb_wen <= o_wb_wen_nxt;
         end
 end
+
+// ARM925T: all three managers assert CYC and STB together.
+assign o_wb_request = |wb_request;
 
 // Next state logic.
 always_comb

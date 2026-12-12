@@ -169,6 +169,7 @@ output  logic                             o_line_done,
 // Bus access ports.
 //
 output  logic                             o_wb_cyc_ff, o_wb_cyc_nxt,
+output  logic                             o_wb_request,
 output  logic                             o_wb_stb_ff, o_wb_stb_nxt,
 output  logic     [31:0]                  o_wb_adr_ff, o_wb_adr_nxt,
 output  logic     [31:0]                  o_wb_dat_ff, o_wb_dat_nxt,
@@ -821,6 +822,8 @@ assign take        = i_wb_ack && o_wb_stb_ff;
 assign adr_ctr_inc = adr_ctr_ff + {{(ZERO_WDT-1){1'd0}}, 1'd1};
 assign beat_cur_ok = {{ADR_CTR_PAD{1'd0}}, adr_ctr_ff}  <= ((CACHE_LINE/4) - 1);
 assign beat_inc_ok = {{ADR_CTR_PAD{1'd0}}, adr_ctr_inc} <= ((CACHE_LINE/4) - 1);
+// ARM925T: request includes the final beat until its response arrives.
+assign o_wb_request = state_ff == CACHE_CLEAN_WRITE && beat_cur_ok;
 assign cti_cur     = ({{ADR_CTR_PAD{1'd0}}, adr_ctr_ff}  != (CACHE_LINE/4)-1) ? CTI_BURST : CTI_EOB;
 assign cti_inc     = ({{ADR_CTR_PAD{1'd0}}, adr_ctr_inc} != (CACHE_LINE/4)-1) ? CTI_BURST : CTI_EOB;
 assign wb_adr_cur  = {walk_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'd0}}} + ({{(ADR_CTR_PAD-2){1'd0}}, adr_ctr_ff,  2'd0});

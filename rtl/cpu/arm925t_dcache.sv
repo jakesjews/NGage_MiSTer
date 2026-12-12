@@ -124,6 +124,7 @@ input   logic [31:0]           i_dac_reg,
 input  logic                   i_tlb_inv,
 
 // Wishbone. Signals from all 4 modules are ORed.
+output logic              o_wb_request,
 output logic              o_wb_stb, o_wb_stb_nxt,
 output logic              o_wb_cyc, o_wb_cyc_nxt,
 output logic              o_wb_wen, o_wb_wen_nxt,
@@ -190,6 +191,7 @@ logic [31:0] compare_address;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
 logic                            cf_line_req, tr_line_done;   // ARM925T
 logic                            tr_cache_inv_done, tr_cache_clean_done;
+logic [2:0]                      wb_request;
 logic [3:0]                      wb_ack;
 logic [3:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
@@ -327,6 +329,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .o_wb_cti_ff            (),
         /* verilator lint_on PINCONNECTEMPTY */
 
+        .o_wb_request           (wb_request[0]),
         .o_wb_stb_nxt           (wb_stb[0]),
         .o_wb_adr_nxt           (wb_adr[0]),
         .o_wb_dat_nxt           (wb_dat[0]),
@@ -428,6 +431,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         /* verilator lint_on PINCONNECTEMPTY */
 
         .o_wb_cyc_nxt           (wb_cyc[1]),
+        .o_wb_request           (wb_request[1]),
         .o_wb_stb_nxt           (wb_stb[1]),
         .o_wb_adr_nxt           (wb_adr[1]),
         .o_wb_dat_nxt           (wb_dat[1]),
@@ -555,6 +559,7 @@ u_tlb (
         .o_hit_ready    (tlb_hit_ready),
         .o_hit_ok       (tlb_hit_ok),
         .o_hit_ok_short (tlb_hit_ok_short),
+        .o_wb_request   (wb_request[2]),
         .o_wb_stb_nxt   (wb_stb[2]),
         .o_wb_cyc_nxt   (wb_cyc[2]),
         .o_wb_adr_nxt   (wb_adr[2]),
@@ -606,6 +611,10 @@ begin
                 o_wb_wen <= o_wb_wen_nxt;
         end
 end
+
+// ARM925T: before completion a queued store always has priority.
+// No first-push bypass. The queue becomes visible on the next clock.
+assign o_wb_request = post_busy || (|wb_request);
 
 // Next state logic.
 always_comb

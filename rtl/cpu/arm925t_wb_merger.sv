@@ -34,6 +34,7 @@ input logic             i_clk,
 input logic             i_reset,
 
 // Wishbone bus 1
+input logic             i_c_wb_request,
 input logic             i_c_wb_stb,
 input logic             i_c_wb_cyc,
 input logic             i_c_wb_wen,
@@ -48,6 +49,7 @@ output logic            o_c_wb_no_late_error,
 output logic            o_dbg_data_owner, // registered grant, observation only
 
 // Wishbone bus 2
+input logic             i_d_wb_request,
 input logic             i_d_wb_stb,
 input logic             i_d_wb_cyc,
 input logic             i_d_wb_wen,
@@ -94,61 +96,21 @@ typedef enum logic {CODE = 1'd0, DATA = 1'd1, DEFAULT_XX = 'x} owner_t;
 (* preserve, dont_retime *) owner_t state_ff;
 owner_t state_nxt;
 
-// Alias
-logic switch;
-
+// ARM925T: arbitrate with demand before this clock's response.
+// Only the owner sees ACK/ERR, and a response can retire its request
+// only at EOB. In that case the peer has priority even when the owner
+// immediately starts another transaction. Keep using the actual next
+// strobes for the bus outputs so an idle cycle never repeats a beat.
+wire end_beat = (i_wb_ack || i_wb_err) && o_wb_cti == CTI_EOB;
 assign o_dbg_data_owner = state_ff == DATA;
 
-assign switch = (i_wb_ack | i_wb_err) & (o_wb_cti == CTI_EOB);
-
-always_comb
-begin
-        // There is no need to assign default values in this case.
-
-        case(state_ff)
-
-        CODE:
-        begin
-                // Switch over if EOB and data STB exists.
-                if ( switch && i_d_wb_stb )
-                begin
+always_comb begin
+        state_nxt = state_ff;
+        if (state_ff == CODE) begin
+                if (i_d_wb_request && (end_beat || !i_c_wb_request))
                         state_nxt = DATA;
-                end
-                // Switch over if code STB == 0 and data STB exists.
-                else if ( !i_c_wb_stb && i_d_wb_stb )
-                begin
-                        state_nxt = DATA;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        DATA:
-        begin
-                // Switch over if EOB and code STB exists.
-                if ( switch && i_c_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                // Switch over if data STB == 0 and code STB exists.
-                else if ( i_c_wb_stb && !i_d_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        default: // Propagate X.
-        begin
-                state_nxt = DEFAULT_XX;
-        end
-
-        endcase
+        end else if (i_c_wb_request && (end_beat || !i_d_wb_request))
+                state_nxt = CODE;
 end
 
 // State Updation Logic

@@ -45,9 +45,12 @@ def port_list(src):
     return re.findall(r'\b(input|output)\s+logic\s*((?:\[[^\]]+\]\s*)*)([\w,\s]+?)(?=,?\s*\b(?:input|output)\b|$)', ports, re.S)
 
 now = (root / 'rtl/cpu/arm925t_cache_tag_ram.sv').read_text()
-assert [p for p in port_list(gold) if 'i_small' not in p[2]] == port_list(now), 'the ports changed'
+# The pre-response request has no golden port. Derive it from both
+# strobes on the reference so this output is checked on every tick too.
+common = [p for p in port_list(now) if p[2].strip() != 'o_wb_request']
+assert [p for p in port_list(gold) if 'i_small' not in p[2]] == common, 'the ports changed'
 ins, outs, decl = [], [], ''
-for direction, width, names in port_list(now):
+for direction, width, names in common:
     for name in re.findall(r'\b[io]_\w+', names):
         if direction == 'input':
             ins.append(name); decl += f'logic {width} {name};\n'
@@ -58,6 +61,9 @@ con = lambda pre: ',\n'.join([f'.{n}({n})' for n in ins] + [f'.{n}({pre}_{n})' f
 checks = '\n'.join(f'assert(dut_{n} === ref_{n}) else $fatal(1,"%m cycle %0d {n}",cycle);' for n in outs)
 checks += '\n' + '\n'.join(f'assert(dut.{n} === gold.{n}) else $fatal(1,"%m cycle %0d {n}",cycle);' for n in ['valid_q', 'dirty_q', 'lru_q', 'state_ff'])
 rand = '\n'.join(f'{n} = $random(rng);' for n in ins if n not in ['i_clk', 'i_reset'])
+checks += '\nassert(dut.o_wb_request === (ref_o_wb_stb_ff || ref_o_wb_stb_nxt)) else $fatal(1,"%m cycle %0d o_wb_request",cycle);'
+# Verilator 5.050 cannot resolve a hierarchical enum item in the counter.
+line_check = re.search(r"\bLINE_CHECK\s*=\s*(\d+'b[01_]+)", now)[1]
 CYCLES = int(sys.argv[1]) if len(sys.argv) > 1 else 600000
 
 tb = '''`include "arm925t_defines.svh"
@@ -76,7 +82,7 @@ gold_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.SMALL_SIZE(CACHE_SIZE)
 arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),
     .TRACK_DIRTY(CFG==0),.REG_COLLISION(CFG==0),.ACCEPTED_HIT_UPDATE(CFG==0),
     .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE),.VALID_GROUP(VG)) dut (
-{con('dut')});
+.o_wb_request(), {con('dut')});
 integer rng=32'h0d0e+CFG*16+VG,cycle;
 integer hits=0,held=0,cleans=0,clears=0,lines=0,hum=0,collisions=0,high=0,revived=0,stale=0,beside=0,disabled=0;
 integer line_ops=0,line_va=0,line_idx=0,resets=0,fresh=0;
@@ -106,7 +112,7 @@ task tick;
  if(dut.tag_ram_clean)cleans++;
  if(dut.tag_ram_clear)clears++;
  if(dut.line_clear)begin lines++; if(i_line_va)line_va++; else line_idx++; end
- if(dut.state_ff==dut.LINE_CHECK)line_ops++;
+ if(dut.state_ff=={line_check})line_ops++;
  if(i_reset)resets++;
  if(!i_cache_en)disabled++;
  if(i_accepted_hit&&i_hold)hum++;

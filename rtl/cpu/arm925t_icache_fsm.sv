@@ -118,6 +118,7 @@ output  logic                      o_idle,
 
 // Bus access ports.
 output  logic                   o_wb_cyc_ff, o_wb_cyc_nxt,
+output  logic                   o_wb_request,
 output  logic                   o_wb_stb_ff, o_wb_stb_nxt,
 output  logic     [31:0]        o_wb_adr_ff, o_wb_adr_nxt,
 output  logic     [31:0]        o_wb_dat_ff, o_wb_dat_nxt,
@@ -192,6 +193,12 @@ logic [2:0]                               cti_cur, cti_inc;
 logic [31:0]                              wb_adr_cur, wb_adr_inc;       // the write-back's beats
 logic [31:0]                              fetch_adr_cur, fetch_adr_inc; // the fill's beats
 
+// ARM925T: report launch or continued demand independently of an
+// ACK/ERR on the current beat. The fill and clean states issue on entry.
+assign o_wb_request = o_wb_stb_ff || state_ff == UNCACHEABLE_PREPARE ||
+        ((state_ff == FETCH_SINGLE || state_ff == CLEAN_SINGLE) && beat_cur_ok) ||
+        (state_ff == IDLE && !i_cache_inv && !i_cache_clean &&
+         (i_rd || i_wr) && !i_fault && !i_busy && !i_cache_en);
 assign take          = o_wb_stb_ff && (i_wb_ack | i_wb_err);
 assign adr_ctr_inc   = adr_ctr_ff + {{$clog2(CACHE_LINE/4){1'd0}}, 1'd1};
 assign beat_cur_ok   = {{ADR_PAD{1'd0}}, adr_ctr_ff}  <= ((CACHE_LINE/4) - 1);
