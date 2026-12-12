@@ -14193,7 +14193,7 @@ module arm925t_wb_merger (
 	output reg o_wb_stb;
 	output reg o_wb_wen;
 	output reg [3:0] o_wb_sel;
-	output wire [31:0] o_wb_dat;
+	output reg [31:0] o_wb_dat;
 	(* dont_retime *) output reg [31:0] o_wb_adr;
 	output reg [2:0] o_wb_cti;
 	output reg [1:0] o_wb_bte;
@@ -14412,53 +14412,38 @@ module arm925t_wb_merger (
 	assign o_c_wb_err = (state_ff == 1'd0) & i_wb_err;
 	assign o_c_wb_no_late_error = (state_ff == 1'd0) & i_wb_no_late_error;
 	assign o_d_wb_err = (state_ff == 1'd1) & i_wb_err;
-	generate
-		if (1) begin : l_genblk1
-			(* dont_retime *) reg [31:0] code_data_ff;
-			(* dont_retime *) reg [31:0] data_data_ff;
-			(* preserve, dont_retime *) reg data_owner_ff;
-			always @(posedge i_clk)
-				if (i_reset) begin
-					code_data_ff <= 32'b00000000000000000000000000000000;
-					data_data_ff <= 32'b00000000000000000000000000000000;
-					data_owner_ff <= 1'd0;
-				end
-				else begin
-					code_data_ff <= i_c_wb_dat;
-					data_data_ff <= i_d_wb_dat;
-					data_owner_ff <= state_nxt;
-				end
-			assign o_wb_dat = (data_owner_ff == 1'd0 ? code_data_ff : data_data_ff);
-			always @(posedge i_clk)
-				if (i_reset) begin
-					o_wb_cyc <= 0;
-					o_wb_stb <= 0;
-					o_wb_wen <= 0;
-					o_wb_sel <= 0;
-					o_wb_adr <= 0;
-					o_wb_cti <= CTI_EOB;
-					o_wb_bte <= 2'b00;
-				end
-				else if (state_nxt == 1'd0) begin
-					o_wb_cyc <= i_c_wb_cyc;
-					o_wb_stb <= i_c_wb_stb;
-					o_wb_wen <= i_c_wb_wen;
-					o_wb_sel <= i_c_wb_sel;
-					o_wb_adr <= i_c_wb_adr;
-					o_wb_cti <= i_c_wb_cti;
-					o_wb_bte <= i_c_wb_bte;
-				end
-				else begin
-					o_wb_cyc <= i_d_wb_cyc;
-					o_wb_stb <= i_d_wb_stb;
-					o_wb_wen <= i_d_wb_wen;
-					o_wb_sel <= i_d_wb_sel;
-					o_wb_adr <= i_d_wb_adr;
-					o_wb_cti <= i_d_wb_cti;
-					o_wb_bte <= i_d_wb_bte;
-				end
+	wire handoff = state_ff != state_nxt;
+	always @(posedge i_clk)
+		if (i_reset) begin
+			o_wb_cyc <= 1'b0;
+			o_wb_stb <= 1'b0;
+			o_wb_wen <= 1'b0;
+			o_wb_sel <= 4'd0;
+			o_wb_adr <= 32'd0;
+			o_wb_dat <= 32'd0;
+			o_wb_cti <= CTI_EOB;
+			o_wb_bte <= 2'b00;
 		end
-	endgenerate
+		else if (state_ff == 1'd0) begin
+			o_wb_cyc <= i_c_wb_cyc && !handoff;
+			o_wb_stb <= i_c_wb_stb && !handoff;
+			o_wb_wen <= i_c_wb_wen;
+			o_wb_sel <= i_c_wb_sel;
+			o_wb_adr <= i_c_wb_adr;
+			o_wb_dat <= i_c_wb_dat;
+			o_wb_cti <= i_c_wb_cti;
+			o_wb_bte <= i_c_wb_bte;
+		end
+		else begin
+			o_wb_cyc <= i_d_wb_cyc && !handoff;
+			o_wb_stb <= i_d_wb_stb && !handoff;
+			o_wb_wen <= i_d_wb_wen;
+			o_wb_sel <= i_d_wb_sel;
+			o_wb_adr <= i_d_wb_adr;
+			o_wb_dat <= i_d_wb_dat;
+			o_wb_cti <= i_d_wb_cti;
+			o_wb_bte <= i_d_wb_bte;
+		end
 	initial _sv2v_0 = 0;
 endmodule
 module arm925t_writeback (
