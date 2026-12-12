@@ -3823,6 +3823,7 @@ module arm925t_dcache_fsm (
 	o_err2,
 	o_dbg_dcache,
 	i_cache_en,
+	i_mmu_en,
 	i_writebuffer_en,
 	i_bufferable,
 	i_swp,
@@ -3930,6 +3931,7 @@ module arm925t_dcache_fsm (
 	output wire o_err2;
 	output reg [3:0] o_dbg_dcache;
 	input wire i_cache_en;
+	input wire i_mmu_en;
 	input wire i_writebuffer_en;
 	input wire i_bufferable;
 	input wire i_swp;
@@ -4399,8 +4401,6 @@ module arm925t_dcache_fsm (
 	wire critical_take;
 	reg unc_err_ff;
 	reg uncached_ff;
-	wire unused;
-	assign unused = |{phy_addr[$clog2(CACHE_LINE) - 1:0]};
 	function automatic [31:0] ld_transform;
 		input [31:0] d;
 		input [5:0] f;
@@ -4696,7 +4696,7 @@ module arm925t_dcache_fsm (
 	endfunction
 	assign o_cache_line_ben = ((ben_comp(i_address[$clog2(CACHE_LINE) - 1:2], i_ben) & {CACHE_LINE {live_write}}) | (ben_comp(address[$clog2(CACHE_LINE) - 1:2], ben) & {CACHE_LINE {saved_write}})) | {CACHE_LINE {fill_write}};
 	always @(posedge i_clk) o_idle <= state_nxt[IDLE];
-	assign o_wb_stb_nxt = (((((((((state_ff[IDLE] && (i_rd || i_wr)) && !i_align_fault) && !i_fault) && !i_busy) && !i_cache_en) && !(i_wr && post_stream)) || state_ff[UNCACHEABLE_PREPARE]) || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
+	assign o_wb_stb_nxt = ((((((((state_ff[IDLE] && (i_rd || i_wr)) && !i_align_fault) && !i_busy) && !i_cache_en) && !i_mmu_en) || state_ff[UNCACHEABLE_PREPARE]) || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 	assign o_wb_cyc_nxt = o_wb_stb_nxt;
 	task automatic kill_bus_payload;
 		begin
@@ -4744,7 +4744,11 @@ module arm925t_dcache_fsm (
 			o_dat = i_cache_word;
 		case (1'd1)
 			state_ff[IDLE]: begin
-				kill_bus_payload;
+				o_wb_adr_nxt = i_address;
+				o_wb_wen_nxt = i_wr;
+				o_wb_cti_nxt = CTI_EOB;
+				o_wb_dat_nxt = i_din;
+				o_wb_sel_nxt = i_ben;
 				if (!i_rd && !i_wr) begin
 					if (i_cache_inv) begin
 						state_nxt[IDLE] = 1'd0;
@@ -4772,73 +4776,61 @@ module arm925t_dcache_fsm (
 				else if (i_rd || i_wr) begin
 					if (i_wr && post_stream)
 						o_hold = i_post_full;
-					else if (!i_cache_en) begin
-						o_hold = 1'd1;
-						state_nxt[IDLE] = 1'd0;
-						state_nxt[UNCACHEABLE] = 1'd1;
-						o_wb_adr_nxt = i_phy_addr;
-						o_wb_wen_nxt = i_wr;
-						o_wb_cti_nxt = CTI_EOB;
-						o_wb_dat_nxt = i_din;
-						o_wb_sel_nxt = i_ben;
+					else if (!i_cache_en && !i_mmu_en) begin
+						o_hold = 1'b1;
+						state_nxt[IDLE] = 1'b0;
+						state_nxt[UNCACHEABLE] = 1'b1;
 					end
-					else if ((i_cacheable && i_wr) && i_wt) begin
+					else if ((!i_cache_en || !i_cacheable) || (i_wr && i_wt)) begin
 						state_nxt[IDLE] = 1'd0;
 						state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
 						o_hold = 1'd1;
 					end
-					else if (i_cacheable) begin
-						if (i_wr && i_post_full)
-							o_hold = 1'b1;
-						else if (post_eligible)
-							;
-						else
-							casez ({i_cache_hit, i_cache_tag_valid})
-								2'b1z:
-									;
-								2'b01: begin
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-									if (cache_dirty && victim_alias) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[CLEAN_SINGLE] = 1'd1;
-									end
-									else if (i_rd | i_wr) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[FETCH_SINGLE] = 1'd1;
-									end
+					else if (i_wr && i_post_full)
+						o_hold = 1'b1;
+					else if (post_eligible)
+						;
+					else
+						casez ({i_cache_hit, i_cache_tag_valid})
+							2'b1z:
+								;
+							2'b01: begin
+								if (i_rd) begin
+									lock_nxt[i_reg_idx_bin] = 1'd1;
+									lock_set_nxt = 1'd1;
 								end
-								default: begin
+								if (cache_dirty && victim_alias) begin
+									adr_ctr_nxt = 0;
+									state_nxt[IDLE] = 1'd0;
+									state_nxt[CLEAN_SINGLE] = 1'd1;
+								end
+								else if (i_rd | i_wr) begin
 									adr_ctr_nxt = 0;
 									state_nxt[IDLE] = 1'd0;
 									state_nxt[FETCH_SINGLE] = 1'd1;
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
 								end
-							endcase
-					end
-					else begin
-						state_nxt[IDLE] = 1'd0;
-						state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
-						o_hold = 1'd1;
-					end
+							end
+							default: begin
+								adr_ctr_nxt = 0;
+								state_nxt[IDLE] = 1'd0;
+								state_nxt[FETCH_SINGLE] = 1'd1;
+								if (i_rd) begin
+									lock_nxt[i_reg_idx_bin] = 1'd1;
+									lock_set_nxt = 1'd1;
+								end
+							end
+						endcase
 				end
 			end
 			state_ff[UNCACHEABLE_PREPARE]: begin
 				o_hold = 1'd1;
 				state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
 				state_nxt[UNCACHEABLE] = 1'd1;
-				o_wb_adr_nxt = i_phy_addr;
-				o_wb_wen_nxt = i_wr;
+				o_wb_adr_nxt = phy_addr;
+				o_wb_wen_nxt = wr;
 				o_wb_cti_nxt = CTI_EOB;
-				o_wb_dat_nxt = i_din;
-				o_wb_sel_nxt = i_ben;
+				o_wb_dat_nxt = din;
+				o_wb_sel_nxt = ben;
 			end
 			state_ff[UNCACHEABLE]: begin
 				o_hold = 1'd1;
@@ -5463,6 +5455,7 @@ module arm925t_dcache (
 		.o_fsr(o_fsr),
 		.o_far(o_far),
 		.i_cache_en(i_cache_en),
+		.i_mmu_en(i_mmu_en),
 		.i_writebuffer_en(i_writebuffer_en && i_mmu_en),
 		.i_bufferable(tlb_bufferable),
 		.i_swp(i_swp),
@@ -5543,7 +5536,7 @@ module arm925t_dcache (
 	);
 	wire post_busy;
 	assign o_writeback_busy = victim_writeback_busy || post_busy;
-	assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy && !post_push}}};
+	assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy}}};
 	assign wb_stb[3] = wb_cyc[3];
 	assign wb_wen[3] = 1'b1;
 	assign wb_cti[3] = CTI_EOB;

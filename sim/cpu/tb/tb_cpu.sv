@@ -384,6 +384,24 @@ module tb_cpu #(
 		if (!reset && cp_drain_done)
 			assert (!dc_dirty_pending)
 				else $fatal(1, "CP15 drain completed before the victim write-back");
+    // Removing the live enqueue guard is legal only when a first push
+    // cannot coincide with a request from any of the other managers.
+    always_ff @(posedge clk) if (!reset) begin
+        if (`DC.o_post_push && !dut.u_top.u_data_cache.post_busy)
+            assert (dut.u_top.u_data_cache.wb_cyc[2:0] == 3'b000)
+                else $fatal(1, "First posted store raced another bus request");
+        if (`DC.o_idle && `DC.o_wb_stb_nxt)
+            assert (!`DC.i_mmu_en && !`DC.i_cache_en && !`DC.i_fault &&
+                    !`DC.i_busy && !`DC.i_align_fault && !`DC.o_post_push &&
+                    `DC.o_wb_adr_nxt == `DC.i_phy_addr)
+                else $fatal(1, "Direct data beat bypassed translation or fault checks");
+        if (`DC.state_ff[2]) // UNCACHEABLE_PREPARE holds the accepted request.
+            assert (`DC.o_wb_stb_nxt && `DC.o_wb_adr_nxt == `DC.i_phy_addr &&
+                    `DC.o_wb_wen_nxt == `DC.i_wr && `DC.o_wb_sel_nxt == `DC.i_ben &&
+                    (!`DC.i_wr || `DC.o_wb_dat_nxt == `DC.i_din))
+                else $fatal(1, "Staged data beat disagrees with the held request");
+    end
+
     // The allocation scoreboard observes only misses that still allocate.
     // Predict policy from request attributes, not the DUT enqueue decision.
     wire bench_store_miss = `DC.o_idle && `DC.i_wr && !`DC.i_align_fault &&

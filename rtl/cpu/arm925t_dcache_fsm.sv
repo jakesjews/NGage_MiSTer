@@ -95,6 +95,7 @@ output  logic [3:0]                 o_dbg_dcache,
 
 // From/To CP15 unit
 input   logic                      i_cache_en,
+input   logic                      i_mmu_en,
 input   logic                      i_writebuffer_en,
 input   logic                      i_bufferable, i_swp,
 input   logic                      i_post_full,
@@ -287,14 +288,9 @@ logic                                     critical_take;
 logic                                     unc_err_ff;       // ARM925T
 logic                                     uncached_ff;      // excludes write-through stores
 
-logic                                     unused;
-
 // ----------------------------------------------------------------------------
 // Logic
 // ----------------------------------------------------------------------------
-
-// Unused
-assign      unused = |{phy_addr[$clog2(CACHE_LINE)-1:0]};
 
 //
 // ARM925T: the memory stage's load transform (the load format of arm925t_load_format.svh), for a load
@@ -702,7 +698,7 @@ end
 // enter with STB low, an invariant of the FSM. Decode requests in parallel
 // so maintenance/relookup state bits do not reach the merger's next owner.
 assign o_wb_stb_nxt =
-        (state_ff[IDLE] && (i_rd || i_wr) && !i_align_fault && !i_fault && !i_busy && !i_cache_en && !(i_wr && post_stream)) ||
+        (state_ff[IDLE] && (i_rd || i_wr) && !i_align_fault && !i_busy && !i_cache_en && !i_mmu_en) ||
         state_ff[UNCACHEABLE_PREPARE] ||
         (state_ff[UNLOCK_REG] && o_writeback_busy) ||
         (state_ff[UNCACHEABLE] && o_wb_stb_ff && !(i_wb_ack || i_wb_err)) ||
@@ -779,7 +775,14 @@ begin:next_state_logic
 
         state_ff[IDLE]:
         begin
-                kill_bus_payload();
+                // Only an untranslated access can strobe in IDLE. Drive
+                // its payload in parallel with qualification so the TLB
+                // fault and posted-store checks cannot select bus data.
+                o_wb_adr_nxt = i_address;
+                o_wb_wen_nxt = i_wr;
+                o_wb_cti_nxt = CTI_EOB;
+                o_wb_dat_nxt = i_din;
+                o_wb_sel_nxt = i_ben;
 
                 if ( !i_rd && !i_wr )
                 begin
@@ -829,38 +832,25 @@ begin:next_state_logic
                         if (i_wr && post_stream) begin
                                 o_hold = i_post_full;
                         end
-                        else if ( !i_cache_en )
+                        else if (!i_cache_en && !i_mmu_en)
                         begin
-                                o_hold          = 1'd1;
-
-                                state_nxt[IDLE] = 1'd0;
-                                state_nxt[UNCACHEABLE] = 1'd1;
-
-                                // ARM925T: the translated address (the VA with
-                                // the MMU off); upstream put the VA on the bus
-                                // whenever the D-cache was off, MMU on or not.
-                                o_wb_adr_nxt    = i_phy_addr;
-                                o_wb_wen_nxt    = i_wr;
-                                o_wb_cti_nxt    = CTI_EOB;
-                                o_wb_dat_nxt    = i_din;
-                                o_wb_sel_nxt    = i_ben;
+                                // No translation, permission fault or posted store
+                                // is possible here. Keep the direct physical access.
+                                o_hold = 1'b1;
+                                state_nxt[IDLE] = 1'b0;
+                                state_nxt[UNCACHEABLE] = 1'b1;
                         end
-                        else if ( i_cacheable && i_wr && i_wt )
+                        else if (!i_cache_en || !i_cacheable || (i_wr && i_wt))
                         begin
-                                //
-                                // ARM925T: a store to a write-through page (C=1
-                                // B=0) goes to memory as an uncached write; on a
-                                // hit the line is updated when the write is
-                                // acknowledged (UNCACHEABLE). There is no write
-                                // allocation. Upstream treated every cacheable
-                                // page as write-back.
-                                //
+                                // Stage translated cache-off accesses just like
+                                // write-through stores. Only a WT hit updates the
+                                // line, on acknowledgment in UNCACHEABLE.
                                 state_nxt[IDLE] = 1'd0;
                                 state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
 
                                 o_hold          = 1'd1;
                         end
-                        else if ( i_cacheable )
+                        else // Cacheable read or write-back store
                         begin
                                 //
                                 // ARM925T: a store's line and tag write is
@@ -940,13 +930,6 @@ begin:next_state_logic
                                 end
                                 endcase
                         end
-                        else // Decidedly non cacheable.
-                        begin
-                                state_nxt[IDLE] = 1'd0;
-                                state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
-
-                                o_hold          = 1'd1;
-                        end
                 end
         end
 
@@ -957,11 +940,13 @@ begin:next_state_logic
                 state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
                 state_nxt[UNCACHEABLE]         = 1'd1;
 
-                o_wb_adr_nxt    = i_phy_addr;
-                o_wb_wen_nxt    = i_wr;
+                // Launch only the request captured after the IDLE fault,
+                // walk and posted-store checks. The TLB can stay off this mux.
+                o_wb_adr_nxt    = phy_addr;
+                o_wb_wen_nxt    = wr;
                 o_wb_cti_nxt    = CTI_EOB;
-                o_wb_dat_nxt    = i_din;
-                o_wb_sel_nxt    = i_ben;
+                o_wb_dat_nxt    = din;
+                o_wb_sel_nxt    = ben;
         end
 
         state_ff[UNCACHEABLE]: // Uncacheable reads and writes definitely go through this.
