@@ -4744,7 +4744,11 @@ module arm925t_dcache_fsm (
 			o_dat = i_cache_word;
 		case (1'd1)
 			state_ff[IDLE]: begin
-				kill_bus_payload;
+				o_wb_adr_nxt = i_address;
+				o_wb_wen_nxt = i_wr;
+				o_wb_cti_nxt = CTI_EOB;
+				o_wb_dat_nxt = i_din;
+				o_wb_sel_nxt = i_ben;
 				if (!i_rd && !i_wr) begin
 					if (i_cache_inv) begin
 						state_nxt[IDLE] = 1'd0;
@@ -4776,11 +4780,6 @@ module arm925t_dcache_fsm (
 						o_hold = 1'b1;
 						state_nxt[IDLE] = 1'b0;
 						state_nxt[UNCACHEABLE] = 1'b1;
-						o_wb_adr_nxt = i_address;
-						o_wb_wen_nxt = i_wr;
-						o_wb_cti_nxt = CTI_EOB;
-						o_wb_dat_nxt = i_din;
-						o_wb_sel_nxt = i_ben;
 					end
 					else if ((!i_cache_en || !i_cacheable) || (i_wr && i_wt)) begin
 						state_nxt[IDLE] = 1'd0;

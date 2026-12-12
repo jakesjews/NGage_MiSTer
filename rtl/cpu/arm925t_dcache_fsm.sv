@@ -775,7 +775,14 @@ begin:next_state_logic
 
         state_ff[IDLE]:
         begin
-                kill_bus_payload();
+                // Only an untranslated access can strobe in IDLE. Drive
+                // its payload in parallel with qualification so the TLB
+                // fault and posted-store checks cannot select bus data.
+                o_wb_adr_nxt = i_address;
+                o_wb_wen_nxt = i_wr;
+                o_wb_cti_nxt = CTI_EOB;
+                o_wb_dat_nxt = i_din;
+                o_wb_sel_nxt = i_ben;
 
                 if ( !i_rd && !i_wr )
                 begin
@@ -832,15 +839,9 @@ begin:next_state_logic
                                 o_hold = 1'b1;
                                 state_nxt[IDLE] = 1'b0;
                                 state_nxt[UNCACHEABLE] = 1'b1;
-                                o_wb_adr_nxt    = i_address;
-                                o_wb_wen_nxt    = i_wr;
-                                o_wb_cti_nxt    = CTI_EOB;
-                                o_wb_dat_nxt    = i_din;
-                                o_wb_sel_nxt    = i_ben;
                         end
                         else if (!i_cache_en || !i_cacheable || (i_wr && i_wt))
                         begin
-                                //
                                 // Stage translated cache-off accesses just like
                                 // write-through stores. Only a WT hit updates the
                                 // line, on acknowledgment in UNCACHEABLE.
