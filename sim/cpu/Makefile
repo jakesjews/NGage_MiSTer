@@ -70,7 +70,18 @@ all: bins remote qemu diff
 
 # Standalone the pipeline component checks (the core's own sources and parameters,
 # on the SystemVerilog and on sv2v's output); no ARM test rebuild or QEMU.
-units: units-frontend units-decode units-execute units-proofs
+units: units-frontend units-decode units-execute units-proofs units-merger
+
+.PHONY: units-merger
+units-merger:
+	@set -e; for rtl in sv gen; do \
+		src=$(ROOT)/rtl/cpu/arm925t_wb_merger.sv; \
+		if [ "$$rtl" = gen ]; then src=$(ROOT)/rtl/cpu/arm925t_gen.v; fi; \
+		dir=$(BUILD)/units-merger/$$rtl; mkdir -p $$dir; \
+		$(VERILATOR) --binary --timing --assert -j $(JOBS) -I$(ROOT)/rtl/cpu \
+			--top-module wb_merger_tb --Mdir $$dir $$src $(HERE)/units/wb_merger_tb.sv; \
+		$$dir/Vwb_merger_tb; \
+	done
 
 # The lock summary against its definition and the cache metadata against
 # its last reviewed implementation (9037af9), over arbitrary inputs.
