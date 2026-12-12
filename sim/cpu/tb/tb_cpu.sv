@@ -384,6 +384,23 @@ module tb_cpu #(
 		if (!reset && cp_drain_done)
 			assert (!dc_dirty_pending)
 				else $fatal(1, "CP15 drain completed before the victim write-back");
+    // The merger used to choose the next owner from the caches' next
+    // strobes. Check the same choice at stalls, EOB handoffs and idle.
+    `define MERGE dut.u_top.u_wb_merger
+    wire old_eob = (`MERGE.i_wb_ack || `MERGE.i_wb_err) && `MERGE.o_wb_cti == 3'b111;
+    wire old_next_data = `MERGE.o_dbg_data_owner ?
+        !(`MERGE.i_c_wb_stb && (old_eob || !`MERGE.i_d_wb_stb)) :
+          `MERGE.i_d_wb_stb && (old_eob || !`MERGE.i_c_wb_stb);
+    always_ff @(posedge clk) if (!`MERGE.i_reset) begin
+        assert (`MERGE.i_c_wb_request == (`MERGE.i_c_wb_stb || `MERGE.o_c_wb_ack))
+            else $fatal(1, "Instruction request disagrees with grant or next beat");
+        assert (`MERGE.i_d_wb_request == (`MERGE.i_d_wb_stb || `MERGE.o_d_wb_ack))
+            else $fatal(1, "Data request disagrees with grant or next beat");
+        assert (`MERGE.state_nxt == old_next_data)
+            else $fatal(1, "Wishbone ownership differs from next-strobe arbitration");
+    end
+    `undef MERGE
+
     // Removing the live enqueue guard is legal only when a first push
     // cannot coincide with a request from any of the other managers.
     always_ff @(posedge clk) if (!reset) begin

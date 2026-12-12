@@ -102,6 +102,7 @@ output logic      [31:0]                      o_address,
 // ----------------------------------------------------------------------------
 
 output  logic                    o_wb_cyc_nxt,
+output  logic                    o_wb_request,
 output  logic                    o_wb_stb_nxt,
 output  logic    [31:0]          o_wb_adr_nxt,
 output  logic    [3:0]           o_wb_sel_nxt,
@@ -166,6 +167,11 @@ always_ff @(posedge i_clk) begin
 end
 
 assign o_wb_cyc         = wb_cyc_ff;
+// ARM925T: a walk holds its request or starts a new descriptor read.
+// Neither the response nor the following state is needed for arbitration.
+assign o_wb_request = wb_stb_ff || state_ff[PRE_FETCH_L1_DESC_0] ||
+        (state_ff[FETCH_L1_DESC] &&
+         (dff[`ARM925T_DESC_ID] == PAGE_ID || dff[`ARM925T_DESC_ID] == FINE_ID));
 assign o_wb_stb         = wb_stb_ff;
 assign o_wb_adr         = wb_adr_ff;
 assign o_wb_cyc_nxt     = wb_cyc_nxt;

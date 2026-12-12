@@ -292,6 +292,7 @@ module arm925t_cache_tag_ram (
 	o_line_done,
 	o_wb_cyc_ff,
 	o_wb_cyc_nxt,
+	o_wb_request,
 	o_wb_stb_ff,
 	o_wb_stb_nxt,
 	o_wb_adr_ff,
@@ -360,6 +361,7 @@ module arm925t_cache_tag_ram (
 	output reg o_line_done;
 	output reg o_wb_cyc_ff;
 	output reg o_wb_cyc_nxt;
+	output wire o_wb_request;
 	output reg o_wb_stb_ff;
 	output reg o_wb_stb_nxt;
 	output reg [31:0] o_wb_adr_ff;
@@ -1173,6 +1175,7 @@ module arm925t_cache_tag_ram (
 	assign adr_ctr_inc = adr_ctr_ff + {{ZERO_WDT - 1 {1'd0}}, 1'd1};
 	assign beat_cur_ok = {{ADR_CTR_PAD {1'd0}}, adr_ctr_ff} <= ((CACHE_LINE / 4) - 1);
 	assign beat_inc_ok = {{ADR_CTR_PAD {1'd0}}, adr_ctr_inc} <= ((CACHE_LINE / 4) - 1);
+	assign o_wb_request = (state_ff == 13'b0000000100000) && beat_cur_ok;
 	assign cti_cur = ({{ADR_CTR_PAD {1'd0}}, adr_ctr_ff} != ((CACHE_LINE / 4) - 1) ? CTI_BURST : CTI_EOB);
 	assign cti_inc = ({{ADR_CTR_PAD {1'd0}}, adr_ctr_inc} != ((CACHE_LINE / 4) - 1) ? CTI_BURST : CTI_EOB);
 	assign wb_adr_cur = {walk_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], {$clog2(CACHE_LINE) {1'd0}}} + {{ADR_CTR_PAD - 2 {1'd0}}, adr_ctr_ff, 2'd0};
@@ -3872,6 +3875,7 @@ module arm925t_dcache_fsm (
 	o_writeback_busy,
 	o_wb_cyc_ff,
 	o_wb_cyc_nxt,
+	o_wb_request,
 	o_wb_stb_ff,
 	o_wb_stb_nxt,
 	o_wb_adr_ff,
@@ -3980,6 +3984,7 @@ module arm925t_dcache_fsm (
 	(* dont_retime *) output reg o_writeback_busy;
 	output reg o_wb_cyc_ff;
 	output wire o_wb_cyc_nxt;
+	output wire o_wb_request;
 	output reg o_wb_stb_ff;
 	output wire o_wb_stb_nxt;
 	output reg [31:0] o_wb_adr_ff;
@@ -4696,7 +4701,9 @@ module arm925t_dcache_fsm (
 	endfunction
 	assign o_cache_line_ben = ((ben_comp(i_address[$clog2(CACHE_LINE) - 1:2], i_ben) & {CACHE_LINE {live_write}}) | (ben_comp(address[$clog2(CACHE_LINE) - 1:2], ben) & {CACHE_LINE {saved_write}})) | {CACHE_LINE {fill_write}};
 	always @(posedge i_clk) o_idle <= state_nxt[IDLE];
-	assign o_wb_stb_nxt = ((((((((state_ff[IDLE] && (i_rd || i_wr)) && !i_align_fault) && !i_busy) && !i_cache_en) && !i_mmu_en) || state_ff[UNCACHEABLE_PREPARE]) || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
+	wire launch = ((((((state_ff[IDLE] && (i_rd || i_wr)) && !i_align_fault) && !i_busy) && !i_cache_en) && !i_mmu_en) || state_ff[UNCACHEABLE_PREPARE]) || (state_ff[UNLOCK_REG] && o_writeback_busy);
+	assign o_wb_request = (launch || o_wb_stb_ff) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && beat_cur_ok);
+	assign o_wb_stb_nxt = (launch || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 	assign o_wb_cyc_nxt = o_wb_stb_nxt;
 	task automatic kill_bus_payload;
 		begin
@@ -5041,6 +5048,7 @@ module arm925t_dcache (
 	i_baddr,
 	i_dac_reg,
 	i_tlb_inv,
+	o_wb_request,
 	o_wb_stb,
 	o_wb_stb_nxt,
 	o_wb_cyc,
@@ -5136,6 +5144,7 @@ module arm925t_dcache (
 	input wire [31:0] i_baddr;
 	input wire [31:0] i_dac_reg;
 	input wire i_tlb_inv;
+	output wire o_wb_request;
 	output reg o_wb_stb;
 	output wire o_wb_stb_nxt;
 	output reg o_wb_cyc;
@@ -5399,6 +5408,7 @@ module arm925t_dcache (
 	wire tr_line_done;
 	wire tr_cache_inv_done;
 	wire tr_cache_clean_done;
+	wire [2:0] wb_request;
 	reg [3:0] wb_ack;
 	reg [3:0] state_ff;
 	reg [3:0] state_nxt;
@@ -5523,6 +5533,7 @@ module arm925t_dcache (
 		.o_wb_sel_ff(),
 		.o_wb_wen_ff(),
 		.o_wb_cti_ff(),
+		.o_wb_request(wb_request[0]),
 		.o_wb_stb_nxt(wb_stb[0]),
 		.o_wb_adr_nxt(wb_adr[0]),
 		.o_wb_dat_nxt(wb_dat[0]),
@@ -5613,6 +5624,7 @@ module arm925t_dcache (
 		.o_wb_wen_ff(),
 		.o_wb_cti_ff(),
 		.o_wb_cyc_nxt(wb_cyc[1]),
+		.o_wb_request(wb_request[1]),
 		.o_wb_stb_nxt(wb_stb[1]),
 		.o_wb_adr_nxt(wb_adr[1]),
 		.o_wb_dat_nxt(wb_dat[1]),
@@ -5752,6 +5764,7 @@ module arm925t_dcache (
 		.o_hit_ready(tlb_hit_ready),
 		.o_hit_ok(tlb_hit_ok),
 		.o_hit_ok_short(tlb_hit_ok_short),
+		.o_wb_request(wb_request[2]),
 		.o_wb_stb_nxt(wb_stb[2]),
 		.o_wb_cyc_nxt(wb_cyc[2]),
 		.o_wb_adr_nxt(wb_adr[2]),
@@ -5792,6 +5805,7 @@ module arm925t_dcache (
 			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	assign o_wb_request = post_busy || |wb_request;
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -8847,6 +8861,7 @@ module arm925t_icache_fsm (
 	o_idle,
 	o_wb_cyc_ff,
 	o_wb_cyc_nxt,
+	o_wb_request,
 	o_wb_stb_ff,
 	o_wb_stb_nxt,
 	o_wb_adr_ff,
@@ -8922,6 +8937,7 @@ module arm925t_icache_fsm (
 	output reg o_idle;
 	output reg o_wb_cyc_ff;
 	output reg o_wb_cyc_nxt;
+	output wire o_wb_request;
 	output reg o_wb_stb_ff;
 	output reg o_wb_stb_nxt;
 	output reg [31:0] o_wb_adr_ff;
@@ -9158,6 +9174,7 @@ module arm925t_icache_fsm (
 	wire [31:0] wb_adr_inc;
 	wire [31:0] fetch_adr_cur;
 	wire [31:0] fetch_adr_inc;
+	assign o_wb_request = ((o_wb_stb_ff || (state_ff == UNCACHEABLE_PREPARE)) || (((state_ff == FETCH_SINGLE) || (state_ff == CLEAN_SINGLE)) && beat_cur_ok)) || (((((((state_ff == IDLE) && !i_cache_inv) && !i_cache_clean) && (i_rd || i_wr)) && !i_fault) && !i_busy) && !i_cache_en);
 	assign take = o_wb_stb_ff && (i_wb_ack | i_wb_err);
 	assign adr_ctr_inc = adr_ctr_ff + {{$clog2(CACHE_LINE / 4) {1'd0}}, 1'd1};
 	assign beat_cur_ok = {{ADR_PAD {1'd0}}, adr_ctr_ff} <= ((CACHE_LINE / 4) - 1);
@@ -9642,6 +9659,7 @@ module arm925t_icache (
 	i_baddr,
 	i_dac_reg,
 	i_tlb_inv,
+	o_wb_request,
 	o_wb_stb,
 	o_wb_stb_nxt,
 	o_wb_cyc,
@@ -9709,6 +9727,7 @@ module arm925t_icache (
 	input wire [31:0] i_baddr;
 	input wire [31:0] i_dac_reg;
 	input wire i_tlb_inv;
+	output wire o_wb_request;
 	output reg o_wb_stb;
 	output wire o_wb_stb_nxt;
 	output reg o_wb_cyc;
@@ -9948,6 +9967,7 @@ module arm925t_icache (
 	wire cf_cache_inv_req;
 	wire tr_cache_inv_done;
 	wire tr_cache_clean_done;
+	wire [2:0] wb_request;
 	reg [2:0] wb_ack;
 	reg [2:0] state_ff;
 	reg [2:0] state_nxt;
@@ -10024,6 +10044,7 @@ module arm925t_icache (
 		.o_wb_sel_ff(),
 		.o_wb_wen_ff(),
 		.o_wb_cti_ff(),
+		.o_wb_request(wb_request[0]),
 		.o_wb_stb_nxt(wb_stb[0]),
 		.o_wb_adr_nxt(wb_adr[0]),
 		.o_wb_dat_nxt(wb_dat[0]),
@@ -10095,6 +10116,7 @@ module arm925t_icache (
 		.o_wb_wen_ff(),
 		.o_wb_cti_ff(),
 		.o_wb_cyc_nxt(wb_cyc[1]),
+		.o_wb_request(wb_request[1]),
 		.o_wb_stb_nxt(wb_stb[1]),
 		.o_wb_adr_nxt(wb_adr[1]),
 		.o_wb_dat_nxt(wb_dat[1]),
@@ -10159,6 +10181,7 @@ module arm925t_icache (
 		.o_cacheable(tlb_cacheable),
 		.o_busy(tlb_busy),
 		.o_hit_ready(),
+		.o_wb_request(wb_request[2]),
 		.o_wb_stb_nxt(wb_stb[2]),
 		.o_wb_cyc_nxt(wb_cyc[2]),
 		.o_wb_adr_nxt(wb_adr[2]),
@@ -10192,6 +10215,7 @@ module arm925t_icache (
 			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	assign o_wb_request = |wb_request;
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -12175,6 +12199,7 @@ module arm925t_tlb_fsm (
 	o_fptlb_wen,
 	o_address,
 	o_wb_cyc_nxt,
+	o_wb_request,
 	o_wb_stb_nxt,
 	o_wb_adr_nxt,
 	o_wb_sel_nxt,
@@ -12224,6 +12249,7 @@ module arm925t_tlb_fsm (
 	output wire o_fptlb_wen;
 	output wire [31:0] o_address;
 	output wire o_wb_cyc_nxt;
+	output wire o_wb_request;
 	output wire o_wb_stb_nxt;
 	output wire [31:0] o_wb_adr_nxt;
 	output wire [3:0] o_wb_sel_nxt;
@@ -12450,6 +12476,7 @@ module arm925t_tlb_fsm (
 			request_address_ff <= (i_wb_dat[1:0] == FINE_ID ? {i_wb_dat[31:12], address[19:10], 2'b00} : {i_wb_dat[31:10], address[19:12], 2'b00});
 	end
 	assign o_wb_cyc = wb_cyc_ff;
+	assign o_wb_request = (wb_stb_ff || state_ff[PRE_FETCH_L1_DESC_0]) || (state_ff[FETCH_L1_DESC] && ((dff[1:0] == PAGE_ID) || (dff[1:0] == FINE_ID)));
 	assign o_wb_stb = wb_stb_ff;
 	assign o_wb_adr = wb_adr_ff;
 	assign o_wb_cyc_nxt = wb_cyc_nxt;
@@ -12636,6 +12663,7 @@ module arm925t_tlb (
 	i_access_done,
 	i_access,
 	i_walk_ok,
+	o_wb_request,
 	o_wb_stb_nxt,
 	o_wb_cyc_nxt,
 	o_wb_adr_nxt,
@@ -12683,6 +12711,7 @@ module arm925t_tlb (
 	input wire i_access_done;
 	input wire i_access;
 	input wire i_walk_ok;
+	output wire o_wb_request;
 	output wire o_wb_stb_nxt;
 	output wire o_wb_cyc_nxt;
 	output wire [31:0] o_wb_adr_nxt;
@@ -13210,6 +13239,7 @@ module arm925t_tlb (
 		.i_wb_err(i_wb_err),
 		.o_wb_sel_nxt(o_wb_sel_nxt),
 		.o_wb_cyc_nxt(o_wb_cyc_nxt),
+		.o_wb_request(o_wb_request),
 		.o_wb_stb_nxt(o_wb_stb_nxt),
 		.o_wb_adr_nxt(o_wb_adr_nxt)
 	);
@@ -13716,6 +13746,7 @@ module arm925t_top (
 	wire dbg_data_owner;
 	wire dbg_dtlb;
 	assign o_dbg_icache = {dbg_dtlb, dbg_icache[3], dbg_icache[2] && !dbg_data_owner, dbg_icache[1] && dbg_data_owner, dbg_fetch[1] && !dbg_fetch[0], dbg_icache[0], dbg_fetch};
+	wire c_wb_request;
 	wire c_wb_stb;
 	wire c_wb_cyc;
 	wire c_wb_wen;
@@ -13727,6 +13758,7 @@ module arm925t_top (
 	wire c_wb_ack;
 	wire c_wb_err;
 	wire c_wb_no_late_error;
+	wire d_wb_request;
 	wire d_wb_stb;
 	wire d_wb_cyc;
 	wire d_wb_wen;
@@ -13913,6 +13945,7 @@ module arm925t_top (
 	arm925t_wb_merger u_wb_merger(
 		.i_clk(i_clk),
 		.i_reset(s_reset),
+		.i_c_wb_request(c_wb_request),
 		.i_c_wb_stb(c_wb_stb),
 		.i_c_wb_cyc(c_wb_cyc),
 		.i_c_wb_wen(c_wb_wen),
@@ -13925,6 +13958,7 @@ module arm925t_top (
 		.o_c_wb_err(c_wb_err),
 		.o_c_wb_no_late_error(c_wb_no_late_error),
 		.o_dbg_data_owner(dbg_data_owner),
+		.i_d_wb_request(d_wb_request),
 		.i_d_wb_stb(d_wb_stb),
 		.i_d_wb_cyc(d_wb_cyc),
 		.i_d_wb_wen(d_wb_wen),
@@ -14033,6 +14067,7 @@ module arm925t_top (
 		.i_wb_dat(wb_dat),
 		.i_wb_ack(d_wb_ack),
 		.i_wb_err(d_wb_err),
+		.o_wb_request(d_wb_request),
 		.o_wb_stb_nxt(d_wb_stb),
 		.o_wb_cyc_nxt(d_wb_cyc),
 		.o_wb_wen_nxt(d_wb_wen),
@@ -14101,6 +14136,7 @@ module arm925t_top (
 		.o_wb_bte_nxt(c_wb_bte),
 		.i_wb_err(c_wb_err),
 		.i_wb_no_late_error(c_wb_no_late_error),
+		.o_wb_request(c_wb_request),
 		.o_wb_stb_nxt(c_wb_stb),
 		.o_wb_cyc_nxt(c_wb_cyc),
 		.o_wb_wen_nxt(c_wb_wen),
@@ -14123,6 +14159,7 @@ endmodule
 module arm925t_wb_merger (
 	i_clk,
 	i_reset,
+	i_c_wb_request,
 	i_c_wb_stb,
 	i_c_wb_cyc,
 	i_c_wb_wen,
@@ -14135,6 +14172,7 @@ module arm925t_wb_merger (
 	o_c_wb_err,
 	o_c_wb_no_late_error,
 	o_dbg_data_owner,
+	i_d_wb_request,
 	i_d_wb_stb,
 	i_d_wb_cyc,
 	i_d_wb_wen,
@@ -14160,6 +14198,7 @@ module arm925t_wb_merger (
 	reg _sv2v_0;
 	input wire i_clk;
 	input wire i_reset;
+	input wire i_c_wb_request;
 	input wire i_c_wb_stb;
 	input wire i_c_wb_cyc;
 	input wire i_c_wb_wen;
@@ -14172,6 +14211,7 @@ module arm925t_wb_merger (
 	output wire o_c_wb_err;
 	output wire o_c_wb_no_late_error;
 	output wire o_dbg_data_owner;
+	input wire i_d_wb_request;
 	input wire i_d_wb_stb;
 	input wire i_d_wb_cyc;
 	input wire i_d_wb_wen;
@@ -14371,29 +14411,18 @@ module arm925t_wb_merger (
 	localparam [1:0] WT = 2'b10;
 	(* preserve, dont_retime *) reg state_ff;
 	reg state_nxt;
-	wire switch;
+	wire end_beat = (i_wb_ack || i_wb_err) && (o_wb_cti == CTI_EOB);
 	assign o_dbg_data_owner = state_ff == 1'd1;
-	assign switch = (i_wb_ack | i_wb_err) & (o_wb_cti == CTI_EOB);
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		case (state_ff)
-			1'd0:
-				if (switch && i_d_wb_stb)
-					state_nxt = 1'd1;
-				else if (!i_c_wb_stb && i_d_wb_stb)
-					state_nxt = 1'd1;
-				else
-					state_nxt = state_ff;
-			1'd1:
-				if (switch && i_c_wb_stb)
-					state_nxt = 1'd0;
-				else if (i_c_wb_stb && !i_d_wb_stb)
-					state_nxt = 1'd0;
-				else
-					state_nxt = state_ff;
-			default: state_nxt = 1'bx;
-		endcase
+		state_nxt = state_ff;
+		if (state_ff == 1'd0) begin
+			if (i_d_wb_request && (end_beat || !i_c_wb_request))
+				state_nxt = 1'd1;
+		end
+		else if (i_c_wb_request && (end_beat || !i_d_wb_request))
+			state_nxt = 1'd0;
 	end
 	always @(posedge i_clk)
 		if (i_reset)

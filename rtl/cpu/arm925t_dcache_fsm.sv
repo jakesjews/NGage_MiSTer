@@ -168,6 +168,7 @@ output  logic                      o_hold,
 
 // Bus access ports, both NXT and FF.
 output  logic             o_wb_cyc_ff, o_wb_cyc_nxt,
+output  logic             o_wb_request,
 output  logic             o_wb_stb_ff, o_wb_stb_nxt,
 output  logic     [31:0]  o_wb_adr_ff, o_wb_adr_nxt,
 output  logic     [31:0]  o_wb_dat_ff, o_wb_dat_nxt,
@@ -697,10 +698,14 @@ end
 // ARM925T: only these states can own a bus strobe. All other states
 // enter with STB low, an invariant of the FSM. Decode requests in parallel
 // so maintenance/relookup state bits do not reach the merger's next owner.
-assign o_wb_stb_nxt =
+wire launch =
         (state_ff[IDLE] && (i_rd || i_wr) && !i_align_fault && !i_busy && !i_cache_en && !i_mmu_en) ||
         state_ff[UNCACHEABLE_PREPARE] ||
-        (state_ff[UNLOCK_REG] && o_writeback_busy) ||
+        (state_ff[UNLOCK_REG] && o_writeback_busy);
+// ARM925T: the merger needs the request before consuming ACK/ERR.
+assign o_wb_request = launch || o_wb_stb_ff ||
+        ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && beat_cur_ok);
+assign o_wb_stb_nxt = launch ||
         (state_ff[UNCACHEABLE] && o_wb_stb_ff && !(i_wb_ack || i_wb_err)) ||
         ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 assign o_wb_cyc_nxt = o_wb_stb_nxt;

@@ -206,6 +206,7 @@ assign o_dbg_icache = {dbg_dtlb, dbg_icache[3],
                       dbg_icache[2] && !dbg_data_owner,
                       dbg_icache[1] && dbg_data_owner,
                       dbg_fetch[1] && !dbg_fetch[0], dbg_icache[0], dbg_fetch};
+logic            c_wb_request;
 logic            c_wb_stb;
 logic            c_wb_cyc;
 logic            c_wb_wen;
@@ -217,6 +218,7 @@ logic [1:0]      c_wb_bte;
 logic            c_wb_ack;
 logic            c_wb_err;
 logic            c_wb_no_late_error;
+logic            d_wb_request;
 logic            d_wb_stb;
 logic            d_wb_cyc;
 logic            d_wb_wen;
@@ -420,6 +422,7 @@ arm925t_core #(
         .i_clk(i_clk),
         .i_reset(s_reset),
 
+        .i_c_wb_request(c_wb_request),
         .i_c_wb_stb(c_wb_stb ),
         .i_c_wb_cyc(c_wb_cyc ),
         .i_c_wb_wen(c_wb_wen ),
@@ -433,6 +436,7 @@ arm925t_core #(
         .o_c_wb_no_late_error(c_wb_no_late_error),
         .o_dbg_data_owner(dbg_data_owner),
 
+        .i_d_wb_request(d_wb_request),
         .i_d_wb_stb(d_wb_stb ),
         .i_d_wb_cyc(d_wb_cyc ),
         .i_d_wb_wen(d_wb_wen ),
@@ -558,6 +562,7 @@ u_data_cache (
 .i_wb_ack               (d_wb_ack),
 .i_wb_err               (d_wb_err),
 
+.o_wb_request           (d_wb_request),
 .o_wb_stb_nxt           (d_wb_stb),
 .o_wb_cyc_nxt           (d_wb_cyc),
 .o_wb_wen_nxt           (d_wb_wen),
@@ -644,6 +649,7 @@ u_code_cache (
 .i_wb_err       (c_wb_err),
 .i_wb_no_late_error(c_wb_no_late_error),
 
+.o_wb_request   (c_wb_request),
 .o_wb_stb_nxt   (c_wb_stb),
 .o_wb_cyc_nxt   (c_wb_cyc),
 .o_wb_wen_nxt   (c_wb_wen),
