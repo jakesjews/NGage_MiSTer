@@ -6382,8 +6382,46 @@ module arm925t_decode (
 		incoming[6-:3] = i_ras_pointer;
 		incoming[3-:4] = i_ras_count;
 	end
-	(* keep *) wire [3:0] kind0 = classify(d1[0][208-:32], d1[0][80:76], d1[0][18], d1[0][16], d1[0][32-:5] == 5'h10, d1[0][27-:5] == 0);
-	(* keep *) wire [3:0] kind1 = classify(d1[1][208-:32], d1[1][80:76], d1[1][18], d1[1][16], d1[1][32-:5] == 5'h10, d1[1][27-:5] == 0);
+	function automatic [3:0] thumb_kind;
+		input reg [15:0] op;
+		reg [3:0] k;
+		begin
+			k = K_UND;
+			case (op[15:12])
+				4'h0, 4'h1, 4'h2, 4'h3, 4'ha: k = K_DP;
+				4'h4:
+					if (op[11])
+						k = K_MEM;
+					else if (op[11:6] == 6'b001101)
+						k = K_MUL;
+					else if ((op[11:8] == 4'h7) && (op[2:0] == 0))
+						k = (op[7] ? K_UND : K_BX);
+					else
+						k = K_DP;
+				4'h5, 4'h6, 4'h7, 4'h8, 4'h9: k = K_MEM;
+				4'hb:
+					if (op[11:8] == 0)
+						k = K_DP;
+					else if ((op[10:9] == 2'b10) && (op[8:0] != 0))
+						k = K_BLOCK;
+				4'hc:
+					if (op[7:0] != 0)
+						k = K_BLOCK;
+				4'hd:
+					if (op[11:8] == 4'hf)
+						k = K_SWI;
+					else if (op[11:8] != 4'he)
+						k = K_BRANCH;
+				4'he:
+					if (!op[11])
+						k = K_BRANCH;
+				4'hf: k = (op[11] ? K_BL_SUFFIX : K_BL_PREFIX);
+			endcase
+			thumb_kind = k;
+		end
+	endfunction
+	wire [3:0] incoming_kind = (i_thumb ? thumb_kind(i_word[15:0]) : classify(i_word, 5'd0, 1'b0, 1'b0, i_mode == 5'h10, i_word[15:0] == 0));
+	(* dont_retime *) reg [3:0] d1_kind [0:1];
 	assign front = (d1[0] & {241 {head_select[0]}}) | (d1[1] & {241 {head_select[1]}});
 	(* keep *) wire [31:0] arm_target = front[176-:32] + {{6 {front[200]}}, front[200:177], 2'b00};
 	(* keep *) wire [31:0] thumb_target = front[176-:32] + {{7 {front[200]}}, front[200:177], 1'b0};
@@ -6421,7 +6459,7 @@ module arm925t_decode (
 			;
 		decoded = 373'd0;
 		decoded[372-:241] = front;
-		decoded[131-:4] = (kind0 & {4 {head_select[0]}}) | (kind1 & {4 {head_select[1]}});
+		decoded[131-:4] = (d1_kind[0] & {4 {head_select[0]}}) | (d1_kind[1] & {4 {head_select[1]}});
 		decoded[127-:4] = front[208:205];
 		if ((((decoded[131-:4] == K_BL_PREFIX) || (decoded[131-:4] == K_BL_SUFFIX)) || (front[18] && (decoded[131-:4] == K_UND))) || (!front[18] && (front[208:205] == 4'hf)))
 			decoded[127-:4] = 4'he;
@@ -6851,8 +6889,10 @@ module arm925t_decode (
 				prefix_target <= d2[77-:32];
 			if (i_serial_continue)
 				fenced <= 0;
-			if (d1_load)
+			if (d1_load) begin
 				d1[tail] <= incoming;
+				d1_kind[tail] <= incoming_kind;
+			end
 			if (push)
 				tail <= !tail;
 			if (accept) begin
