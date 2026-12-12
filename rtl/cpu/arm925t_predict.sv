@@ -2,22 +2,13 @@
 // Fetch-cycle branch predictor. Independently implemented for this project.
 // The synchronous entry read and source PC are captured on the SAME edge;
 // the resulting decision chooses the following fetch without another stage.
-// RAS_TOP_FF: the return stack's top, stack[pointer-1], is a register of its
-// own, loaded on every edge that changes the stack or the pointer, so a
-// return's predicted target (and the next fetch's I-TLB lookup) starts at a
-// flop instead of the pointer's decrement and an 8:1 stack read.
 // VALID_BIT: the looked-up entry's valid bit is one register, loaded from
 // the valid bit of each launch candidate (redirect, predicted target,
 // sequential) selected as fetch selects the launch PC, so o_hit does not
 // read the bitmap through read_pc (a 256:1 mux).
-// STACK_STAGED: a write of the return stack is decided late in its clock (a
-// repair's action, or the fetch accepted and predicted taken), and the
-// stack's 256 flip-flops sat behind that decision. Both possible writes are
-// registered whole in every clock, the decision leaves a flag for each, and
-// the stack takes the write a clock later; staged_over gives an entry read
-// from the stack with that write in, which is what the stack was in every
-// clock, and every read goes through it (the staged write chosen behind the
-// read's own multiplexer, not in front of it eight times).
+// STACK_STAGED: a call records its link and advances the pointer on
+// the same edge. The RAM write follows one clock later. During that
+// clock the pending link is always the top, even on a wrap or repair.
 module arm925t_predict #(
     parameter integer ENTRIES = 256,
     localparam integer INDEX_W = $clog2(ENTRIES),
@@ -63,7 +54,6 @@ module arm925t_predict #(
     (* dont_retime *) logic [2:0] pointer;
     (* dont_retime *) logic [3:0] count;
     logic [31:0] stack [0:7];
-    (* dont_retime *) logic [31:0] ras_top;   // RAS_TOP_FF: the stack's entry at pointer - 1
     // STACK_STAGED: the write decided in the clock before, a repair's or an accepted call's.
     (* dont_retime *) logic push_r_v, push_a_v;
     (* dont_retime *) logic [2:0] push_ptr_r, push_ptr_a;
@@ -120,14 +110,13 @@ module arm925t_predict #(
     assign o_hit = read_valid_bit && read_entry.tag == read_pc[31:INDEX_W+1] &&
                    read_entry.thumb == read_thumb;
     assign o_taken = o_hit && read_entry.state[1];
+    // Read one entry using the registered pointer. A restore or pop
+    // needs no separate stack read on the redirect or acceptance path.
+    wire [2:0] top_index = pointer - 3'd1;
+    wire [31:0] ras_top = push_r_v ? push_link_r :
+                          push_a_v ? push_link_a : stack[top_index];
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
-    function automatic logic [31:0] staged_over(input logic [2:0] at, input logic [31:0] entry);
-        staged_over = (push_r_v && push_ptr_r == at) ? push_link_r :
-                      (push_a_v && push_ptr_a == at) ? push_link_a : entry;
-    endfunction
-    wire [2:0] repair_top = 3'(i_repair_pointer - 1'b1), repair_under = 3'(i_repair_pointer - 2'd2),
-               under = 3'(pointer - 2'd2);
     always_ff @(posedge i_clk) begin
         if (push_r_v) stack[push_ptr_r] <= push_link_r;
         else if (push_a_v) stack[push_ptr_a] <= push_link_a;
@@ -153,15 +142,12 @@ module arm925t_predict #(
         end else if (i_repair) begin
             pointer <= i_repair_pointer;
             count <= i_repair_count;
-            ras_top <= staged_over(repair_top, stack[repair_top]);
             case (i_repair_action)
                 CALL: begin
-                    ras_top <= i_repair_link;
                     pointer <= i_repair_pointer + 1'b1;
                     count <= i_repair_count == 8 ? 4'd8 : i_repair_count + 1'b1;
                 end
                 RETURN: if (i_repair_count != 0) begin
-                    ras_top <= staged_over(repair_under, stack[repair_under]);
                     pointer <= i_repair_pointer - 1'b1;
                     count <= i_repair_count - 1'b1;
                 end
@@ -173,12 +159,10 @@ module arm925t_predict #(
         end else if (i_accept && o_taken) begin
             case (read_entry.kind)
                 CALL: begin
-                    ras_top <= call_link;
                     pointer <= pointer + 1'b1;
                     if (count != 8) count <= count + 1'b1;
                 end
                 RETURN: if (count != 0) begin
-                    ras_top <= staged_over(under, stack[under]);
                     pointer <= pointer - 1'b1;
                     count <= count - 1'b1;
                 end
