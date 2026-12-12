@@ -255,6 +255,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .o_fsr                  (o_fsr),
         .o_far                  (o_far),
         .i_cache_en             (i_cache_en),
+        .i_mmu_en               (i_mmu_en),
         .i_writebuffer_en       (i_writebuffer_en && i_mmu_en),
         .i_bufferable           (tlb_bufferable),
         .i_swp                  (i_swp),
@@ -343,7 +344,11 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
 // already launched bus beat is held to completion by the existing arbiter.
 logic post_push, post_full, post_busy, victim_writeback_busy;
 assign o_writeback_busy = victim_writeback_busy || post_busy;
-assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy && !post_push}}};
+// A first push is an IDLE store with a completed translation. It
+// cannot also request a fill, tag clean or walk. The registered queue
+// count blocks all three starting on the next clock, through the last
+// pop. Keep the live permission and tag checks out of arbitration.
+assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy}}};
 assign wb_stb[3] = wb_cyc[3];
 assign wb_wen[3] = 1'b1;
 assign wb_cti[3] = CTI_EOB;
