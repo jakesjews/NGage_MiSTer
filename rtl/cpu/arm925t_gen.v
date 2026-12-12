@@ -4331,14 +4331,15 @@ module arm925t_dcache_fsm (
 	localparam [3:0] RELOOKUP0 = 4'd11;
 	localparam [3:0] RELOOKUP1 = 4'd12;
 	localparam [3:0] RELOOKUP2 = 4'd13;
-	localparam [31:0] NUMBER_OF_STATES = 32'd14;
+	localparam [3:0] MISS_PREP = 4'd14;
+	localparam [31:0] NUMBER_OF_STATES = 32'd15;
 	localparam [31:0] ADR_PAD = (32'd32 - $clog2(CACHE_LINE / 4)) - 32'd1;
 	localparam [31:0] ADR_PAD_MINUS_2 = ADR_PAD - 32'd2;
 	wire cache_dirty;
 	reg defer_writeback;
 	wire victim_alias;
-	(* dont_retime *) reg [13:0] state_ff;
-	reg [13:0] state_nxt;
+	(* dont_retime *) reg [14:0] state_ff;
+	reg [14:0] state_nxt;
 	reg [31:0] buf_ff [(CACHE_LINE / 4) - 1:0];
 	wire [31:0] buf_nxt [(CACHE_LINE / 4) - 1:0];
 	reg cache_clean_req_nxt;
@@ -4449,7 +4450,7 @@ module arm925t_dcache_fsm (
 		if (i_reset)
 			o_writeback_busy <= 1'b0;
 		else if (state_ff[IDLE])
-			o_writeback_busy <= ((state_nxt[FETCH_SINGLE] || state_nxt[CLEAN_SINGLE]) && i_cache_tag_valid) && cache_dirty;
+			o_writeback_busy <= (state_nxt[MISS_PREP] && i_cache_tag_valid) && cache_dirty;
 		else if ((state_ff[CLEAN_SINGLE] && take) && (o_wb_cti_ff == CTI_EOB))
 			o_writeback_busy <= 1'b0;
 	always @(posedge i_clk)
@@ -4657,7 +4658,7 @@ module arm925t_dcache_fsm (
 	assign o_ack_fast = ((((((state_ff[IDLE] && !i_align_fault) && i_cache_en) && i_hit_ok) && i_tlb_hit_ready) && !(i_wr && i_post_full)) || hum_ack) || state_ff[UNC_DONE];
 	assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 	assign o_fill_busy_nxt = fill_busy_nxt;
-	assign fill_busy_nxt = (((((state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE]) || state_nxt[UNLOCK_REG]) || state_nxt[UNLOCK_WR]) || state_nxt[RELOOKUP0]) || state_nxt[RELOOKUP1]) || state_nxt[RELOOKUP2];
+	assign fill_busy_nxt = ((((((state_nxt[MISS_PREP] || state_nxt[CLEAN_SINGLE]) || state_nxt[FETCH_SINGLE]) || state_nxt[UNLOCK_REG]) || state_nxt[UNLOCK_WR]) || state_nxt[RELOOKUP0]) || state_nxt[RELOOKUP1]) || state_nxt[RELOOKUP2];
 	always @(posedge i_clk)
 		if (i_reset)
 			o_fill_busy <= 1'b0;
@@ -4792,36 +4793,15 @@ module arm925t_dcache_fsm (
 							o_hold = 1'b1;
 						else if (post_eligible)
 							;
-						else
-							casez ({i_cache_hit, i_cache_tag_valid})
-								2'b1z:
-									;
-								2'b01: begin
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-									if (cache_dirty && victim_alias) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[CLEAN_SINGLE] = 1'd1;
-									end
-									else if (i_rd | i_wr) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[FETCH_SINGLE] = 1'd1;
-									end
-								end
-								default: begin
-									adr_ctr_nxt = 0;
-									state_nxt[IDLE] = 1'd0;
-									state_nxt[FETCH_SINGLE] = 1'd1;
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-								end
-							endcase
+						else if (!i_cache_hit) begin
+							if (i_rd) begin
+								lock_nxt[i_reg_idx_bin] = 1'b1;
+								lock_set_nxt = 1'b1;
+							end
+							adr_ctr_nxt = 0;
+							state_nxt[IDLE] = 1'b0;
+							state_nxt[MISS_PREP] = 1'b1;
+						end
 					end
 					else begin
 						state_nxt[IDLE] = 1'd0;
@@ -4857,6 +4837,14 @@ module arm925t_dcache_fsm (
 					o_far = i_va;
 				end
 				kill_bus_payload;
+			end
+			state_ff[MISS_PREP]: begin
+				kill_bus_payload;
+				state_nxt[MISS_PREP] = 1'b0;
+				if (o_writeback_busy && !defer_writeback)
+					state_nxt[CLEAN_SINGLE] = 1'b1;
+				else
+					state_nxt[FETCH_SINGLE] = 1'b1;
 			end
 			state_ff[CLEAN_SINGLE]: begin
 				adr_ctr_nxt = (take ? adr_ctr_inc : adr_ctr_ff);

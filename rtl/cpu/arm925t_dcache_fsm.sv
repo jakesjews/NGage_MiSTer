@@ -203,7 +203,8 @@ localparam [3:0] UNLOCK_WR            = 4'd10; // ARM925T: load fill completion
 localparam [3:0] RELOOKUP0            = 4'd11;
 localparam [3:0] RELOOKUP1            = 4'd12;
 localparam [3:0] RELOOKUP2            = 4'd13;
-localparam [31:0] NUMBER_OF_STATES    = 32'd14;
+localparam [3:0] MISS_PREP            = 4'd14; // Dispatch the captured victim.
+localparam [31:0] NUMBER_OF_STATES    = 32'd15;
 
 localparam [31:0] ADR_PAD              =  32'd32 - $clog2(CACHE_LINE/4) - 32'd1;
 localparam [31:0] ADR_PAD_MINUS_2      =  ADR_PAD - 32'd2;
@@ -341,7 +342,7 @@ always_ff @(posedge i_clk)
 always_ff @(posedge i_clk)
         if (i_reset) o_writeback_busy <= 1'b0;
         else if (state_ff[IDLE])
-                o_writeback_busy <= (state_nxt[FETCH_SINGLE] || state_nxt[CLEAN_SINGLE]) &&
+                o_writeback_busy <= state_nxt[MISS_PREP] &&
                                     i_cache_tag_valid && cache_dirty;
         else if (state_ff[CLEAN_SINGLE] && take && o_wb_cti_ff == CTI_EOB)
                 o_writeback_busy <= 1'b0;
@@ -651,7 +652,7 @@ assign o_ack_fast = (state_ff[IDLE] && !i_align_fault && i_cache_en && i_hit_ok 
                     state_ff[UNC_DONE];
 assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 assign o_fill_busy_nxt = fill_busy_nxt;
-assign fill_busy_nxt = state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE] ||
+assign fill_busy_nxt = state_nxt[MISS_PREP] || state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE] ||
                 state_nxt[UNLOCK_REG] || state_nxt[UNLOCK_WR] ||
                 state_nxt[RELOOKUP0] || state_nxt[RELOOKUP1] || state_nxt[RELOOKUP2];
 always_ff @(posedge i_clk)
@@ -879,66 +880,17 @@ begin:next_state_logic
                                         o_hold = 1'b1;
                                 end else if (post_eligible) begin
                                         // The queue owns this store; no line is allocated.
-                                end else casez ({i_cache_hit,i_cache_tag_valid})
-
-                                2'b1?: // Cache Hit
-                                begin
-                                end
-
-                                2'b01: // Unrelated tag, possibly dirty.
-                                begin
-                                        // Acknowledge current entry. Lock the register.
-
-                                        // Lock register on load. ARM925T: upstream also
-                                        // raised o_err2 if that register was locked, but
-                                        // no register is locked in IDLE (a lock lasts
-                                        // until its background write), and the term was in the
-                                        // critical tag-compare to pipeline-stall path.
-                                        if ( i_rd )
-                                        begin
-                                                lock_nxt[i_reg_idx_bin] = 1'd1;
-                                                lock_set_nxt = 1'd1;
+                                end else if (!i_cache_hit) begin
+                                        // Lock the load on acceptance, before a younger
+                                        // instruction can use its destination.
+                                        if (i_rd) begin
+                                                lock_nxt[i_reg_idx_bin] = 1'b1;
+                                                lock_set_nxt = 1'b1;
                                         end
-
-                                        if ( cache_dirty && victim_alias )
-                                        begin
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // A physical synonym must clean before reading.
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[CLEAN_SINGLE] = 1'd1;
-                                        end
-                                        else if ( i_rd | i_wr )
-                                        begin
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // Fetch a single cache line
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[FETCH_SINGLE] = 1'd1;
-                                        end
+                                        adr_ctr_nxt = 0;
+                                        state_nxt[IDLE] = 1'b0;
+                                        state_nxt[MISS_PREP] = 1'b1;
                                 end
-
-                                default: // Need to generate a new tag.
-                                begin
-                                                // CPU should wait.
-
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // Fetch a single cache line
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[FETCH_SINGLE] = 1'd1;
-
-                                                // Lock register on load (see above).
-                                                if ( i_rd )
-                                                begin
-                                                        lock_nxt[i_reg_idx_bin] = 1'd1;
-                                                        lock_set_nxt = 1'd1;
-                                                end
-                                end
-                                endcase
                         end
                         else // Decidedly non cacheable.
                         begin
@@ -999,6 +951,19 @@ begin:next_state_logic
 
                         kill_bus_payload();
                 end
+        end
+
+        state_ff[MISS_PREP]:
+        begin
+                // Decide from the captured dirty and alias flags. A physical
+                // synonym must reach memory before the refill can read it.
+                // Keep the bus and hit-under-miss slot idle during dispatch.
+                kill_bus_payload();
+                state_nxt[MISS_PREP] = 1'b0;
+                if (o_writeback_busy && !defer_writeback)
+                        state_nxt[CLEAN_SINGLE] = 1'b1;
+                else
+                        state_nxt[FETCH_SINGLE] = 1'b1;
         end
 
         state_ff[CLEAN_SINGLE]: // Clean single cache line
