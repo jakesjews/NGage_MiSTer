@@ -90,7 +90,7 @@ input logic             i_wb_no_late_error
 //
 
 // State variable.
-typedef enum logic {CODE = 1'd0, DATA = 1'd1, DEFAULT_XX = 'x} owner_t;
+typedef enum logic {CODE = 1'd0, DATA = 1'd1} owner_t;
 (* preserve, dont_retime *) owner_t state_ff;
 owner_t state_nxt;
 
@@ -101,55 +101,20 @@ assign o_dbg_data_owner = state_ff == DATA;
 
 assign switch = (i_wb_ack | i_wb_err) & (o_wb_cti == CTI_EOB);
 
-always_comb
-begin
-        // There is no need to assign default values in this case.
+// While both ports request the bus, the current owner keeps a
+// burst and yields on its last response. A lone requester wins
+// immediately. With neither port active retain the previous grant
+// for round robin, but no payload is used in that case.
+wire data_first = (state_ff == DATA) ^ switch;
+wire any_request = i_c_wb_stb || i_d_wb_stb;
+wire select_data = i_d_wb_stb && (data_first || !i_c_wb_stb);
+assign state_nxt = any_request ? (select_data ? DATA : CODE) : state_ff;
 
-        case(state_ff)
-
-        CODE:
-        begin
-                // Switch over if EOB and data STB exists.
-                if ( switch && i_d_wb_stb )
-                begin
-                        state_nxt = DATA;
-                end
-                // Switch over if code STB == 0 and data STB exists.
-                else if ( !i_c_wb_stb && i_d_wb_stb )
-                begin
-                        state_nxt = DATA;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        DATA:
-        begin
-                // Switch over if EOB and code STB exists.
-                if ( switch && i_c_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                // Switch over if data STB == 0 and code STB exists.
-                else if ( i_c_wb_stb && !i_d_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        default: // Propagate X.
-        begin
-                state_nxt = DEFAULT_XX;
-        end
-
-        endcase
-end
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset)
+        assert (i_c_wb_cyc == i_c_wb_stb && i_d_wb_cyc == i_d_wb_stb)
+                else $fatal(1,"CPU bus cycle without strobe");
+// synthesis translate_on
 
 // State Updation Logic
 always_ff @ (posedge i_clk)
@@ -195,7 +160,7 @@ begin: l_genblk1
                 end else begin
                         code_data_ff <= i_c_wb_dat;
                         data_data_ff <= i_d_wb_dat;
-                        data_owner_ff <= state_nxt;
+                        data_owner_ff <= select_data ? DATA : CODE;
                 end
         end
         assign o_wb_dat = data_owner_ff == CODE ? code_data_ff : data_data_ff;
@@ -216,25 +181,15 @@ begin: l_genblk1
                         o_wb_cti <= CTI_EOB;
                         o_wb_bte <= 2'b00;
                 end
-                else if ( state_nxt == CODE )
-                begin
-                        o_wb_cyc <= i_c_wb_cyc;
-                        o_wb_stb <= i_c_wb_stb;
-                        o_wb_wen <= i_c_wb_wen;
-                        o_wb_sel <= i_c_wb_sel;
-                        o_wb_adr <= i_c_wb_adr;
-                        o_wb_cti <= i_c_wb_cti;
-                        o_wb_bte <= i_c_wb_bte;
-                end
                 else
                 begin
-                        o_wb_cyc <= i_d_wb_cyc;
-                        o_wb_stb <= i_d_wb_stb;
-                        o_wb_wen <= i_d_wb_wen;
-                        o_wb_sel <= i_d_wb_sel;
-                        o_wb_adr <= i_d_wb_adr;
-                        o_wb_cti <= i_d_wb_cti;
-                        o_wb_bte <= i_d_wb_bte;
+                        o_wb_cyc <= i_c_wb_cyc || i_d_wb_cyc;
+                        o_wb_stb <= any_request;
+                        o_wb_wen <= select_data ? i_d_wb_wen : i_c_wb_wen;
+                        o_wb_sel <= select_data ? i_d_wb_sel : i_c_wb_sel;
+                        o_wb_adr <= select_data ? i_d_wb_adr : i_c_wb_adr;
+                        o_wb_cti <= select_data ? i_d_wb_cti : i_c_wb_cti;
+                        o_wb_bte <= select_data ? i_d_wb_bte : i_c_wb_bte;
                 end
         end
 

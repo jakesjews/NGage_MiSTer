@@ -250,7 +250,7 @@ logic                                      take;                // ARM925T: a wr
 logic [$clog2(CACHE_LINE/4):0]             adr_ctr_inc;         // ARM925T: the next beat, from registers
 logic                                      beat_cur_ok, beat_inc_ok;
 logic [2:0]                                cti_cur, cti_inc;
-logic [31:0]                               wb_adr_cur, wb_adr_inc, wb_word_cur, wb_word_inc;
+logic [31:0]                               wb_word_cur, wb_word_inc;
 logic                                      tag_ram_clear;
 logic                                      tag_ram_clean;
 t_state                                    state_ff, state_nxt;
@@ -868,10 +868,23 @@ assign beat_cur_ok = {{ADR_CTR_PAD{1'd0}}, adr_ctr_ff}  <= ((CACHE_LINE/4) - 1);
 assign beat_inc_ok = {{ADR_CTR_PAD{1'd0}}, adr_ctr_inc} <= ((CACHE_LINE/4) - 1);
 assign cti_cur     = ({{ADR_CTR_PAD{1'd0}}, adr_ctr_ff}  != (CACHE_LINE/4)-1) ? CTI_BURST : CTI_EOB;
 assign cti_inc     = ({{ADR_CTR_PAD{1'd0}}, adr_ctr_inc} != (CACHE_LINE/4)-1) ? CTI_BURST : CTI_EOB;
-assign wb_adr_cur  = {walk_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'd0}}} + ({{(ADR_CTR_PAD-2){1'd0}}, adr_ctr_ff,  2'd0});
-assign wb_adr_inc  = {walk_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'd0}}} + ({{(ADR_CTR_PAD-2){1'd0}}, adr_ctr_inc, 2'd0});
 assign wb_word_cur = walk_line[32 * adr_ctr_ff[$clog2(CACHE_LINE/4)-1:0]  +: 32];
 assign wb_word_inc = walk_line[32 * adr_ctr_inc[$clog2(CACHE_LINE/4)-1:0] +: 32];
+
+// A line clean is the tag manager's only bus request. It cannot
+// cross a line. Hold the physical tag through the burst and let
+// the acknowledgement choose only the beat, data and last flag.
+localparam integer BEAT_W = $clog2(CACHE_LINE/4);
+wire [BEAT_W-1:0] beat = take ? adr_ctr_inc[BEAT_W-1:0] : adr_ctr_ff[BEAT_W-1:0];
+wire beat_valid = take ? beat_inc_ok : beat_cur_ok;
+wire cleaning = state_ff == CACHE_CLEAN_WRITE && beat_valid;
+assign o_wb_cyc_nxt = cleaning;
+assign o_wb_stb_nxt = cleaning;
+assign o_wb_wen_nxt = cleaning;
+assign o_wb_sel_nxt = {4{cleaning}};
+assign o_wb_adr_nxt = cleaning ? {walk_tag[`ARM925T_CACHE_TAG__PA], beat, 2'b00} : 32'd0;
+assign o_wb_dat_nxt = cleaning ? (take ? wb_word_inc : wb_word_cur) : 32'd0;
+assign o_wb_cti_nxt = cleaning ? (take ? cti_inc : cti_cur) : CTI_EOB;
 
 always_comb
 begin:blk1
@@ -880,15 +893,13 @@ begin:blk1
         // Local Vars Section
         // --------------------------------------------------
 
-        logic [31:0] data;
-
         // --------------------------------------------------
         // Defaults Value Section
         // (Done to avoid combo loops/incomplete assignments).
         // --------------------------------------------------
 
         line_dummy              = {(CACHE_LINE*8-32){1'd0}};
-        data                    = '0;
+
         dummy                   = '0;
         state_nxt               = state_ff;
         // pri_enc returns 31 for an empty block. Preserve that next
@@ -908,13 +919,7 @@ begin:blk1
         line_hit_nxt            = line_hit_ff;
         line_done_nxt           = line_done_ff & i_line_req;
         line_clear              = 0;
-        o_wb_cyc_nxt            = o_wb_cyc_ff;
-        o_wb_stb_nxt            = o_wb_stb_ff;
-        o_wb_adr_nxt            = o_wb_adr_ff;
-        o_wb_dat_nxt            = o_wb_dat_ff;
-        o_wb_sel_nxt            = o_wb_sel_ff;
-        o_wb_wen_nxt            = o_wb_wen_ff;
-        o_wb_cti_nxt            = o_wb_cti_ff;
+
         tag_ram_wr_data         = i_cache_tag; // ARM925T: enable qualifies the payload.
         o_cache_clean_done      = cache_clean_done_ff;
         o_line_done             = line_done_ff;
@@ -927,8 +932,6 @@ begin:blk1
 
         IDLE:
         begin
-                `arm925t_kill_access;
-
                 tag_ram_wr_addr = i_address     [`ARM925T_VA__CACHE_INDEX];
                 tag_ram_wr_en   = i_cache_tag_wr_en;
                 tag_ram_wr_data = i_cache_tag;
@@ -1067,31 +1070,13 @@ begin:blk1
 
                 adr_ctr_nxt = take ? adr_ctr_inc : adr_ctr_ff;
 
-                if ( !(take ? beat_inc_ok : beat_cur_ok) )
+                if ( !beat_valid )
                 begin
                         // Remove dirty marking. BUG FIX.
                         tag_ram_clean = 1;
 
-                        // Kill access.
-                        `arm925t_kill_access;
-
                         // Go to new state (ARM925T: back to the line operation).
                         state_nxt = line_mode_ff ? LINE_INV : CACHE_CLEAN_GET_ADDRESS;
-                end
-                else
-                begin
-                        data  = take ? wb_word_inc : wb_word_cur;
-
-                        o_wb_cyc_nxt = 1'd1;
-                        o_wb_stb_nxt = 1'd1;
-                        o_wb_wen_nxt = 1'd1;
-
-                        // Perform a Wishbone write using Physical Address.
-                        // Uses WB burst protocol for higher efficency.
-                        o_wb_dat_nxt = data;
-                        o_wb_adr_nxt = take ? wb_adr_inc : wb_adr_cur;
-                        o_wb_cti_nxt = take ? cti_inc : cti_cur;
-                        o_wb_sel_nxt = 4'b1111;
                 end
         end
 
@@ -1111,7 +1096,7 @@ begin:blk1
                 // Assigning X here can simplify synthesis.
 
                 line_dummy              = 'x;
-                data                    = 'x;
+
                 dummy                   = 'x;
                 state_nxt               = XX;
                 rd_flat_nxt             = 'x;
@@ -1123,13 +1108,7 @@ begin:blk1
                 blk_ctr_nxt             = 'x;
                 cache_clean_done_nxt    = 'x;
                 o_cache_inv_done        = 'x;
-                o_wb_cyc_nxt            = 'x;
-                o_wb_stb_nxt            = 'x;
-                o_wb_adr_nxt            = 'x;
-                o_wb_dat_nxt            = 'x;
-                o_wb_sel_nxt            = 'x;
-                o_wb_wen_nxt            = 'x;
-                o_wb_cti_nxt            = 'x;
+
                 tag_ram_wr_data         = 'x;
                 o_cache_clean_done      = 'x;
         end

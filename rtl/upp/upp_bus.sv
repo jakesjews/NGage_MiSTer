@@ -325,7 +325,15 @@ module upp_bus #(
 	logic [31:0] pb [4];
 	logic [24:4] pb_addr;                // its block in the module
 	logic        pb_live = 1'b0;
-	wire [24:2]  rd_word = sdr_word(wb_adr, tgt == T_ONCHIP);
+	// For SDRAM (CS5) and the SDRAM copy of on-chip RAM (CS6),
+	// address bit 26 alone selects the mapping. Only is_sdr
+	// transactions can use this address or invalidate the buffer.
+	wire [24:2]  rd_word = sdr_word(wb_adr, wb_adr[26]);
+	// synthesis translate_off
+	always @(posedge clk) if (!reset && is_sdr)
+		assert (rd_word == sdr_word(wb_adr, tgt == T_ONCHIP))
+			else $fatal(1, "SDRAM mapping disagrees with the decoded window");
+	// synthesis translate_on
 	wire         line_rd = burst && wb_bte == 2'b01;               // a cache line fill
 	wire         pb_hit  = line_rd && pb_live && rd_word[24:4] == pb_addr;
 	wire         pair_ok = line_rd && wb_adr[9:4] != 6'h3F;      // the row has a next block
@@ -375,8 +383,14 @@ module upp_bus #(
 	logic [15:0] fe_lo;
 	logic [31:0] fe_next;                // the next beat of the burst to read
 	logic        fw_v = 1'b0, fq_v = 1'b0;   // queue: fw (head), fq
-	logic [31:0] fw_dat, fw_adr, fq_dat, fq_adr;
-	logic [31:0] fw_prev, fq_prev;       // the beat before each in its burst
+	// Pop advances a pointer. A completed word always goes into
+	// the next free slot, including when the previous word retires
+	// on the same edge. The read address never gates a payload write.
+	logic        fl_head = 1'b0, fl_tail = 1'b0;
+	logic [31:0] fl_data [2], fl_addr [2], fl_prev [2];
+	wire  [31:0] fw_dat = fl_data[fl_head];
+	wire  [31:0] fw_adr = fl_addr[fl_head];
+	wire  [31:0] fw_prev = fl_prev[fl_head];
 
 	wire [15:0] fl_rdata = fl_chip == 2'd2 ? fl2_rdata : fl_chip == 2'd1 ? fl1_rdata : fl0_rdata;
 	wire        fl_ack   = fl_req && (fl_chip == 2'd2 ? fl2_ack : fl_chip == 2'd1 ? fl1_ack : fl0_ack);
@@ -536,32 +550,43 @@ module upp_bus #(
 				fl_req <= 1'b0;
 			end
 		end
-		case ({fl_push, fl_pop})
-			2'b10: begin
-				if (!fw_v) begin fw_v <= 1'b1; fw_dat <= fe_word; fw_adr <= fe_adr; fw_prev <= fe_prev; end
-				else begin fq_v <= 1'b1; fq_dat <= fe_word; fq_adr <= fe_adr; fq_prev <= fe_prev; end
-			end
-			2'b01: begin
-				fw_v   <= fq_v;
-				fw_dat <= fq_dat;
-				fw_adr <= fq_adr;
-				fw_prev <= fq_prev;
-				fq_v   <= 1'b0;
-			end
-			2'b11: begin
-				if (fq_v) begin
-					fw_dat <= fq_dat; fw_adr <= fq_adr; fw_prev <= fq_prev;
-					fq_dat <= fe_word; fq_adr <= fe_adr; fq_prev <= fe_prev;
-				end else begin
-					fw_dat <= fe_word; fw_adr <= fe_adr; fw_prev <= fe_prev;
-				end
-			end
-			default: ;
+		if (fl_push) begin
+			fl_data[fl_tail] <= fe_word;
+			fl_addr[fl_tail] <= fe_adr;
+			fl_prev[fl_tail] <= fe_prev;
+			fl_tail <= !fl_tail;
+		end
+		if (fl_pop) fl_head <= !fl_head;
+		fw_v <= fl_push || fq_v || (fw_v && !fl_pop);
+		fq_v <= fq_next;
+		// synthesis translate_off
+		if (!reset) begin
+			assert (!fl_push || !fq_v || fl_pop) else $fatal(1, "flash FIFO overflow");
+			assert ((fl_head != fl_tail) == (fw_v && !fq_v))
+				else $fatal(1, "flash FIFO pointers disagree with occupancy");
+		end
+		// synthesis translate_on
+		// In idle the address, byte enables and selected write word
+		// are candidates. They cannot displace a pending request.
+		// Only the request and write control wait for target and hit.
+		if (state == S_IDLE && sdr_free) begin
+			sdr_addr <= rd_word;
+			sdr_wbe <= 16'(wb_sel) << (4 * wb_adr[3:2]);
+			sdr_wdata[32 * wb_adr[3:2] +: 32] <= wb_dat_i;
+		end
+
+		// The master samples read data only with a response. Select
+		// the word by the registered source, keeping address comparisons,
+		// stalls and the flash pop out of the 32 input enables.
+		case (state)
+			S_RAM:        dat_q <= ram_q;
+			S_SDR_RD:     dat_q <= tb_word;
+			S_FLASH:      dat_q <= fw_dat;
+			S_FLASH_LINE: dat_q <= fl_word;
+			S_PERIPH:     dat_q <= p_rdata;
+			default:      dat_q <= (tgt == T_EMPTY) ? EMPTY_DATA : UNMAPPED_DATA;
 		endcase
-		// SDRAM write data: the controller latches it when it takes the
-		// request, so with none waiting the bus's word is taken in every idle
-		// clock, whatever the target (off the decode's path)
-		if (state == S_IDLE && sdr_free) sdr_wdata[32 * wb_adr[3:2] +: 32] <= wb_dat_i;
+
 		// write data: only a transaction's first beat (from S_IDLE) can be a
 		// write, so it is taken from the bus in every idle clock with no
 		// halfword access out, whatever the target (off the decode's path)
@@ -575,10 +600,12 @@ module upp_bus #(
 			fe_adr  <= fs_adr;
 			fe_next <= nxt(fs_adr, wb_bte);
 		end
+		// Capture the predecessor whenever a beat could start.
+		// The queue samples the old value on the finishing edge.
+		if (state == S_IDLE || !fl_req || fe_last) fe_prev <= fe_adr;
 		if (fs_go) begin
 			fl_req     <= 1'b1;
 			fl_we      <= fs_we;
-			fe_prev    <= fe_adr;            // fs_adr = nxt(fe_adr) when it matters
 			fe_hi      <= !fs_h[0];
 			fe_need_hi <= fs_h[0] && fs_h[1];
 		end
@@ -606,7 +633,6 @@ module upp_bus #(
 					     (is_flash && fl_line_ok));
 					case (tgt)
 						T_UNMAPPED, T_EMPTY: begin
-							dat_q    <= (tgt == T_EMPTY) ? EMPTY_DATA : UNMAPPED_DATA;
 							ack_q    <= !(UNMAPPED_ERR && tgt == T_UNMAPPED);
 							err_q    <= UNMAPPED_ERR && tgt == T_UNMAPPED;
 							unmapped <= tgt == T_UNMAPPED;
@@ -618,6 +644,8 @@ module upp_bus #(
 									state     <= S_FLASH_LINE;
 								end else begin
 									fe_we_op <= wb_we;
+									fl_head  <= 1'b0;
+									fl_tail  <= 1'b0;
 									fw_v     <= 1'b0;
 									fq_v     <= 1'b0;
 									state    <= S_FLASH;
@@ -651,8 +679,6 @@ module upp_bus #(
 								if (sdr_free) begin
 									blk_oc <= tgt == T_ONCHIP;
 									sdr_we <= 1'b1;
-									sdr_addr <= sdr_word(wb_adr, tgt == T_ONCHIP);
-									sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 									ack_q    <= 1'b1;
 									if (burst) begin
 										sdr_line <= 1'b1;
@@ -676,7 +702,6 @@ module upp_bus #(
 										sdr_req  <= 1'b1;
 										sdr_line <= burst;
 										sdr_pair <= pair_ok;
-										sdr_addr <= rd_word;
 										if (pair_ok) begin
 											pb_addr <= rd_word[24:4] + 21'd1;
 											pb_live <= 1'b1;
@@ -704,7 +729,6 @@ module upp_bus #(
 					state <= S_IDLE;
 				end else begin
 					// the first beat's word, or the next beat's, read ahead
-					dat_q <= ram_q;
 					ack_q <= 1'b1;
 				end
 			end
@@ -715,7 +739,6 @@ module upp_bus #(
 					state <= S_IDLE;
 				end else if (tb_in_blk) begin
 					if (tb_have) begin
-						dat_q <= tb_word;
 						ack_q <= 1'b1;
 					end
 				end else if (sdr_free && rd_pend == 4'd0) begin
@@ -772,7 +795,6 @@ module upp_bus #(
 						// the burst is over (or left this chip); let a halfword access in flight finish
 						if (!fl_req || fl_ack) state <= S_IDLE;
 					end else if (fl_pop) begin
-						dat_q <= fw_dat;
 						ack_q <= 1'b1;
 					end
 				end
@@ -783,7 +805,6 @@ module upp_bus #(
 				if (!tb_ok || !fl_in_blk) begin
 					state <= S_IDLE;
 				end else if (fl_have) begin
-					dat_q   <= fl_word;
 					ack_q   <= 1'b1;
 					fl_widx <= fl_widx + 2'd1;
 					if (fl_widx == 2'd3 && !fl_wrap4) fl_in_blk <= 1'b0;
@@ -793,7 +814,6 @@ module upp_bus #(
 			S_PERIPH: begin
 				if (!p_wait) begin
 					p_sel_q <= 1'b0;
-					dat_q   <= p_rdata;
 					ack_q   <= 1'b1;
 					state   <= S_ACK;
 				end
@@ -817,6 +837,8 @@ module upp_bus #(
 			fl_req   <= 1'b0;
 			fl_lreq  <= 1'b0;
 			fl_lpend <= 2'd0;
+			fl_head  <= 1'b0;
+			fl_tail  <= 1'b0;
 			fw_v     <= 1'b0;
 			fq_v     <= 1'b0;
 			p_sel_q  <= 1'b0;

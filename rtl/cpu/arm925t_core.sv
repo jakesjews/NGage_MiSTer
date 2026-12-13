@@ -447,7 +447,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     (* dont_retime *) logic [3:0] cp_flags;
     (* dont_retime, maxfan = 32 *) logic wb_flush;
     (* dont_retime *) logic wb_thumb;
-    // maxfan: the clear reaches the predictor's 256-entry valid bitmap.
     (* dont_retime, maxfan = 32 *) logic predictor_clear;
     (* dont_retime *) logic [31:0] wb_target,wb_repair_link;
     (* dont_retime *) logic [2:0] wb_repair_pointer;
