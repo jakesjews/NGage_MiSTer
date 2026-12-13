@@ -1,4 +1,4 @@
-# Original payload CPU benchmarks
+# Original payload CPU correctness checks
 
 Use [QDBench](../../../tools/phonebench/build.sh) on MiSTer to measure the
 15 kernels under Symbian. Run the same app on the QD for a direct phone
@@ -62,7 +62,7 @@ From the repository root:
 
 ```sh
 python3 sim/cpu/payload-bench/run.py --list
-python3 sim/cpu/payload-bench/run.py --name baseline \
+python3 sim/cpu/payload-bench/run.py --name check \
   --rom /path/to/core.bin --spmark-dir /path/to/SPMark --fixtures /path/to/games
 ```
 
@@ -70,25 +70,20 @@ The default is all 14 workloads at `0:0` and `2:9` code:data extra waits.
 Repeat `--case` and `--profile` to select a subset. For example, use
 `--case fill16_tail --profile 0:0` with the ROM and SPMark directory.
 
-Before measuring an SV change, update the generated CPU with
-`make cpu-gen`. The runner measures the generated source selected by the
+Before testing an SV change, update the generated CPU with
+`make cpu-gen`. The runner checks the generated source selected by the
 FPGA project. Each run builds the model once and reuses it across cases.
 
-## Read and compare
+## Results
 
-Results go to `build/cpu-payload/NAME/result.json`. Use a new name for each
-run. The receipt includes input and harness hashes, seven raw windows per
-workload and profile, medians across the last five windows, and result
-checks. Each result must repeat exactly, and a deliberately wrong output must
-fail at the guest result mailbox. The first two windows warm the caches.
-The JPEG check also matches the original instruction histogram with explicit
-Thumb BL suffix accounting.
+Use a new name for each run. `build/cpu-payload/NAME/result.json` records
+input and harness hashes, guest checks and seven windows of raw diagnostic
+counters for each workload and wait profile. The first two windows warm
+the caches. Each run must repeat exactly, and a deliberately wrong output
+must fail at the guest result mailbox. The JPEG check also matches the
+original instruction histogram with explicit Thumb BL suffix accounting.
 
-Repeat the command with a new name and add
-`--baseline build/cpu-payload/baseline/result.json` to print per-workload
-cycle and throughput changes. The two runs must use the same testbench,
-tool image, guest bytes, reference outputs, and wait profiles. Workloads use the existing synthetic contract where scalar beats
-have independent waits and read bursts transfer two halfwords per word.
-Cycle counts are for bounded CPU/cache workloads and depend on that
-contract. Measurements of physical SDRAM, device contention, or whole
-applications require their respective system benchmarks.
+Scalar beats have independent synthetic waits. A read burst transfers two
+halfwords per word. These counters help diagnose the pipeline. For a
+speed comparison, use the same QDBench app and settings on both systems
+and run [report.py](../../../tools/phonebench/report.py) on their result files.
