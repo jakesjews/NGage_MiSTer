@@ -45,7 +45,7 @@ module arm925t_execute #(
     parameter bit DIRECT_PORTS = 0
 ) (
     input logic i_clk,i_reset,i_flush,i_admit,i_load_wait,
-    input logic i_writer_check,i_lock_any,
+    input logic i_writer_check,i_writer_m,i_lock_any,
     input logic i_flags_refresh,
     output logic o_serial_continue,
     input logic [3:0] i_pending,
@@ -191,7 +191,8 @@ module arm925t_execute #(
     // this younger writer. Other readers may take the word (the departing
     // line's current data); the return rewrites the same value.
     wire s_load_hit=i_load_hit&&(!i_self_dep||i_load_trust);
-    wire a_load_hit=i_load_hit&&(!a.self_dep||i_load_trust);
+    logic follow_load;
+    wire a_load_hit=i_load_hit&&(!(a.self_dep||follow_load)||i_load_trust);
     // The return data and these bounded matches take the same edge. A's
     // owner is the accepted S record or its existing held record. Producer
     // age/pending checks remain at consumption, just as for background C.
@@ -420,15 +421,25 @@ module arm925t_execute #(
     // wait for the background return before releasing the writer.
     logic writer_blocked;
     always_ff @(posedge i_clk)begin
-        if(i_reset||i_flush||o_redirect)writer_blocked<=0;
-        else if(a_space)writer_blocked<=i_writer_check&&!(i_load_hit&&i_load_trust);
-        else if(i_ready&&!i_lock_any)writer_blocked<=0;
+        if(i_reset||i_flush||o_redirect)begin
+            writer_blocked<=0;follow_load<=0;
+        end else if(a_space)begin
+            writer_blocked<=i_writer_check&&!(i_load_hit&&i_load_trust);
+            follow_load<=i_writer_m;
+        end else if(i_ready)begin
+            // The load was in M when this writer entered A. Its first
+            // running W edge either proves the hit or transfers the
+            // reservation to the background return, just as for S.
+            follow_load<=0;
+            if(follow_load)writer_blocked<=!(i_load_hit&&i_load_trust);
+            else if(!i_lock_any)writer_blocked<=0;
+        end
     end
     // A late source can consume W on a hit. The owner picks the
     // word independently of permission. If it misses, A retains
     // the pending source and accepts only the corresponding return.
     (* keep *) wire a_available=!(|a_block)&&!writer_blocked&&!start_product&&!save_product;
-    wire a_needs_hit=|a_w;
+    wire a_needs_hit=(|a_w)||follow_load;
     wire a_ready=a_available&&(!a_needs_hit||a_load_hit);
     (* keep *) wire available_space=!a_valid||(a_available&&i_ready);
     (* keep, maxfan = 32 *) wire a_space=available_space&&(!a_valid||!a_needs_hit||a_load_hit);

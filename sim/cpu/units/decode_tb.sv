@@ -79,7 +79,7 @@ module decode_tb;
     logic [5:0][5:0] i_load_tag='0;
     logic [5:0] i_load_valid=0,i_load_speculate=0;
     logic i_w_load_hit=0;
-    wire o_load_wait,o_writer_check;
+    wire o_load_wait,o_writer_check,o_writer_m;
     logic pair_moves=0;
     logic o_redirect, o_redirect_thumb;
     logic [31:0] o_redirect_target, o_redirect_link;
@@ -280,6 +280,18 @@ module decode_tb;
         i_w_load_hit=1;tick();
         check(!o_load_wait&&!o_writer_check,"release after trusted W");
         i_ready=1;i_load_valid=0;i_load_speculate=0;i_load_tag=0;i_w_load_hit=0;tick();
+        // The older A load advances, leaving the new writer in
+        // S alongside M. If S is held, recheck against W instead.
+        pair_moves=1;i_a_finish=1;
+        i_load_tag[1]=2;i_load_valid=6'b000010;i_load_speculate=i_load_valid;
+        single(32'he1a02003,0);
+        check(o_valid&&!o_load_wait&&o_writer_m&&!o_writer_check,"advance with A reservation");
+        i_ready=0;i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        tick();check(!o_load_wait&&!o_writer_m&&o_writer_check,"held writer meets W");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        tick();check(o_load_wait,"reservation stays after W miss");
+        i_load_valid=0;i_load_speculate=0;i_load_tag=0;tick();
+        i_ready=1;pair_moves=0;i_a_finish=0;tick();
         // Shifted operands can leave D2 while waiting for an ALU writer.
         // S must keep the lock while the producer is held in A.
         i_early_valid=1;i_early_tag[0]=1;single(32'he1a02001,0);

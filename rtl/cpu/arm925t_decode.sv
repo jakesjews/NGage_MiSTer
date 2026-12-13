@@ -68,7 +68,7 @@ module arm925t_decode  (
     // Producer 0's tag; producer 1's matches come from the forwarding-tag
     // candidates.
     input logic i_a_finish,
-    output logic o_load_wait,o_writer_check,
+    output logic o_load_wait,o_writer_check,o_writer_m,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance,
@@ -711,12 +711,14 @@ module arm925t_decode  (
     // synthesis translate_on
     // An independent writer must not retire before an older load
     // to the same register. Keep a reservation for each destination.
-    // If only M is in the way and the pair advances, the writer can
-    // sample W on the S/A edge. A holds it on an untrusted response.
+    // A writer can follow one advancing load. If that load will be
+    // in W with S, check the hit on the S/A edge. If the load will
+    // be in M with S, wait for its W hit in A instead. Two distinct
+    // reserved loads still interlock the writer in S.
     // A stopped backend cannot accept S. Recheck both reservations
     // while held, including transfers to the background fill.
     logic [1:0] writer_wait, new_wait, still_waiting, block_new, block_held;
-    assign o_writer_check=|writer_wait;
+    assign o_writer_check=(|writer_wait)&&!o_writer_m;
     logic [5:1][1:0] reserve_writer;
     function automatic logic is_locked(input logic [5:0] tag);
         return i_locked[6] && i_locked[5:0]==tag;
@@ -731,27 +733,35 @@ module arm925t_decode  (
         new_wait[dst]=|request;
         block_held[dst]=writer_wait[dst]&&(is_locked(issued.dest[dst])||
             (|live[5:4])||(|live[2:1])||(live[3]&&!i_forward_advance));
-        block_new[dst]=(|request[5:4])||(|request[2:1])||(request[3]&&!i_forward_advance);
+        block_new[dst]=(|request[5:4])||request[2]||
+            (request[1]&&!(i_forward_advance&&i_advance_live))||
+            (request[3]&&(!i_forward_advance||(|reserve_writer[1])));
     end
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
             o_load_wait<=0;early_lock<=0;
-            writer_wait<=0;
+            writer_wait<=0;o_writer_m<=0;
         end else if(out_valid&&!i_ready)begin
             o_load_wait<=held_wait||(|block_held)||keep_early;
             early_lock<=keep_early;
             writer_wait<=still_waiting;
+            // Recheck the live pair after a hold. M has either stepped
+            // into W or block_held keeps this reservation in S.
+            o_writer_m<=0;
         end else begin
             o_load_wait<=d2_wait||(|block_new)||early_hazard;
             early_lock<=early_hazard;
             writer_wait<=new_wait;
+            o_writer_m<=|reserve_writer[1];
         end
     end
     // synthesis translate_off
     always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&i_ready)
         for(int dst=0;dst<2;dst++)if(writer_wait[dst])
-            assert (i_load_valid[4]&&issued.dest[dst]==i_load_tag[4]&&!is_locked(issued.dest[dst]))
-                else $fatal(1,"Writer bypassed its reservation outside W");
+            assert ((o_writer_m ? (i_load_valid[3]&&issued.dest[dst]==i_load_tag[3]) :
+                                  (i_load_valid[4]&&issued.dest[dst]==i_load_tag[4]))&&
+                    !is_locked(issued.dest[dst]))
+                else $fatal(1,"Writer reservation did not follow the older load");
     // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
     // Use the bit removed by clear_first to select a physical register

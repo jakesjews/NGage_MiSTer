@@ -33,7 +33,7 @@ module execute_tb;
     logic [3:0][5:0] i_tag;
     // i_shift_pre is formed from this record exactly as decode registers it
     // (arm925t_decode shift_controls, op1_class).
-    logic i_load_trust,i_writer_check,i_lock_any;
+    logic i_load_trust,i_writer_check,i_writer_m,i_lock_any;
     logic i_self_dep;
     wire o_ready_payload;
     logic [18:0] i_shift_pre;
@@ -287,7 +287,7 @@ module execute_tb;
         i_last='0;
         i_kind='0;
         manual_producers=0;i_load_hit=0;i_load_owner=0;
-        i_writer_check=0;i_load_trust=1;i_lock_any=0;i_self_dep=0;
+        i_writer_check=0;i_writer_m=0;i_load_trust=1;i_lock_any=0;i_self_dep=0;
         i_condition='0;i_pending=0;i_return_select=0;i_return_data=0;
         i_tag='0;
         i_used='0;
@@ -659,6 +659,28 @@ module execute_tb;
         reset_case();i_writer_check=1;send();i_writer_check=0;
         i_lock_any=1;i_flush=1;tick();i_flush=0;
         check(!o_a_valid&&!o_valid&&!dut.writer_blocked,"flush cancels reserved writer");
+        // The hit from the preceding W slot is unrelated. Follow
+        // M through a backend stop and trust only its own W hit.
+        for(int k=0;k<3;k++)begin
+            reset_case();i_ready=0;i_instruction=32'he3a07007;i_used=0;i_dest[0]=7;send();
+            i_instruction=32'he0800001;i_used=3;i_dest[0]=10;
+            i_writer_m=1;i_load_hit=1;i_value[0]=21;i_value[1]=11;
+            send();i_writer_m=0;i_load_hit=0;
+            repeat(3)begin
+                tick();check(!ready_m&&!raw_o_valid&&o_a_valid&&o_result[0]==7,
+                             "M reservation behind older stop");
+            end
+            i_ready=1;i_load_hit=k!=0;i_load_trust=k!=1;#1;
+            if(k==2)begin check(raw_o_valid,"writer follows trusted hit");tick();end
+            else begin
+                check(!raw_o_valid,"retired word cannot release writer");
+                tick();i_lock_any=1;i_load_hit=1;i_load_trust=1;
+                repeat(4)begin tick();check(!raw_o_valid,"unrelated W cannot release writer");end
+                i_lock_any=0;tick();
+            end
+            receive();check(o_result[0]==32,"following writer completes once");
+            tick();check(!o_a_valid&&!o_valid,"no duplicate after following load");
+        end
         // Older exception/restore clears all younger slots and restores flags.
         reset_case();i_instruction=32'he3b0a001;send();i_cpsr=32'h90000013;i_flush=1;tick();i_flush=0;
         check(!o_valid&&!o_a_valid&&o_flags==9&&!o_redirect,"older flush and flag restore");

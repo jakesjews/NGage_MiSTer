@@ -505,7 +505,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic [3:0] early_valid;
     logic [5:0][5:0] load_tag;
     logic [5:0] load_valid,load_speculate;
-    logic d_load_wait,d_writer_check;
+    logic d_load_wait,d_writer_check,d_writer_m;
     logic [3:0] d_pending;
     logic [1:0][1:0][31:0] mw_value;
     logic [1:0][1:0][5:0] mw_tag;
@@ -1239,7 +1239,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair&&wb_valid),
         .i_wr_tag_c({i_dc_returning,i_dc_lock_tag}),
         .i_locked({i_dc_lock_any,i_dc_lock_tag}),
-        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),.o_writer_check(d_writer_check),
+        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),.o_writer_check(d_writer_check),.o_writer_m(d_writer_m),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
         .i_wr_data_a(wb_data0),
@@ -1317,7 +1317,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     );
     arm925t_execute u_execute (
         .i_pending(d_pending),.i_admit(backend_ready),.i_load_wait(d_load_wait),
-        .i_writer_check(d_writer_check),.i_lock_any(i_dc_lock_any),
+        .i_writer_check(d_writer_check),.i_writer_m(d_writer_m),.i_lock_any(i_dc_lock_any),
         .i_load_owner(pair_load),
         .i_load_hit(backend_ready&&w_load_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
         .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),

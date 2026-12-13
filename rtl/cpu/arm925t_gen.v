@@ -1986,6 +1986,7 @@ module arm925t_core (
 	wire [5:0] load_speculate;
 	wire d_load_wait;
 	wire d_writer_check;
+	wire d_writer_m;
 	wire [3:0] d_pending;
 	wire [127:0] mw_value;
 	wire [23:0] mw_tag;
@@ -2717,6 +2718,7 @@ module arm925t_core (
 		.i_a_finish(a_a_can_finish),
 		.o_load_wait(d_load_wait),
 		.o_writer_check(d_writer_check),
+		.o_writer_m(d_writer_m),
 		.i_early_tag(early_tag),
 		.i_early_valid(early_valid),
 		.i_wr_data_a(wb_data0),
@@ -2804,6 +2806,7 @@ module arm925t_core (
 		.i_admit(backend_ready),
 		.i_load_wait(d_load_wait),
 		.i_writer_check(d_writer_check),
+		.i_writer_m(d_writer_m),
 		.i_lock_any(i_dc_lock_any),
 		.i_load_owner(pair_load),
 		.i_load_hit(backend_ready && w_load_hit),
@@ -6097,6 +6100,7 @@ module arm925t_decode (
 	i_a_finish,
 	o_load_wait,
 	o_writer_check,
+	o_writer_m,
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
@@ -6202,6 +6206,7 @@ module arm925t_decode (
 	input wire i_a_finish;
 	output reg o_load_wait;
 	output wire o_writer_check;
+	output reg o_writer_m;
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
@@ -6971,13 +6976,13 @@ module arm925t_decode (
 	reg [1:0] still_waiting;
 	reg [1:0] block_new;
 	reg [1:0] block_held;
-	assign o_writer_check = |writer_wait;
+	assign o_writer_check = |writer_wait && !o_writer_m;
 	reg [11:2] reserve_writer;
 	function automatic is_locked;
 		input reg [5:0] tag;
 		is_locked = i_locked[6] && (i_locked[5:0] == tag);
 	endfunction
-	always @(i_forward_advance or i_forward_advance or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or i_w_load_hit or reserve_writer or i_w_load_hit or i_load_tag or issued[90-:12] or i_load_valid or _sv2v_0) begin : sv2v_autoblock_19
+	always @(reserve_writer[2+:2] or i_forward_advance or i_advance_live or i_forward_advance or i_forward_advance or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or i_w_load_hit or reserve_writer or i_w_load_hit or i_load_tag or issued[90-:12] or i_load_valid or _sv2v_0) begin : sv2v_autoblock_19
 		reg signed [31:0] dst;
 		if (_sv2v_0)
 			;
@@ -6996,7 +7001,7 @@ module arm925t_decode (
 				still_waiting[dst] = writer_wait[dst] && (|live || is_locked(issued[79 + (dst * 6)+:6]));
 				new_wait[dst] = |request;
 				block_held[dst] = writer_wait[dst] && (((is_locked(issued[79 + (dst * 6)+:6]) || |live[5:4]) || |live[2:1]) || (live[3] && !i_forward_advance));
-				block_new[dst] = (|request[5:4] || |request[2:1]) || (request[3] && !i_forward_advance);
+				block_new[dst] = ((|request[5:4] || request[2]) || (request[1] && !(i_forward_advance && i_advance_live))) || (request[3] && (!i_forward_advance || |reserve_writer[2+:2]));
 			end
 	end
 	always @(posedge i_clk)
@@ -7004,16 +7009,19 @@ module arm925t_decode (
 			o_load_wait <= 0;
 			early_lock <= 0;
 			writer_wait <= 0;
+			o_writer_m <= 0;
 		end
 		else if (out_valid && !i_ready) begin
 			o_load_wait <= (held_wait || |block_held) || keep_early;
 			early_lock <= keep_early;
 			writer_wait <= still_waiting;
+			o_writer_m <= 0;
 		end
 		else begin
 			o_load_wait <= (d2_wait || |block_new) || early_hazard;
 			early_lock <= early_hazard;
 			writer_wait <= new_wait;
+			o_writer_m <= |reserve_writer[2+:2];
 		end
 	always @(posedge i_clk)
 		if (((!i_reset && !i_flush) && out_valid) && i_ready) begin : sv2v_autoblock_22
@@ -7380,6 +7388,7 @@ module arm925t_execute (
 	i_admit,
 	i_load_wait,
 	i_writer_check,
+	i_writer_m,
 	i_lock_any,
 	i_flags_refresh,
 	o_serial_continue,
@@ -7509,6 +7518,7 @@ module arm925t_execute (
 	input wire i_admit;
 	input wire i_load_wait;
 	input wire i_writer_check;
+	input wire i_writer_m;
 	input wire i_lock_any;
 	input wire i_flags_refresh;
 	output reg o_serial_continue;
@@ -7671,7 +7681,8 @@ module arm925t_execute (
 	reg [7:0] s_return_match;
 	reg [7:0] a_return_match;
 	wire s_load_hit = i_load_hit && (!i_self_dep || i_load_trust);
-	wire a_load_hit = i_load_hit && (!a[33] || i_load_trust);
+	reg follow_load;
+	wire a_load_hit = i_load_hit && (!(a[33] || follow_load) || i_load_trust);
 	always @(posedge i_clk)
 		if ((i_reset || i_flush) || o_redirect)
 			return_a_match <= 0;
@@ -7974,14 +7985,23 @@ module arm925t_execute (
 	wire annul = (a_valid && condition_pass) && can_skip;
 	reg writer_blocked;
 	always @(posedge i_clk)
-		if ((i_reset || i_flush) || o_redirect)
+		if ((i_reset || i_flush) || o_redirect) begin
 			writer_blocked <= 0;
-		else if (a_space)
+			follow_load <= 0;
+		end
+		else if (a_space) begin
 			writer_blocked <= i_writer_check && !(i_load_hit && i_load_trust);
-		else if (i_ready && !i_lock_any)
-			writer_blocked <= 0;
+			follow_load <= i_writer_m;
+		end
+		else if (i_ready) begin
+			follow_load <= 0;
+			if (follow_load)
+				writer_blocked <= !(i_load_hit && i_load_trust);
+			else if (!i_lock_any)
+				writer_blocked <= 0;
+		end
 	(* keep *) wire a_available = ((!(|a_block) && !writer_blocked) && !start_product) && !save_product;
-	wire a_needs_hit = |a_w;
+	wire a_needs_hit = |a_w || follow_load;
 	wire a_ready = a_available && (!a_needs_hit || a_load_hit);
 	(* keep *) wire available_space = !a_valid || (a_available && i_ready);
 	(* keep, maxfan = 32 *) wire a_space = available_space && ((!a_valid || !a_needs_hit) || a_load_hit);
@@ -8904,6 +8924,7 @@ module arm925t_front_decode (
 	i_a_finish,
 	o_load_wait,
 	o_writer_check,
+	o_writer_m,
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
@@ -9025,6 +9046,7 @@ module arm925t_front_decode (
 	input wire i_a_finish;
 	output wire o_load_wait;
 	output wire o_writer_check;
+	output wire o_writer_m;
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
@@ -9219,6 +9241,7 @@ module arm925t_front_decode (
 		.i_a_finish(i_a_finish),
 		.o_load_wait(o_load_wait),
 		.o_writer_check(o_writer_check),
+		.o_writer_m(o_writer_m),
 		.i_forward_tag(i_forward_tag),
 		.i_advance_tag(i_advance_tag),
 		.i_forward_advance(i_forward_advance),
