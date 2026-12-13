@@ -488,7 +488,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire fill_ended=fill_end_raw&&!i_data_fill_kept;
     always_ff @(posedge i_clk) fill_was_busy<=!i_reset&&i_data_fill_busy;
     logic [39:0] wc,locked;
-    logic [3:0][5:0] rf_next,early_tag;
+    logic [3:0][5:0] rf_next,rf_row,early_tag;
     logic [3:0][31:0] rf_value;
     logic [3:0] early_valid;
     logic [5:0][5:0] load_tag;
@@ -1042,7 +1042,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
         .i_wr_addr_c(wc),
         .i_locked(locked),
-        .i_rf_value(rf_value),.o_rf_next(rf_next),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
+        .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
         .i_wr_data_a(wb_data0),
@@ -1219,6 +1219,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     arm925t_writeback #(.PHY_REGS(40),.FLAG_WDT(32),.CPSR_INIT(CPSR_INIT)) u_writeback (
         .i_rf_class(rf_class),.i_clk(i_clk),.i_reset(i_reset),.i_valid(wb_valid),
         .i_l4_enable(l4_enable),
+        .i_rd_row(rf_row),
         .i_rd_index_0(rf_next[0]),.i_rd_index_1(rf_next[1]),
         .i_rd_index_2(rf_next[2]),.i_rd_index_3(rf_next[3]),
         .i_mem_load_ff(wb_pair),.i_wr_index(wb_tag0),.i_wr_data(wb_data0),

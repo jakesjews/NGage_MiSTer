@@ -21,7 +21,9 @@
 // zap_register_file.sv; the changes made for this core are marked "ARM925T:"
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
-// ARM925T: D1 presents the addresses that D2 will use next clock.
+// ARM925T: D1 presents each candidate RAM row independently of stalls.
+// Only the registered tag decides whether to use that row or keep
+// the previous value. In either case, newer writes have priority.
 // Each of the three write ports has one bank with four synchronous
 // read replicas. The owner table picks the most recent bank. Bypass
 // both the staged write and the one reaching RAM on the read edge
@@ -45,7 +47,8 @@ module arm925t_register_file
         input logic  [31:0]      i_wr_data_b,
         input logic  [31:0]      i_wr_data_c,
 
-        // Read addresses for the next clock (binary).
+        // RAM rows and the addresses accepted for the next clock.
+        input logic [3:0][5:0] i_rd_row,
         input logic  [5:0]       i_rd_addr_a,
         input logic  [5:0]       i_rd_addr_b,
         input logic  [5:0]       i_rd_addr_c,
@@ -61,14 +64,26 @@ module arm925t_register_file
 if (1) begin : g_write_ff
 
 // Each writer owns a bank. Four replicas per bank provide four reads.
-// D2 and the RAMs register the same next address. Keep the writer table
-// in logic so a reset only has to invalidate the table, not the RAMs.
+// Reset invalidates only the owner table. RAM contents need no reset.
 (* dont_retime, ramstyle="logic" *) logic [39:0][1:0] latest;
 
 logic [3:0][5:0] read_index;
+(* dont_retime *) logic [3:0][5:0] ram_index;
+(* dont_retime *) logic [3:0][31:0] previous_value;
 logic [3:0][31:0] read_value;
 wire [3:0][5:0] read_next={i_rd_addr_d,i_rd_addr_c,i_rd_addr_b,i_rd_addr_a};
-always_ff @(posedge i_clk)read_index<=read_next;
+always_ff @(posedge i_clk)begin
+        read_index<=read_next;
+        ram_index<=i_rd_row;
+        if(i_reset)previous_value<=0;
+        else previous_value<=read_value;
+end
+// synthesis translate_off
+always @(posedge i_clk) if(!i_reset)
+        for(int n=0;n<4;n++)
+                assert (read_next[n]==i_rd_row[n] || read_next[n]==read_index[n])
+                        else $fatal(1,"Unprobed register read on port %0d",n);
+// synthesis translate_on
 (* dont_retime *) logic [31:0] held_data_a, held_data_b, held_data_c;
 // The read bypass compares the read address with each held write's binary
 // index (a 6-bit compare beside the storage read) instead of selecting the
@@ -135,15 +150,15 @@ for(genvar port=0;port<4;port++)begin : g_read
         arm925t_ram_bytes #(.BYTES(4),.DEPTH(64)) ram_a (
                 .i_clk(i_clk),.i_clken(1'b1),.i_wr_en({4{held_any_a}}),
                 .i_wr_addr(held_index_a),.i_wr_data(held_data_a),
-                .i_rd_addr(read_next[port]),.o_rd_data(bank_a_q));
+                .i_rd_addr(i_rd_row[port]),.o_rd_data(bank_a_q));
         arm925t_ram_bytes #(.BYTES(4),.DEPTH(64)) ram_b (
                 .i_clk(i_clk),.i_clken(1'b1),.i_wr_en({4{held_any_b}}),
                 .i_wr_addr(held_index_b),.i_wr_data(held_data_b),
-                .i_rd_addr(read_next[port]),.o_rd_data(bank_b_q));
+                .i_rd_addr(i_rd_row[port]),.o_rd_data(bank_b_q));
         arm925t_ram_bytes #(.BYTES(4),.DEPTH(64)) ram_c (
                 .i_clk(i_clk),.i_clken(1'b1),.i_wr_en({4{held_any_c}}),
                 .i_wr_addr(held_index_c),.i_wr_data(held_data_c),
-                .i_rd_addr(read_next[port]),.o_rd_data(bank_c_q));
+                .i_rd_addr(i_rd_row[port]),.o_rd_data(bank_c_q));
         always_comb begin
                 case(latest[read_index[port]])
                         0:read_value[port]=bank_a_q;
@@ -151,6 +166,10 @@ for(genvar port=0;port<4;port++)begin : g_read
                         2:read_value[port]=bank_c_q;
                         default:read_value[port]=0;
                 endcase
+                // If the launched row was discarded, D2 retained
+                // the same address. Keep that value through any number
+                // of stalls and continue forwarding writes to it.
+                if(read_index[port]!=ram_index[port])read_value[port]=previous_value[port];
                 for(int writer=0;writer<3;writer++)
                         if(committed_any[writer]&&committed_index[writer]==read_index[port])read_value[port]=committed_data[writer];
                 if(held_any_a&&held_index_a==read_index[port])read_value[port]=held_data_a;

@@ -7,6 +7,7 @@ module register_file_tb;
     logic [39:0] wm;
     logic [31:0] a,b,c;
     logic [5:0] rd[0:3];
+    logic [3:0][5:0] row;
     wire [31:0] q[0:3];
     logic [31:0] model[0:39];
     integer writes=0, overlaps=0, held=0, i, n;
@@ -21,7 +22,7 @@ module register_file_tb;
         .i_clk(clk),.i_reset(rst),.i_wen(wen),
         .i_wr_addr_c(wm),.i_wr_index_a(wa),.i_wr_index_b(wb),
         .i_wr_data_a(a),.i_wr_data_b(b),.i_wr_data_c(c),
-        .i_rd_addr_a(rd[0]),.i_rd_addr_b(rd[1]),.i_rd_addr_c(rd[2]),.i_rd_addr_d(rd[3]),
+        .i_rd_row(row),.i_rd_addr_a(rd[0]),.i_rd_addr_b(rd[1]),.i_rd_addr_c(rd[2]),.i_rd_addr_d(rd[3]),
         .o_rd_data_a(q[0]),.o_rd_data_b(q[1]),.o_rd_data_c(q[2]),.o_rd_data_d(q[3]));
     initial begin
         prev=0;
@@ -39,6 +40,9 @@ module register_file_tb;
                 rd[2]=i%2==0 ? wc : 6'($urandom%40);
                 rd[3]=prev;
             end
+            // Launch unrelated rows when decode stalls. Ignore even
+            // repeated speculative reads, including across a reset.
+            for(n=0;n<4;n++) row[n]=i%5==2 ? 6'($urandom%40) : rd[n];
             prev=wc;
             #5;clk=1;
             if(rst) for(n=0;n<40;n++)model[n]=0;

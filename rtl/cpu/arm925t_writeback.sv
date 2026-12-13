@@ -42,6 +42,7 @@ module arm925t_writeback #(
         input logic [5:0] i_rf_class, // Registered owner class, independent of completion.
 
         // 4 read ports for high performance.
+        input logic [3:0][5:0] i_rd_row,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_0,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_1,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_2,
@@ -169,6 +170,7 @@ arm925t_register_file u_register_file
 
  .i_wen          (       wen             ),
 
+ .i_rd_row       ( i_rd_row ),
  .i_rd_addr_a    ( i_rd_index_0 ),
  .i_rd_addr_b    (       i_rd_index_1    ),
  .i_rd_addr_c    (       i_rd_index_2    ),

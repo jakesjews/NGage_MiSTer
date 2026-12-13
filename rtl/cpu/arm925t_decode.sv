@@ -59,7 +59,7 @@ module arm925t_decode  (
     input logic [5:0] i_wr_tag_a, i_wr_tag_b,   // WT_TAGS: W's write tags (16: none)
     input logic i_wr_pair,                     // WT_TAGS: port B writes
     input logic [3:0][31:0] i_rf_value,
-    output logic [3:0][5:0] o_rf_next,
+    output logic [3:0][5:0] o_rf_next, o_rf_row,
     input logic [5:0][5:0] i_load_tag,
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,
@@ -716,17 +716,20 @@ module arm925t_decode  (
     always @(posedge i_clk) if (mcr_hold&&!i_reset&&!i_flush)
         assert (fenced&&!step) else $fatal(1,"MCR lost its decode fence");
     // synthesis translate_on
-    // The RAMs latch these addresses on the same edge that loads
-    // D2's tags. During a stall re-read the held tags so writes can
-    // become visible. A block transfer changes just the fourth tag.
+    // Launch a RAM read before the cache reply can stall D2.
+    // The committed tag either names this row or stays where it
+    // was. Block transfers only advance the fourth port.
     always_comb begin
+        o_rf_row=admitted.tag;
+        if(d2_valid&&!d2.last)
+            o_rf_row[3]=bank({1'b0,next_register},
+                d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
         o_rf_next=d2.tag;
         if(d2_load)begin
-            o_rf_next=admitted.tag;
+            o_rf_next=o_rf_row;
             if(!i_reset&&(issue_mcr||mcr_hold))o_rf_next[3]=d2.tag[3];
         end else if(!i_reset&&step&&!d2.last)
-            o_rf_next[3]=bank({1'b0,next_register},
-                d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+            o_rf_next[3]=o_rf_row[3];
     end
     // The register file is the core's (arm925t_writeback); decode reads it
     // through o_rf_next/i_rf_value.

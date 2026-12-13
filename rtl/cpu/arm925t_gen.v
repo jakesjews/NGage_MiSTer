@@ -1947,6 +1947,7 @@ module arm925t_core (
 	wire [39:0] wc;
 	wire [39:0] locked;
 	wire [23:0] rf_next;
+	wire [23:0] rf_row;
 	wire [23:0] early_tag;
 	wire [127:0] rf_value;
 	wire [3:0] early_valid;
@@ -2552,6 +2553,7 @@ module arm925t_core (
 		.i_locked(locked),
 		.i_rf_value(rf_value),
 		.o_rf_next(rf_next),
+		.o_rf_row(rf_row),
 		.i_load_tag(load_tag),
 		.i_load_valid(load_valid),
 		.i_load_speculate(load_speculate),
@@ -2781,6 +2783,7 @@ module arm925t_core (
 		.i_reset(i_reset),
 		.i_valid(wb_valid),
 		.i_l4_enable(l4_enable),
+		.i_rd_row(rf_row),
 		.i_rd_index_0(rf_next[0+:6]),
 		.i_rd_index_1(rf_next[6+:6]),
 		.i_rd_index_2(rf_next[12+:6]),
@@ -5874,6 +5877,7 @@ module arm925t_decode (
 	i_wr_pair,
 	i_rf_value,
 	o_rf_next,
+	o_rf_row,
 	i_load_tag,
 	i_load_valid,
 	i_load_speculate,
@@ -5978,6 +5982,7 @@ module arm925t_decode (
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
 	output reg [23:0] o_rf_next;
+	output reg [23:0] o_rf_row;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
 	input wire [5:0] i_load_speculate;
@@ -6802,14 +6807,17 @@ module arm925t_decode (
 	always @(*) begin
 		if (_sv2v_0)
 			;
+		o_rf_row = admitted[123-:24];
+		if (d2_valid && !d2[42])
+			o_rf_row[18+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
 		o_rf_next = d2[123-:24];
 		if (d2_load) begin
-			o_rf_next = admitted[123-:24];
+			o_rf_next = o_rf_row;
 			if (!i_reset && (issue_mcr || mcr_hold))
 				o_rf_next[18+:6] = d2[118+:6];
 		end
 		else if ((!i_reset && step) && !d2[42])
-			o_rf_next[18+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
+			o_rf_next[18+:6] = o_rf_row[18+:6];
 	end
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
@@ -8505,6 +8513,7 @@ module arm925t_front_decode (
 	i_wr_pair,
 	i_rf_value,
 	o_rf_next,
+	o_rf_row,
 	i_load_tag,
 	i_load_valid,
 	i_load_speculate,
@@ -8625,6 +8634,7 @@ module arm925t_front_decode (
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
 	output wire [23:0] o_rf_next;
+	output wire [23:0] o_rf_row;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
 	input wire [5:0] i_load_speculate;
@@ -8818,6 +8828,7 @@ module arm925t_front_decode (
 		.i_wr_pair(i_wr_pair),
 		.i_rf_value(i_rf_value),
 		.o_rf_next(o_rf_next),
+		.o_rf_row(o_rf_row),
 		.i_load_tag(i_load_tag),
 		.i_load_valid(i_load_valid),
 		.i_load_speculate(i_load_speculate),
@@ -11256,6 +11267,7 @@ module arm925t_register_file (
 	i_wr_data_a,
 	i_wr_data_b,
 	i_wr_data_c,
+	i_rd_row,
 	i_rd_addr_a,
 	i_rd_addr_b,
 	i_rd_addr_c,
@@ -11275,6 +11287,7 @@ module arm925t_register_file (
 	input wire [31:0] i_wr_data_a;
 	input wire [31:0] i_wr_data_b;
 	input wire [31:0] i_wr_data_c;
+	input wire [23:0] i_rd_row;
 	input wire [5:0] i_rd_addr_a;
 	input wire [5:0] i_rd_addr_b;
 	input wire [5:0] i_rd_addr_c;
@@ -11291,9 +11304,24 @@ module arm925t_register_file (
 		if (1) begin : g_write_ff
 			(* dont_retime, ramstyle = "logic" *) reg [79:0] latest;
 			reg [23:0] read_index;
+			(* dont_retime *) reg [23:0] ram_index;
+			(* dont_retime *) reg [127:0] previous_value;
 			reg [127:0] read_value;
 			wire [23:0] read_next = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
-			always @(posedge i_clk) read_index <= read_next;
+			always @(posedge i_clk) begin
+				read_index <= read_next;
+				ram_index <= i_rd_row;
+				if (i_reset)
+					previous_value <= 0;
+				else
+					previous_value <= read_value;
+			end
+			always @(posedge i_clk)
+				if (!i_reset) begin : sv2v_autoblock_1
+					reg signed [31:0] n;
+					for (n = 0; n < 4; n = n + 1)
+						;
+				end
 			(* dont_retime *) reg [31:0] held_data_a;
 			(* dont_retime *) reg [31:0] held_data_b;
 			(* dont_retime *) reg [31:0] held_data_c;
@@ -11306,7 +11334,7 @@ module arm925t_register_file (
 			reg [39:0] held_a;
 			reg [39:0] held_b;
 			reg [39:0] held_c;
-			always @(*) begin : sv2v_autoblock_1
+			always @(*) begin : sv2v_autoblock_2
 				reg signed [31:0] r;
 				if (_sv2v_0)
 					;
@@ -11335,7 +11363,7 @@ module arm925t_register_file (
 				input reg [39:0] m;
 				begin
 					onehot_index = 6'd0;
-					begin : sv2v_autoblock_2
+					begin : sv2v_autoblock_3
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
 							if (m[r])
@@ -11366,7 +11394,7 @@ module arm925t_register_file (
 					held_index_a <= i_wr_index_a;
 					held_index_b <= i_wr_index_b;
 					held_index_c <= onehot_index(i_wr_addr_c);
-					begin : sv2v_autoblock_3
+					begin : sv2v_autoblock_4
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
 							if ((held_a[r] || held_b[r]) || held_c[r])
@@ -11388,7 +11416,7 @@ module arm925t_register_file (
 					.i_wr_en({4 {held_any_a}}),
 					.i_wr_addr(held_index_a),
 					.i_wr_data(held_data_a),
-					.i_rd_addr(read_next[port * 6+:6]),
+					.i_rd_addr(i_rd_row[port * 6+:6]),
 					.o_rd_data(bank_a_q)
 				);
 				arm925t_ram_bytes #(
@@ -11400,7 +11428,7 @@ module arm925t_register_file (
 					.i_wr_en({4 {held_any_b}}),
 					.i_wr_addr(held_index_b),
 					.i_wr_data(held_data_b),
-					.i_rd_addr(read_next[port * 6+:6]),
+					.i_rd_addr(i_rd_row[port * 6+:6]),
 					.o_rd_data(bank_b_q)
 				);
 				arm925t_ram_bytes #(
@@ -11412,7 +11440,7 @@ module arm925t_register_file (
 					.i_wr_en({4 {held_any_c}}),
 					.i_wr_addr(held_index_c),
 					.i_wr_data(held_data_c),
-					.i_rd_addr(read_next[port * 6+:6]),
+					.i_rd_addr(i_rd_row[port * 6+:6]),
 					.o_rd_data(bank_c_q)
 				);
 				always @(*) begin
@@ -11424,7 +11452,9 @@ module arm925t_register_file (
 						2: read_value[port * 32+:32] = bank_c_q;
 						default: read_value[port * 32+:32] = 0;
 					endcase
-					begin : sv2v_autoblock_4
+					if (read_index[port * 6+:6] != ram_index[port * 6+:6])
+						read_value[port * 32+:32] = previous_value[port * 32+:32];
+					begin : sv2v_autoblock_5
 						reg signed [31:0] writer;
 						for (writer = 0; writer < 3; writer = writer + 1)
 							if (committed_any[writer] && (committed_index[writer * 6+:6] == read_index[port * 6+:6]))
@@ -14542,6 +14572,7 @@ module arm925t_writeback (
 	i_reset,
 	i_valid,
 	i_rf_class,
+	i_rd_row,
 	i_rd_index_0,
 	i_rd_index_1,
 	i_rd_index_2,
@@ -14581,6 +14612,7 @@ module arm925t_writeback (
 	input wire i_reset;
 	input wire i_valid;
 	input wire [5:0] i_rf_class;
+	input wire [23:0] i_rd_row;
 	input wire [$clog2(PHY_REGS) - 1:0] i_rd_index_0;
 	input wire [$clog2(PHY_REGS) - 1:0] i_rd_index_1;
 	input wire [$clog2(PHY_REGS) - 1:0] i_rd_index_2;
@@ -14858,6 +14890,7 @@ module arm925t_writeback (
 		.i_wr_data_b(rf_data2),
 		.i_wr_data_c(i_wr_data_2),
 		.i_wen(wen),
+		.i_rd_row(i_rd_row),
 		.i_rd_addr_a(i_rd_index_0),
 		.i_rd_addr_b(i_rd_index_1),
 		.i_rd_addr_c(i_rd_index_2),
