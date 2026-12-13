@@ -9246,7 +9246,6 @@ module arm925t_icache_fsm (
 	reg [(CACHE_LINE / 4) - 1:0] fill_valid_nxt;
 	reg fill_fault_ff;
 	reg fill_fault_nxt;
-	wire [31:0] fill_lookup;
 	reg [31:0] response_dat_ff;
 	reg fill_ready_ff;
 	reg fill_no_late_error_ff;
@@ -9255,7 +9254,12 @@ module arm925t_icache_fsm (
 			fill_no_late_error_ff <= 1'b0;
 		else if (((state_ff == FETCH_SINGLE) && take) && (adr_ctr_ff == 0))
 			fill_no_late_error_ff <= (((CACHE_LINE == 16) && fetch_wrap_ff) && i_wb_no_late_error) && !i_wb_err;
-	assign fill_lookup = (i_stall ? i_address : i_address_check);
+	localparam integer LINE_BIT = $clog2(CACHE_LINE);
+	wire [31:LINE_BIT] fill_line = (state_ff == IDLE ? i_address[31:LINE_BIT] : address[31:LINE_BIT]);
+	(* keep *) wire held_ready = fill_valid_nxt[i_address[LINE_BIT - 1:2]] && (i_address[31:LINE_BIT] == fill_line);
+	(* keep *) wire next_ready = fill_valid_nxt[i_address_check[LINE_BIT - 1:2]] && (i_address_check[31:LINE_BIT] == fill_line);
+	(* keep *) wire [31:0] held_word = buf_nxt[i_address[LINE_BIT - 1:2]];
+	(* keep *) wire [31:0] next_word = buf_nxt[i_address_check[LINE_BIT - 1:2]];
 	assign o_dbg_icache[0] = ((state_ff == FETCH_SINGLE) && take) && (o_wb_cti_ff == CTI_EOB);
 	assign o_dbg_icache[1] = (((state_ff == FETCH_SINGLE) && o_wb_cyc_ff) && o_wb_stb_ff) && !take;
 	assign o_fill_pending = (state_ff == FETCH_SINGLE) && !fill_no_late_error_ff;
@@ -9270,15 +9274,15 @@ module arm925t_icache_fsm (
 		else begin
 			fill_valid_ff <= fill_valid_nxt;
 			fill_fault_ff <= fill_fault_nxt;
-			fill_ready_ff <= fill_valid_nxt[fill_lookup[$clog2(CACHE_LINE) - 1:2]] && (fill_lookup[31:$clog2(CACHE_LINE)] == (state_ff == IDLE ? i_address[31:$clog2(CACHE_LINE)] : address[31:$clog2(CACHE_LINE)]));
+			fill_ready_ff <= (i_stall ? held_ready : next_ready);
 		end
 		if ((state_ff == UNCACHEABLE) && (i_wb_ack || i_wb_err))
 			response_dat_ff <= i_wb_dat;
 		else if (state_ff != UNC_DONE)
-			response_dat_ff <= buf_nxt[fill_lookup[$clog2(CACHE_LINE) - 1:2]];
+			response_dat_ff <= (i_stall ? held_word : next_word);
 	end
 	wire unused;
-	assign unused = |{rhit, whit, phy_addr[$clog2(CACHE_LINE) - 1:0]};
+	assign unused = |{rhit, whit, i_address_check[1:0], phy_addr[$clog2(CACHE_LINE) - 1:0]};
 	assign o_cache_clean_req = cache_clean_req_ff;
 	assign o_cache_inv_req = cache_inv_req_ff;
 	assign cache_dirty = i_cache_tag_dirty;

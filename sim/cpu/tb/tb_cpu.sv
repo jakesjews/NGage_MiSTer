@@ -509,6 +509,7 @@ module tb_cpu #(
 		logic [3:0] seen;
 		logic [127:0] returned;
 		logic pending, first_ready;
+		wire [31:2] fill_lookup = `IC.i_stall ? `IC.i_address[31:2] : `IC.i_address_check[31:2];
 		logic [31:0] first_data;
 		always @(posedge clk) begin
 			if (reset) begin
@@ -537,7 +538,7 @@ module tb_cpu #(
 					returned[32*expected_addr[3:2] +: 32] <= `IC.i_wb_dat;
 					expected_addr <= {expected_addr[31:4], expected_addr[3:2] + 2'd1, 2'b00};
 					beat <= beat + 2'd1;
-					if (beat == 0 && `IC.fill_lookup[31:2] == `IC.address[31:2]) begin
+					if (beat == 0 && fill_lookup == `IC.address[31:2]) begin
 						first_ready <= 1'b1;
 						first_data <= `IC.i_wb_dat;
 					end
