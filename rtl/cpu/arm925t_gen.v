@@ -7516,14 +7516,13 @@ module arm925t_execute (
 	reg [7:0] a_return_match;
 	wire s_load_hit = i_load_hit && (!i_self_dep || i_load_trust);
 	wire a_load_hit = i_load_hit && (!a[33] || i_load_trust);
-	wire accept;
 	always @(posedge i_clk)
 		if ((i_reset || i_flush) || o_redirect)
 			return_a_match <= 0;
 		else begin : sv2v_autoblock_1
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				return_a_match[src] <= i_return_next_tag == (accept ? i_tag[src * 6+:6] : a[42 + (src * 6)+:6]);
+				return_a_match[src] <= i_return_next_tag == (a_space ? i_tag[src * 6+:6] : a[42 + (src * 6)+:6]);
 		end
 	always @(*) begin : sv2v_autoblock_2
 		reg signed [31:0] src;
@@ -7568,6 +7567,7 @@ module arm925t_execute (
 	wire [31:0] byte_shifted = (a[391] ? right_a >> {a[397:396], 3'b000} : right_a << {a[397:396], 3'b000});
 	wire [3:0] alu_flags;
 	reg [3:0] next_flags;
+	wire accept;
 	wire product_phase;
 	wire mac_phase;
 	reg will_write_flags;
@@ -7742,14 +7742,15 @@ module arm925t_execute (
 	assign o_multiply_wait = product_phase || mac_phase;
 	wire can_skip = (((a[253] && !i_predicted) && !i_fault) && (i_kind == DP)) && (i_dest[0+:6] != 15);
 	wire annul = (a_valid && condition_pass) && can_skip;
-	wire a_depends = a_valid && |a_w;
-	wire s_depends = |(s_w & i_early);
-	wire a_available = (((!(|a_block) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect;
-	wire can_prepare = ((((i_admit && !i_load_wait) && !(|(s_block & i_early))) && !a_depends) && !s_depends) && (!a_valid || (a_available && i_ready));
+	wire operands_ready = !(|a_w) && !(|a_block);
+	wire a_ready = (operands_ready && !product_phase) && !mac_phase;
+	(* keep, maxfan = 32 *) wire a_space = !a_valid || (a_ready && i_ready);
+	wire s_ready = !(|(s_w & i_early)) && !(|(s_block & i_early));
+	wire can_prepare = ((i_admit && !i_load_wait) && s_ready) && a_space;
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
 	assign accept = i_valid && o_ready;
-	assign o_valid = (a_valid && a_available) && !a_depends;
+	assign o_valid = ((a_valid && a_ready) && !i_flush) && !o_redirect;
 	assign finish = o_valid && i_ready;
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = finish;
@@ -7760,7 +7761,7 @@ module arm925t_execute (
 	assign o_a_write = a[216-:2];
 	(* dont_retime *) reg a_load;
 	always @(posedge i_clk)
-		if (accept)
+		if (a_space)
 			a_load <= !i_fault && ((i_kind == MEM) || (i_kind == BLOCK) ? i_instruction[20] : (i_kind == SWP) || (((i_kind == CP) && i_instruction[20]) && (i_dest[0+:6] != 15)));
 	assign o_a_load = a_valid && a_load;
 	always @(posedge i_clk)
@@ -7985,6 +7986,9 @@ module arm925t_execute (
 		if ((!i_reset && accept) && annul)
 			;
 	always @(posedge i_clk)
+		if ((!i_reset && !i_flush) && !o_redirect)
+			;
+	always @(posedge i_clk)
 		if (i_reset) begin
 			a_valid <= 0;
 			holding <= 0;
@@ -8128,6 +8132,8 @@ module arm925t_execute (
 				s_pending <= 0;
 				multiply_accumulate <= 0;
 				multiply_product_ready <= 0;
+			end
+			if (a_space) begin
 				a[253] <= ((((i_kind == BR) && !i_fault) && !i_direct) && !i_predicted) && (i_instruction[24:0] == 0);
 				a[449-:32] <= i_pc;
 				a[417-:32] <= i_instruction;

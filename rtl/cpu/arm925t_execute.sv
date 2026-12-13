@@ -193,7 +193,7 @@ module arm925t_execute  (
         if(i_reset||i_flush||o_redirect)return_a_match<=0;
         else for(int src=0;src<4;src++)
             return_a_match[src]<=i_return_next_tag==
-                (accept?i_tag[src]:a.tag[src]);
+                (a_space?i_tag[src]:a.tag[src]);
     end
     always_comb for(int src=0;src<4;src++) begin
         s_return_match[src]={i_fill_valid&&i_tag[src]==i_fill_tag,i_return_ready&&i_return_s_match[src]};
@@ -367,15 +367,18 @@ module arm925t_execute  (
     // A cache response can only update an operand or its pending
     // bit. S/A advance on registered availability, so the hit and
     // permission signals never have to reach the pipeline enables.
-    wire a_depends=a_valid&&(|a_w);
-    wire s_depends=|(s_w&i_early);
-    wire a_available=!(|a_block)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
-    wire can_prepare=i_admit&&!i_load_wait&&!(|(s_block&i_early))&&
-        !a_depends&&!s_depends&&(!a_valid||(a_available&&i_ready));
+    // Accept controls validity. Only the current A owner can keep
+    // the payload. A blocked S, a register shift or an empty decode
+    // slot can leave a bubble but never need to preserve that data.
+    wire operands_ready=!(|a_w)&&!(|a_block);
+    wire a_ready=operands_ready&&!product_phase&&!mac_phase;
+    (* keep, maxfan = 32 *) wire a_space=!a_valid||(a_ready&&i_ready);
+    wire s_ready=!(|(s_w&i_early))&&!(|(s_block&i_early));
+    wire can_prepare=i_admit&&!i_load_wait&&s_ready&&a_space;
     assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
-    assign o_valid=a_valid&&a_available&&!a_depends;
+    assign o_valid=a_valid&&a_ready&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
     assign o_a_can_finish=finish;
@@ -389,7 +392,7 @@ module arm925t_execute  (
     // needs only the class and validity, even while A cannot finish.
     (* dont_retime *) logic a_load;
     always_ff @(posedge i_clk)
-        if(accept)a_load<=!i_fault&&((i_kind==MEM||i_kind==BLOCK)?i_instruction[20]:i_kind==SWP||(i_kind==CP&&i_instruction[20]&&i_dest[0]!=15));
+        if(a_space)a_load<=!i_fault&&((i_kind==MEM||i_kind==BLOCK)?i_instruction[20]:i_kind==SWP||(i_kind==CP&&i_instruction[20]&&i_dest[0]!=15));
     assign o_a_load=a_valid&&a_load;
     // synthesis translate_off
     always @(posedge i_clk) if(!i_reset&&a_valid)
@@ -536,6 +539,12 @@ module arm925t_execute  (
                    i_next_pc==a.target && i_thumb==a.thumb && i_first && i_last)
                 else $fatal(1,"short branch did not skip a single sequential word");
     // synthesis translate_on
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&!o_redirect) begin
+        assert (a_space == (!a_valid || finish)) else $fatal(1,"Replaced a held A instruction");
+        assert (!accept || a_space) else $fatal(1,"S advanced without A capacity");
+    end
+    // synthesis translate_on
     // PAYLOAD_FREE: a flush resets the control and valid state only (the
     // block below); the payload (A's record, the held operands, the
     // multiplier partials, the redirect/BTB fields) loads as it would
@@ -619,6 +628,8 @@ module arm925t_execute  (
             end
             if(accept)begin
                 a_valid<=!annul;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+            end
+            if(a_space)begin
                 a.short_skip<=i_kind==BR&&!i_fault&&!i_direct&&!i_predicted&&i_instruction[24:0]==0;
                 a.pc<=i_pc;a.ins<=i_instruction;a.next_pc<=i_next_pc;a.target<=i_branch_target;
                 a.pred_target<=i_pred_target;a.cpsr_low<={i_cpsr[27:8],interrupt_mask,i_cpsr[5:0]};a.kind<=i_kind;a.condition<=i_condition;
