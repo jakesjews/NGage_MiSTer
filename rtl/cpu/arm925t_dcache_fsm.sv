@@ -779,7 +779,11 @@ begin:next_state_logic
 
         state_ff[IDLE]:
         begin
+                // ARM925T: only an uncached access can launch from IDLE.
+                // Present its translated address before permission and
+                // posting checks. The qualified strobe still gates use.
                 kill_bus_payload();
+                o_wb_adr_nxt = i_phy_addr;
 
                 if ( !i_rd && !i_wr )
                 begin
@@ -836,10 +840,6 @@ begin:next_state_logic
                                 state_nxt[IDLE] = 1'd0;
                                 state_nxt[UNCACHEABLE] = 1'd1;
 
-                                // ARM925T: the translated address (the VA with
-                                // the MMU off); upstream put the VA on the bus
-                                // whenever the D-cache was off, MMU on or not.
-                                o_wb_adr_nxt    = i_phy_addr;
                                 o_wb_wen_nxt    = i_wr;
                                 o_wb_cti_nxt    = CTI_EOB;
                                 o_wb_dat_nxt    = i_din;
