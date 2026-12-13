@@ -503,8 +503,14 @@ generate if (1) begin : g_short_response
     wire sel=WAYS > 1 && raw_cache_word_sel;
     wire [31:0] mask=ld_transform(byte_mask, i_ldfmt_check);
     wire [31:0] store=ld_transform(i_dat, i_ldfmt_check);
+    // A transformed byte mask still has eight identical bits in
+    // each lane, including sign extension. Decide the four owners
+    // beside the RAM, leaving one select between the two ways and
+    // the forwarded store at the end of the word path.
+    (* keep *) wire [3:0] replace_byte;
+    assign replace_byte=(same_word && cache_write_way == sel) ?
+        {&mask[31:24],&mask[23:16],&mask[15:8],&mask[7:0]} : 4'b0;
     wire [31:0] cached=formatted[sel ? WAYS-1 : 0];
-    wire [31:0] merged=(store & mask) | (cached & ~mask);
     assign tr_cache_word=cached_ff;
     always_ff @(posedge i_clk) begin
         if (!hold && !i_stall) begin
@@ -520,7 +526,8 @@ generate if (1) begin : g_short_response
             tr_cache_way <= raw_cache_way;
             tr_cache_hit_dirty <= raw_cache_hit_dirty ||
                 (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
-            cached_ff <= (same_word && cache_write_way == sel) ? merged : cached;
+            for (int b=0; b<4; b++)
+                cached_ff[8*b+:8] <= replace_byte[b] ? store[8*b+:8] : cached[8*b+:8];
         end
     end
 end : g_short_response endgenerate

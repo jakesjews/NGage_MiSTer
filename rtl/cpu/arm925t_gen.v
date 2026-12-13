@@ -5734,8 +5734,9 @@ module arm925t_dcache (
 			wire sel = (WAYS > 1) && raw_cache_word_sel;
 			wire [31:0] mask = ld_transform(byte_mask, i_ldfmt_check);
 			wire [31:0] store = ld_transform(i_dat, i_ldfmt_check);
+			(* keep *) wire [3:0] replace_byte;
+			assign replace_byte = (same_word && (cache_write_way == sel) ? {&mask[31:24], &mask[23:16], &mask[15:8], &mask[7:0]} : 4'b0000);
 			wire [31:0] cached = formatted[(sel ? WAYS - 1 : 0) * 32+:32];
-			wire [31:0] merged = (store & mask) | (cached & ~mask);
 			assign tr_cache_word = cached_ff;
 			always @(posedge i_clk)
 				if (!hold && !i_stall) begin
@@ -5750,7 +5751,11 @@ module arm925t_dcache (
 					tr_cache_hit <= raw_cache_hit;
 					tr_cache_way <= raw_cache_way;
 					tr_cache_hit_dirty <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
-					cached_ff <= (same_word && (cache_write_way == sel) ? merged : cached);
+					begin : sv2v_autoblock_5
+						reg signed [31:0] b;
+						for (b = 0; b < 4; b = b + 1)
+							cached_ff[8 * b+:8] <= (replace_byte[b] ? store[8 * b+:8] : cached[8 * b+:8]);
+					end
 				end
 		end
 	endgenerate
@@ -5831,7 +5836,7 @@ module arm925t_dcache (
 		end
 	(* dont_retime *) reg [31:0] manager_data [3:0];
 	(* dont_retime *) reg [31:0] manager_address [3:0];
-	always @(posedge i_clk) begin : sv2v_autoblock_5
+	always @(posedge i_clk) begin : sv2v_autoblock_6
 		reg signed [31:0] m;
 		for (m = 0; m < 4; m = m + 1)
 			begin
@@ -5844,7 +5849,7 @@ module arm925t_dcache (
 			;
 		o_wb_adr = 0;
 		o_wb_dat = 0;
-		begin : sv2v_autoblock_6
+		begin : sv2v_autoblock_7
 			reg signed [31:0] m;
 			for (m = 0; m < 4; m = m + 1)
 				begin
