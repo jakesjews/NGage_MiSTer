@@ -1,0 +1,17 @@
+# Four repetitions plus the trailing marker, all accesses hitting.
+# nouse has an independent add, use adds the loaded value, copy stores it.
+# over adds and then overwrites the destination. dead loads twice in a row.
+# same reuses one destination and diff rotates through four.
+nouse_same 15
+nouse_diff 9
+use_same 16
+use_diff 13
+copy_same 16
+over_same 21
+dead_same 30
+thumb_nouse_same 15
+thumb_nouse_diff 9
+thumb_use_same 16
+thumb_copy_same 16
+thumb_over_same 21
+thumb_dead_same 30

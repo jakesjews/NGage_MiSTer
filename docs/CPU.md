@@ -586,6 +586,42 @@ Each test (`sim/cpu/tests/*.S`, with `crt0.S` and `test.inc`) checks its
 own results (a failed CHECK ends the test with its number) and records
 checkpoints (all registers and the CPSR) in the signature.
 
+### Performance baseline
+
+Four programs measure 50 instruction sequences on the release CPU
+(`c999772`, `NGage_20261208.rbf`). Run them from the repository root.
+
+```sh
+make -C sim/cpu T="arm9_reload arm9_brpattern arm9_pairs arm9_texel" bins run
+```
+
+At zero extra bus waits (`0:0`), the bench checks the last two visits
+to each warmed sequence against `sim/cpu/units/arm9_*-cycles.txt`.
+At `0:3` and `2:9` it still checks execution and the bus protocol.
+The resulting logs are in `sim/cpu/build/rtl/`.
+
+| Program | Example window | Clocks at 0:0 |
+|---|---|---:|
+| `arm9_reload` | Four load/add pairs reusing one destination, independent add / dependent add | 15 / 16 |
+| `arm9_brpattern` | 64 passes, alternating branch / two taken then two skipped | 744 / 527 |
+| `arm9_pairs` | Sixteen immediate shifts of a preceding sum / loaded value | 49 / 65 |
+| `arm9_texel` | 64 pixels of the SPMark04 FillRate inner loop | 6,152 |
+
+Keep the programs fixed when comparing a pipeline change. To inspect a
+changed count, run the same binary with `--measure-cycles` in a separate
+measurement run. For example, after the build above, run the following
+from `sim/cpu`.
+
+```sh
+build/obj-gen/Vtb_cpu --bin build/tests/arm9_texel.bin --lat 0:0 --quiet \
+  --measure-cycles --arm9-cycle-model units/arm9_texel-cycles.txt
+```
+
+Lower counts mean fewer core clocks for the same work. These windows
+isolate CPU costs. Check application throughput separately against the
+[phone and release SPMark04 runs](PROGRESS-LOG.md#2026-12-08-the-branchs-speed-beside-masters-on-the-board-and-in-simulation)
+and use Quartus reports for setup and hold slack.
+
 ### Directed tests
 
 - `alu`, `shift`, `mul`: data processing, the barrel shifter, multiplies.
