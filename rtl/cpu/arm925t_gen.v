@@ -12379,14 +12379,6 @@ module arm925t_tlb_check (
 	localparam [1:0] WT = 2'b10;
 	localparam [0:0] APSR_BAD = 1'd0;
 	localparam [0:0] APSR_OK = 1'd1;
-	wire [3:1] match;
-	wire [SPAGE_TLB_WAYS - 1:0] match_sp;
-	wire [(SPAGE_TLB_WAYS * 8) - 1:0] fsr_sp;
-	wire [(SPAGE_TLB_WAYS * 32) - 1:0] phy_sp;
-	wire [SPAGE_TLB_WAYS - 1:0] cacheable_sp;
-	wire [SPAGE_TLB_WAYS - 1:0] wt_sp;
-	wire [SPAGE_TLB_WAYS - 1:0] bufferable_sp;
-	genvar _gv_w_3;
 	function automatic is_apsr_ok;
 		input user;
 		input rd;
@@ -12402,43 +12394,58 @@ module arm925t_tlb_check (
 			default: is_apsr_ok = APSR_BAD;
 		endcase
 	endfunction
-	function automatic [7:0] get_fsr_spage;
-		input [1:0] ap_sel;
-		input user;
-		input rd;
-		input wr;
-		input [1:0] sr;
-		input [31:0] dac_reg;
-		input [15:0] tlb;
-		reg [3:0] apsr;
+	wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
+	wire [3:0] ap_ok;
+	genvar _gv_k_3;
+	generate
+		for (_gv_k_3 = 0; _gv_k_3 < 4; _gv_k_3 = _gv_k_3 + 1) begin : g_ap
+			localparam k = _gv_k_3;
+			assign ap_ok[k] = is_apsr_ok(user_mode, i_rd, i_wr, {k[1:0], i_sr});
+		end
+	endgenerate
+	wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12], i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};
+	function automatic [8:0] permission;
+		input reg [3:0] domain;
+		input reg [1:0] ap;
+		input reg [1:0] kind;
+		input reg section;
+		input reg [31:0] domains;
+		input reg [3:0] rights;
 		reg [1:0] dac;
-		reg [5:0] unused;
+		reg [3:0] code;
+		reg bad;
+		reg granted;
 		begin
-			{unused, apsr[3:2]} = tlb[11:4] >> ({30'd0, ap_sel} << 32'd1);
-			dac[1:0] = dac_reg[tlb[15:12] * 2+:2];
-			apsr[1:0] = sr[1:0];
-			unused[1:0] = unused[1:0] | tlb[3:2];
-			if (tlb[1:0] == 2'b00)
-				get_fsr_spage = {tlb[15:12], FSR_PAGE_TRANSLATION_FAULT};
-			else if (tlb[1:0] == 2'b11)
-				get_fsr_spage = {tlb[15:12], FSR_L2_EXTERNAL_ABORT};
-			else
-				case (dac)
-					DAC_MANAGER: get_fsr_spage = 1'sb0;
-					DAC_CLIENT:
-						if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
-							get_fsr_spage = 1'sb0;
-						else
-							get_fsr_spage = {tlb[15:12], FSR_PAGE_PERMISSION_FAULT};
-					default: get_fsr_spage = {tlb[15:12], FSR_PAGE_DOMAIN_FAULT};
-				endcase
+			dac = domains[domain * 2+:2];
+			granted = dac[0] && (dac[1] || rights[ap]);
+			bad = (kind[1] == kind[0]) || !granted;
+			case (kind)
+				2'b00: code = (section ? FSR_SECTION_TRANSLATION_FAULT : FSR_PAGE_TRANSLATION_FAULT);
+				2'b11: code = (section ? FSR_L1_EXTERNAL_ABORT : FSR_L2_EXTERNAL_ABORT);
+				default:
+					if (!dac[0])
+						code = (section ? FSR_SECTION_DOMAIN_FAULT : FSR_PAGE_DOMAIN_FAULT);
+					else
+						code = (section ? FSR_SECTION_PERMISSION_FAULT : FSR_PAGE_PERMISSION_FAULT);
+			endcase
+			permission[8] = bad;
+			permission[7-:8] = (bad ? {domain, code} : 8'd0);
 		end
 	endfunction
+	wire [3:1] match;
+	wire [SPAGE_TLB_WAYS - 1:0] match_sp;
+	wire [(SPAGE_TLB_WAYS * 9) - 1:0] check_sp;
+	wire [(SPAGE_TLB_WAYS * 32) - 1:0] phy_sp;
+	wire [SPAGE_TLB_WAYS - 1:0] cacheable_sp;
+	wire [SPAGE_TLB_WAYS - 1:0] wt_sp;
+	wire [SPAGE_TLB_WAYS - 1:0] bufferable_sp;
+	genvar _gv_w_3;
 	generate
 		for (_gv_w_3 = 0; _gv_w_3 < SPAGE_TLB_WAYS; _gv_w_3 = _gv_w_3 + 1) begin : g_sp_way
 			localparam w = _gv_w_3;
 			assign match_sp[w] = (i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 1 : (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) + (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 36 : $clog2(SPAGE_TLB_ENTRIES) - 18)) - 1)-:(((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 36 : $clog2(SPAGE_TLB_ENTRIES) - 18)] == i_va[31:12 + $clog2(SPAGE_TLB_ENTRIES)]) && i_sptlb_rdav[w];
-			assign fsr_sp[w * 8+:8] = get_fsr_spage(i_va[11:10], i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 15-:16]);
+			wire [7:0] ap = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 11-:8];
+			assign check_sp[w * 9+:9] = permission(i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 15-:4], ap[i_va[11:10] * 2+:2], i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 1-:2], 1'b0, i_dac_reg, ap_ok);
 			assign phy_sp[w * 32+:32] = {i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 35-:20], i_va[11:0]};
 			assign cacheable_sp[w] = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 3];
 			assign wt_sp[w] = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 3-:2] == 2'b10;
@@ -12490,95 +12497,10 @@ module arm925t_tlb_check (
 		if (translate && match[3])
 			phy_addr_nxt = phy_addr_nxt | {i_fptlb_rdata[31:10], i_va[9:0]};
 	end
-	wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
-	function automatic [7:0] get_fsr_lpage;
-		input [1:0] ap_sel;
-		input user;
-		input rd;
-		input wr;
-		input [1:0] sr;
-		input [31:0] dac_reg;
-		input [15:0] tlb;
-		reg [3:0] apsr;
-		reg [1:0] dac;
-		reg [5:0] dummy;
-		reg unused;
-		begin
-			unused = |{dummy, tlb[1:0], tlb[3:2]};
-			{dummy, apsr[3:2]} = tlb[11:4] >> ({30'd0, ap_sel} << 32'd1);
-			dac[1:0] = dac_reg[tlb[15:12] * 2+:2];
-			apsr[1:0] = sr[1:0];
-			case (dac)
-				DAC_MANAGER: get_fsr_lpage = 1'sb0;
-				DAC_CLIENT:
-					if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
-						get_fsr_lpage = 1'sb0;
-					else
-						get_fsr_lpage = {tlb[15:12], FSR_PAGE_PERMISSION_FAULT};
-				default: get_fsr_lpage = {tlb[15:12], FSR_PAGE_DOMAIN_FAULT};
-			endcase
-		end
-	endfunction
-	wire [7:0] fsr_lp = get_fsr_lpage(i_va[15:14], user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
-	function automatic [7:0] get_fsr_section;
-		input user;
-		input rd;
-		input wr;
-		input [1:0] sr;
-		input [31:0] dac_reg;
-		input [19:0] tlb;
-		reg [3:0] apsr;
-		reg [1:0] dac;
-		reg unused;
-		begin
-			unused = |{tlb[19:12], tlb[9], tlb[4], tlb[3:2]};
-			apsr[3:2] = tlb[11:10];
-			dac[1:0] = dac_reg[tlb[8:5] * 2+:2];
-			apsr[1:0] = sr[1:0];
-			if (tlb[1:0] == 2'b00)
-				get_fsr_section = {tlb[8:5], FSR_SECTION_TRANSLATION_FAULT};
-			else if (tlb[1:0] == 2'b11)
-				get_fsr_section = {tlb[8:5], FSR_L1_EXTERNAL_ABORT};
-			else
-				case (dac)
-					DAC_MANAGER: get_fsr_section = 1'sb0;
-					DAC_CLIENT:
-						if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
-							get_fsr_section = 1'sb0;
-						else
-							get_fsr_section = {tlb[8:5], FSR_SECTION_PERMISSION_FAULT};
-					default: get_fsr_section = {tlb[8:5], FSR_SECTION_DOMAIN_FAULT};
-				endcase
-		end
-	endfunction
-	wire [7:0] fsr_se = get_fsr_section(user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_setlb_rdata[19:0]);
-	function automatic [7:0] get_fsr_fpage;
-		input user;
-		input rd;
-		input wr;
-		input [1:0] sr;
-		input [31:0] dac_reg;
-		input [9:0] tlb;
-		reg [3:0] apsr;
-		reg [1:0] dac;
-		reg unused;
-		begin
-			unused = |{tlb[1:0], tlb[3:2]};
-			apsr[3:2] = tlb[5:4];
-			dac[1:0] = dac_reg[tlb[9:6] * 2+:2];
-			apsr[1:0] = sr[1:0];
-			case (dac)
-				DAC_MANAGER: get_fsr_fpage = 1'sb0;
-				DAC_CLIENT:
-					if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
-						get_fsr_fpage = 1'sb0;
-					else
-						get_fsr_fpage = {tlb[9:6], FSR_PAGE_PERMISSION_FAULT};
-				default: get_fsr_fpage = {tlb[9:6], FSR_PAGE_DOMAIN_FAULT};
-			endcase
-		end
-	endfunction
-	wire [7:0] fsr_fp = get_fsr_fpage(user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
+	wire [7:0] lp_ap = i_lptlb_rdata[11:4];
+	wire [8:0] check_lp = permission(i_lptlb_rdata[15:12], lp_ap[i_va[15:14] * 2+:2], 2'b01, 1'b0, i_dac_reg, ap_ok);
+	wire [8:0] check_se = permission(i_setlb_rdata[8:5], i_setlb_rdata[11:10], i_setlb_rdata[1:0], 1'b1, i_dac_reg, ap_ok);
+	wire [8:0] check_fp = permission(i_fptlb_rdata[9:6], i_fptlb_rdata[5:4], 2'b01, 1'b0, i_dac_reg, ap_ok);
 	always @(*) begin : tlb_match_logic
 		reg [7:0] faults;
 		reg cached;
@@ -12587,8 +12509,8 @@ module arm925t_tlb_check (
 		reg denied;
 		if (_sv2v_0)
 			;
-		faults = (({8 {match[1]}} & fsr_lp) | ({8 {match[2]}} & fsr_se)) | ({8 {match[3]}} & fsr_fp);
-		denied = ((match[1] && |fsr_lp[3:0]) || (match[2] && |fsr_se[3:0])) || (match[3] && |fsr_fp[3:0]);
+		faults = (({8 {match[1]}} & check_lp[7-:8]) | ({8 {match[2]}} & check_se[7-:8])) | ({8 {match[3]}} & check_fp[7-:8]);
+		denied = ((match[1] && check_lp[8]) || (match[2] && check_se[8])) || (match[3] && check_fp[8]);
 		cached = ((match[1] && i_lptlb_rdata[3]) || (match[2] && i_setlb_rdata[3])) || (match[3] && i_fptlb_rdata[3]);
 		buffered = ((match[1] && i_lptlb_rdata[2]) || (match[2] && i_setlb_rdata[2])) || (match[3] && i_fptlb_rdata[2]);
 		write_through = ((match[1] && (i_lptlb_rdata[3:2] == 2'b10)) || (match[2] && (i_setlb_rdata[3:2] == 2'b10))) || (match[3] && (i_fptlb_rdata[3:2] == 2'b10));
@@ -12596,8 +12518,8 @@ module arm925t_tlb_check (
 			reg [31:0] w;
 			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
 				begin
-					faults = faults | ({8 {match_sp[w]}} & fsr_sp[w * 8+:8]);
-					denied = denied | (match_sp[w] && |fsr_sp[(w * 8) + 3-:4]);
+					faults = faults | ({8 {match_sp[w]}} & check_sp[(w * 9) + 7-:8]);
+					denied = denied | (match_sp[w] && check_sp[(w * 9) + 8]);
 					cached = cached | (match_sp[w] && cacheable_sp[w]);
 					buffered = buffered | (match_sp[w] && bufferable_sp[w]);
 					write_through = write_through | (match_sp[w] && wt_sp[w]);

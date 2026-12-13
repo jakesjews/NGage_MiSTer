@@ -89,28 +89,71 @@ output logic                            o_wt,           // ARM925T: C=1 B=0, wri
 localparam logic APSR_BAD = 1'd0;
 localparam logic APSR_OK  = 1'd1;
 
+function automatic is_apsr_ok ( input user, input rd, input wr, input [3:0] apsr);
+        casez (apsr)
+                APSR_NA_NA: return APSR_BAD;               // No access.
+                APSR_RO_RO: return !wr;                    // Reads allowed for all.
+                APSR_RO_NA: return !user && rd;            // Only kernel reads.
+                APSR_RW_NA: return !user;                  // Only kernel access.
+                APSR_RW_RO: return !user | (user && rd);   // User RO, Kernel RW.
+                APSR_RW_RW: return APSR_OK;                // Grant all the time.
+                default   : return APSR_BAD;               // Deny all the time.
+        endcase
+endfunction : is_apsr_ok
+
+// ARM925T: return the access decision alongside the fault code.
+// Domain bit 0 permits a lookup. Bit 1 of a permitted domain makes
+// it a manager, bypassing the AP check. Translation faults and
+// external aborts take precedence even in a manager domain.
+typedef struct packed {
+        logic denied;
+        logic [7:0] fsr;
+} check_t;
+wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
+// Prepare the four AP decisions while the TLB RAM is reading.
+wire [3:0] ap_ok;
+for (genvar k=0; k<4; k++) begin : g_ap
+        assign ap_ok[k] = is_apsr_ok(user_mode,i_rd,i_wr,{k[1:0],i_sr});
+end
+wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12],
+                i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};
+function automatic check_t permission(input logic [3:0] domain,
+        input logic [1:0] ap, kind, input logic section,
+        input logic [15:0][1:0] domains, input logic [3:0] rights);
+        logic [1:0] dac;
+        logic [3:0] code;
+        logic bad, granted;
+
+        dac = domains[domain];
+        granted = dac[0] && (dac[1] || rights[ap]);
+        bad = kind[1] == kind[0] || !granted;
+        case (kind)
+                2'b00: code = section ? FSR_SECTION_TRANSLATION_FAULT : FSR_PAGE_TRANSLATION_FAULT;
+                2'b11: code = section ? FSR_L1_EXTERNAL_ABORT : FSR_L2_EXTERNAL_ABORT;
+                default: if (!dac[0])
+                        code = section ? FSR_SECTION_DOMAIN_FAULT : FSR_PAGE_DOMAIN_FAULT;
+                else
+                        code = section ? FSR_SECTION_PERMISSION_FAULT : FSR_PAGE_PERMISSION_FAULT;
+        endcase
+        permission.denied = bad;
+        permission.fsr = bad ? {domain,code} : 8'd0;
+endfunction
+
 logic [3:1] match;
 
 // 0: Small Page. ARM925T: one match and one set of results per way; the
 // ways of a set never hold the same page (a page is installed only after
 // a miss in every way), so at most one of them matches.
 logic [SPAGE_TLB_WAYS-1:0]       match_sp;
-logic [SPAGE_TLB_WAYS-1:0][7:0]  fsr_sp;
+check_t [SPAGE_TLB_WAYS-1:0] check_sp;
 logic [SPAGE_TLB_WAYS-1:0][31:0] phy_sp;
 logic [SPAGE_TLB_WAYS-1:0]       cacheable_sp, wt_sp, bufferable_sp;
 
 for (genvar w = 0; w < SPAGE_TLB_WAYS; w++) begin : g_sp_way
         assign match_sp[w] = (i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__TAG] == i_va[`ARM925T_VA__SPAGE_TAG]) && i_sptlb_rdav[w];
-        assign fsr_sp[w] = get_fsr_spage
-        (
-                i_va[`ARM925T_VA__SPAGE_AP_SEL],
-                i_cpsr[ARM925T_CPSR_MODE:0] == USR,
-                i_rd,
-                i_wr,
-                i_sr,
-                i_dac_reg,
-                i_sptlb_rdata[w][15:0]
-        );
+        wire [3:0][1:0] ap = i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__AP];
+        assign check_sp[w] = permission(i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__DAC_SEL],
+                ap[i_va[`ARM925T_VA__SPAGE_AP_SEL]], i_sptlb_rdata[w][1:0], 1'b0, i_dac_reg, ap_ok);
         assign phy_sp[w]        = {i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__BASE], i_va[11:0]};
         assign cacheable_sp[w]  = i_sptlb_rdata[w][3];
         assign wt_sp[w]         = i_sptlb_rdata[w][3:2] == 2'b10;
@@ -172,24 +215,25 @@ end
 // A missing translation has no matching cacheable descriptor. The
 // cache never needs to wait for the walk and fault codes to be merged.
 // Keep all matched faults even if software left overlapping entries.
-wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
-wire [7:0] fsr_lp = get_fsr_lpage(i_va[`ARM925T_VA__LPAGE_AP_SEL],
-        user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
-wire [7:0] fsr_se = get_fsr_section(user_mode, i_rd, i_wr,
-        i_sr, i_dac_reg, i_setlb_rdata[19:0]);
-wire [7:0] fsr_fp = get_fsr_fpage(user_mode, i_rd, i_wr,
-        i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
-
+// Large and fine pages reach this check only as translations.
+// Section and small page entries can also hold a cached fault.
+wire [3:0][1:0] lp_ap = i_lptlb_rdata[`ARM925T_LPAGE_TLB__AP];
+wire check_t check_lp = permission(i_lptlb_rdata[`ARM925T_LPAGE_TLB__DAC_SEL],
+        lp_ap[i_va[`ARM925T_VA__LPAGE_AP_SEL]], 2'b01, 1'b0, i_dac_reg, ap_ok);
+wire check_t check_se = permission(i_setlb_rdata[`ARM925T_SECTION_TLB__DAC_SEL],
+        i_setlb_rdata[`ARM925T_SECTION_TLB__AP], i_setlb_rdata[1:0], 1'b1, i_dac_reg, ap_ok);
+wire check_t check_fp = permission(i_fptlb_rdata[`ARM925T_FPAGE_TLB__DAC_SEL],
+        i_fptlb_rdata[`ARM925T_FPAGE_TLB__AP], 2'b01, 1'b0, i_dac_reg, ap_ok);
 always_comb begin : tlb_match_logic
         logic [7:0] faults;
         logic cached, buffered, write_through, denied;
 
-        faults = ({8{match[1]}} & fsr_lp) |
-                 ({8{match[2]}} & fsr_se) |
-                 ({8{match[3]}} & fsr_fp);
-        denied = (match[1] && |fsr_lp[3:0]) ||
-                 (match[2] && |fsr_se[3:0]) ||
-                 (match[3] && |fsr_fp[3:0]);
+        faults = ({8{match[1]}} & check_lp.fsr) |
+                 ({8{match[2]}} & check_se.fsr) |
+                 ({8{match[3]}} & check_fp.fsr);
+        denied = (match[1] && check_lp.denied) ||
+                 (match[2] && check_se.denied) ||
+                 (match[3] && check_fp.denied);
         cached = (match[1] && i_lptlb_rdata[3]) ||
                  (match[2] && i_setlb_rdata[3]) ||
                  (match[3] && i_fptlb_rdata[3]);
@@ -200,8 +244,8 @@ always_comb begin : tlb_match_logic
                         (match[2] && i_setlb_rdata[3:2] == 2'b10) ||
                         (match[3] && i_fptlb_rdata[3:2] == 2'b10);
         for (int unsigned w = 0; w < SPAGE_TLB_WAYS; w++) begin
-                faults |= {8{match_sp[w]}} & fsr_sp[w];
-                denied |= match_sp[w] && |fsr_sp[w][3:0];
+                faults |= {8{match_sp[w]}} & check_sp[w].fsr;
+                denied |= match_sp[w] && check_sp[w].denied;
                 cached |= match_sp[w] && cacheable_sp[w];
                 buffered |= match_sp[w] && bufferable_sp[w];
                 write_through |= match_sp[w] && wt_sp[w];
@@ -216,216 +260,6 @@ always_comb begin : tlb_match_logic
         store_ok_nxt   = translate ? (cached && !denied) : MMU_OFF_CACHEABLE;
         hit_ok_nxt     = store_ok_nxt && !(i_wr && wt_nxt);
 end : tlb_match_logic
-
-////////////////
-// Functions
-////////////////
-
-function automatic [7:0] get_fsr_fpage (           // Return 0 means OK to access else is a valid FSR.
-input                   user, rd, wr,              // Access properties.
-input [1:0]             sr,                        // S and R bits.
-input [15:0][1:0]       dac_reg,                   // DAC register.
-input [9:0]             tlb                        // TLB entry.
-);
-
-          logic [3:0]  apsr; // Concat of AP and SR.
-          logic [1:0]  dac;  // DAC bits.
-
-          /* verilator lint_off VARHIDDEN */
-          logic        unused;
-          /* verilator lint_on VARHIDDEN */
-
-         unused = |{tlb[1:0], tlb[`ARM925T_FPAGE_TLB__CB]};
-
-         apsr[3:2] = tlb [ `ARM925T_FPAGE_TLB__AP ];
-          dac[1:0] = dac_reg[tlb [ `ARM925T_FPAGE_TLB__DAC_SEL ]];
-         apsr[1:0] = sr[1:0];
-
-        case(dac)
-
-        DAC_MANAGER: return '0; // No fault.
-
-        DAC_CLIENT:
-                if ( is_apsr_ok ( user, rd, wr, apsr ) == APSR_OK )
-                begin
-                        return '0; // No fault.
-                end
-                else
-                begin
-                        return {tlb[`ARM925T_FPAGE_TLB__DAC_SEL]  , FSR_PAGE_PERMISSION_FAULT};
-                end
-
-        default: return {tlb[`ARM925T_FPAGE_TLB__DAC_SEL],   FSR_PAGE_DOMAIN_FAULT   };
-
-        endcase
-endfunction : get_fsr_fpage
-
-function automatic [7:0] get_fsr_section (             // Return 0 means OK to access else is a valid FSR.
-input                   user, rd, wr,                  // Access properties.
-input [1:0]             sr,                            // S and R bits.
-input [15:0][1:0]       dac_reg,                       // DAC register.
-input [19:0]            tlb                            // TLB entry.
-);
-
-         logic [3:0]  apsr; // Concat of AP and SR.
-         logic [1:0]  dac;  // DAC bits.
-
-         /* verilator lint_off VARHIDDEN */
-         logic        unused;
-         /* verilator lint_on VARHIDDEN */
-
-        unused = |{tlb[19:12], tlb[9], tlb[4], tlb[`ARM925T_SECTION_TLB__CB]};
-
-        // Get AP and DAC.
-        apsr[3:2]  = tlb     [ `ARM925T_SECTION_TLB__AP ];
-        dac[1:0]   = dac_reg [tlb [ `ARM925T_SECTION_TLB__DAC_SEL ]];
-        apsr[1:0]  = sr      [1:0];
-
-        // Generate error based on DAC.
-        if ( tlb[1:0] == 2'b00 )
-        begin
-                return {tlb[`ARM925T_L1_SECTION__DAC_SEL], FSR_SECTION_TRANSLATION_FAULT};
-        end
-        else if ( tlb[1:0] == 2'b11 )
-        begin
-                return {tlb[`ARM925T_L1_SECTION__DAC_SEL], FSR_L1_EXTERNAL_ABORT};
-        end
-        else
-        begin
-                case(dac)
-                DAC_MANAGER: return '0; // No fault.
-                DAC_CLIENT:
-                        if ( is_apsr_ok ( user, rd, wr, apsr ) == APSR_OK )
-                        begin
-                                return '0; // No fault.
-                        end
-                        else
-                        begin
-                                 return {tlb[`ARM925T_SECTION_TLB__DAC_SEL], FSR_SECTION_PERMISSION_FAULT};
-                        end
-                default: return {tlb[`ARM925T_SECTION_TLB__DAC_SEL], FSR_SECTION_DOMAIN_FAULT};
-                endcase
-        end
-
-endfunction : get_fsr_section
-
-function automatic [7:0] get_fsr_spage (               // Return 0 means OK to access else is a valid FSR.
-input   [1:0]           ap_sel,                        // AP sel bits. dont care for sections or fine pages.
-input                   user, rd, wr,                  // Access properties.
-input [1:0]             sr,                            // S and R bits.
-input [15:0][1:0]       dac_reg,                       // DAC register.
-input [15:0]            tlb                            // TLB entry.
-);
-
-         logic [3:0]  apsr; // Concat of AP and SR.
-         logic [1:0]  dac;  // DAC bits.
-
-         /* verilator lint_off VARHIDDEN */
-         logic  [5:0] unused;
-         /* verilator lint_on VARHIDDEN */
-
-        // Get AP and DAC.
-        {unused, apsr[3:2]}     = (tlb  [ `ARM925T_SPAGE_TLB__AP ]) >> ({30'd0, ap_sel} << 32'd1);
-        dac[1:0]                = dac_reg [tlb[ `ARM925T_SPAGE_TLB__DAC_SEL ]];
-        apsr[1:0]               = sr[1:0];
-
-        unused[1:0]            |= tlb[`ARM925T_SPAGE_TLB__CB];
-
-        // ARM925T: the domain of a small-page TLB entry is in its own field
-        // (15:12); upstream took bits 8:5, part of the AP bits, so a page
-        // translation fault reported the wrong domain.
-        if ( tlb[1:0] == 2'b00 ) // Check needed only for section and small page.
-        begin
-                return {tlb[`ARM925T_SPAGE_TLB__DAC_SEL], FSR_PAGE_TRANSLATION_FAULT};
-        end
-        else if ( tlb[1:0] == 2'b11 )
-        begin
-                return {tlb[`ARM925T_SPAGE_TLB__DAC_SEL], FSR_L2_EXTERNAL_ABORT};
-        end
-        else
-        begin
-                case(dac)
-
-                DAC_MANAGER: return '0; // No fault.
-
-                DAC_CLIENT:
-                        if ( is_apsr_ok ( user, rd, wr, apsr ) == APSR_OK )
-                        begin
-                                return '0; // No fault.
-                        end
-                        else
-                        begin
-                                return {tlb[`ARM925T_SPAGE_TLB__DAC_SEL]  , FSR_PAGE_PERMISSION_FAULT};
-                        end
-
-                default: return {tlb[`ARM925T_SPAGE_TLB__DAC_SEL],   FSR_PAGE_DOMAIN_FAULT};
-
-                endcase
-        end
-endfunction : get_fsr_spage
-
-function automatic [7:0] get_fsr_lpage (               // Return 0 means OK to access else is a valid FSR.
-input   [1:0]           ap_sel,                        // AP sel bits. dont care for sections or fine pages.
-input                   user, rd, wr,                  // Access properties.
-input [1:0]             sr,                            // S and R bits.
-input [15:0][1:0]       dac_reg,                       // DAC register.
-input [15:0]            tlb                            // TLB entry.
-);
-
-         logic [3:0]  apsr; // Concat of AP and SR.
-         logic [1:0]  dac;  // DAC bits.
-
-         /* verilator lint_off VARHIDDEN */
-         logic [5:0]  dummy;// 30-bit dummy variable. UNUSED.
-         logic        unused;
-         /* verilator lint_on VARHIDDEN */
-
-        unused = |{dummy, tlb[1:0], tlb[`ARM925T_LPAGE_TLB__CB]};
-
-        // Get AP and DAC.
-
-        {dummy, apsr[3:2]} = (tlb[ `ARM925T_LPAGE_TLB__AP ]) >> ({30'd0, ap_sel} << 32'd1);
-        dac[1:0]           = dac_reg[tlb[ `ARM925T_LPAGE_TLB__DAC_SEL ]];
-        apsr[1:0]          = sr[1:0];
-
-        case(dac)
-
-        DAC_MANAGER:return '0; // No fault.
-
-        DAC_CLIENT:
-                if ( is_apsr_ok ( user, rd, wr, apsr ) == APSR_OK )
-                begin
-                        return '0; // No fault.
-                end
-                else
-                begin
-                        return {tlb[`ARM925T_LPAGE_TLB__DAC_SEL]  , FSR_PAGE_PERMISSION_FAULT};
-                end
-
-        default:return {tlb[`ARM925T_LPAGE_TLB__DAC_SEL],   FSR_PAGE_DOMAIN_FAULT   };
-
-        endcase
-
-endfunction : get_fsr_lpage
-
-//
-// Function to check APSR bits.
-//
-// Returns 0 for failure, 1 for okay.
-// Checks AP and SR bits.
-//
-
-function automatic is_apsr_ok ( input user, input rd, input wr, input [3:0] apsr);
-        casez (apsr)
-                APSR_NA_NA: return APSR_BAD;               // No access.
-                APSR_RO_RO: return !wr;                    // Reads allowed for all.
-                APSR_RO_NA: return !user && rd;            // Only kernel reads.
-                APSR_RW_NA: return !user;                  // Only kernel access.
-                APSR_RW_RO: return !user | (user && rd);   // User RO, Kernel RW.
-                APSR_RW_RW: return APSR_OK;                // Grant all the time.
-                default   : return APSR_BAD;               // Deny all the time.
-        endcase
-endfunction : is_apsr_ok
 
 endmodule : arm925t_tlb_check
 
