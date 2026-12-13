@@ -22,14 +22,14 @@
 //     (bus_be[0] = bits 7:0). Reads always return the whole word.
 //   * bus_burst = 1: this beat is part of a cache-line burst and another beat
 //     follows in bus_bte order (00: linear, 01: wrap four words). D-cache
-//     16-byte fills start at the requested word; other fills and write-backs
+//     16-byte fills and I-cache critical-word-first fills can wrap. Write-backs
 //     start at word zero. bus_burst is high on all but the last beat.
 //     Everything else (uncached data, MMU table walks, cache-off fetches)
 //     is a single beat with bus_burst = 0.
 //   * bus_err completes the beat. Uncached data/table walks can data-abort
 //     and fetches can prefetch-abort. Cacheable D-cache fills consume the
 //     returned data without a data abort.
-//   * The bus outputs come straight from flip-flops in arm925t_wb_merger.
+//   * Control and address are registered. The grant selects registered write data.
 // Interrupts are level-sensitive and active high (the inverse of the
 // ARM925T's nIRQ/nFIQ); they pass a two-flop synchroniser (arm925t_sync2).
 // reset is synchronous and active high; drive it from a flip-flop.

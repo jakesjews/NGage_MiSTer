@@ -415,7 +415,10 @@ arm925t_core #(
 
 
 
-        arm925t_wb_merger u_wb_merger (
+        arm925t_wb_merger #(
+                .CODE_CACHE_LINE(CODE_CACHE_LINE),
+                .DATA_CACHE_LINE(DATA_CACHE_LINE)
+        ) u_wb_merger (
 
         .i_clk(i_clk),
         .i_reset(s_reset),
@@ -545,28 +548,28 @@ u_data_cache (
 .o_err2                 (dcache_err2),
 
 /* verilator lint_off PINCONNECTEMPTY */
-.o_wb_stb               (),
-.o_wb_cyc               (),
-.o_wb_wen               (),
-.o_wb_sel               (),
+.o_wb_stb               (d_wb_stb),
+.o_wb_cyc               (d_wb_cyc),
+.o_wb_wen               (d_wb_wen),
+.o_wb_sel               (d_wb_sel),
 .o_wb_dat               (d_wb_dat_ff),
-.o_wb_adr               (),
-.o_wb_cti               (),
-.o_wb_bte               (),
+.o_wb_adr               (d_wb_adr),
+.o_wb_cti               (d_wb_cti),
+.o_wb_bte               (d_wb_bte),
 /* verilator lint_on PINCONNECTEMPTY */
 
 .i_wb_dat               (wb_dat),
 .i_wb_ack               (d_wb_ack),
 .i_wb_err               (d_wb_err),
 
-.o_wb_stb_nxt           (d_wb_stb),
-.o_wb_cyc_nxt           (d_wb_cyc),
-.o_wb_wen_nxt           (d_wb_wen),
-.o_wb_sel_nxt           (d_wb_sel),
+.o_wb_stb_nxt           (),
+.o_wb_cyc_nxt           (),
+.o_wb_wen_nxt           (),
+.o_wb_sel_nxt           (),
 .o_wb_dat_nxt           (),
-.o_wb_adr_nxt           (d_wb_adr),
-.o_wb_bte_nxt           (d_wb_bte),
-.o_wb_cti_nxt           (d_wb_cti)
+.o_wb_adr_nxt           (),
+.o_wb_bte_nxt           (),
+.o_wb_cti_nxt           ()
 );
 
 arm925t_icache #(
@@ -629,29 +632,29 @@ u_code_cache (
 .o_fill_fault      (icache_fill_fault),
 
 /* verilator lint_off PINCONNECTEMPTY */
-.o_wb_stb       (),
-.o_wb_cyc       (),
-.o_wb_wen       (),
-.o_wb_sel       (),
-.o_wb_dat       (),
-.o_wb_adr       (),
-.o_wb_cti       (),
+.o_wb_stb       (c_wb_stb),
+.o_wb_cyc       (c_wb_cyc),
+.o_wb_wen       (c_wb_wen),
+.o_wb_sel       (c_wb_sel),
+.o_wb_dat       (c_wb_dat),
+.o_wb_adr       (c_wb_adr),
+.o_wb_cti       (c_wb_cti),
 /* verilator lint_on PINCONNECTEMPTY */
 
 .i_wb_dat       (wb_dat),
 .i_wb_ack       (c_wb_ack),
-.o_wb_bte       (),
-.o_wb_bte_nxt   (c_wb_bte),
+.o_wb_bte       (c_wb_bte),
+.o_wb_bte_nxt   (),
 .i_wb_err       (c_wb_err),
 .i_wb_no_late_error(c_wb_no_late_error),
 
-.o_wb_stb_nxt   (c_wb_stb),
-.o_wb_cyc_nxt   (c_wb_cyc),
-.o_wb_wen_nxt   (c_wb_wen),
-.o_wb_sel_nxt   (c_wb_sel),
-.o_wb_dat_nxt   (c_wb_dat),
-.o_wb_adr_nxt   (c_wb_adr),
-.o_wb_cti_nxt   (c_wb_cti)
+.o_wb_stb_nxt   (),
+.o_wb_cyc_nxt   (),
+.o_wb_wen_nxt   (),
+.o_wb_sel_nxt   (),
+.o_wb_dat_nxt   (),
+.o_wb_adr_nxt   (),
+.o_wb_cti_nxt   ()
 );
 
 assign o_wb_cyc = wb_cyc;

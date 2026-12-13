@@ -14075,7 +14075,10 @@ module arm925t_top (
 		.i_icache_fill_fault(icache_fill_fault),
 		.i_dcache_err2(dcache_err2)
 	);
-	arm925t_wb_merger u_wb_merger(
+	arm925t_wb_merger #(
+		.CODE_CACHE_LINE(CODE_CACHE_LINE),
+		.DATA_CACHE_LINE(DATA_CACHE_LINE)
+	) u_wb_merger(
 		.i_clk(i_clk),
 		.i_reset(s_reset),
 		.i_c_wb_stb(c_wb_stb),
@@ -14188,25 +14191,25 @@ module arm925t_top (
 		.i_dac_reg(cpu_dac_reg),
 		.i_tlb_inv(cpu_dtlb_inv),
 		.o_err2(dcache_err2),
-		.o_wb_stb(),
-		.o_wb_cyc(),
-		.o_wb_wen(),
-		.o_wb_sel(),
+		.o_wb_stb(d_wb_stb),
+		.o_wb_cyc(d_wb_cyc),
+		.o_wb_wen(d_wb_wen),
+		.o_wb_sel(d_wb_sel),
 		.o_wb_dat(d_wb_dat_ff),
-		.o_wb_adr(),
-		.o_wb_cti(),
-		.o_wb_bte(),
+		.o_wb_adr(d_wb_adr),
+		.o_wb_cti(d_wb_cti),
+		.o_wb_bte(d_wb_bte),
 		.i_wb_dat(wb_dat),
 		.i_wb_ack(d_wb_ack),
 		.i_wb_err(d_wb_err),
-		.o_wb_stb_nxt(d_wb_stb),
-		.o_wb_cyc_nxt(d_wb_cyc),
-		.o_wb_wen_nxt(d_wb_wen),
-		.o_wb_sel_nxt(d_wb_sel),
+		.o_wb_stb_nxt(),
+		.o_wb_cyc_nxt(),
+		.o_wb_wen_nxt(),
+		.o_wb_sel_nxt(),
 		.o_wb_dat_nxt(),
-		.o_wb_adr_nxt(d_wb_adr),
-		.o_wb_bte_nxt(d_wb_bte),
-		.o_wb_cti_nxt(d_wb_cti)
+		.o_wb_adr_nxt(),
+		.o_wb_bte_nxt(),
+		.o_wb_cti_nxt()
 	);
 	arm925t_icache #(
 		.CACHE_SIZE(CODE_CACHE_SIZE),
@@ -14254,26 +14257,26 @@ module arm925t_top (
 		.i_walk_ok(instr_walk_ok),
 		.o_fill_done(icache_fill_done),
 		.o_fill_fault(icache_fill_fault),
-		.o_wb_stb(),
-		.o_wb_cyc(),
-		.o_wb_wen(),
-		.o_wb_sel(),
-		.o_wb_dat(),
-		.o_wb_adr(),
-		.o_wb_cti(),
+		.o_wb_stb(c_wb_stb),
+		.o_wb_cyc(c_wb_cyc),
+		.o_wb_wen(c_wb_wen),
+		.o_wb_sel(c_wb_sel),
+		.o_wb_dat(c_wb_dat),
+		.o_wb_adr(c_wb_adr),
+		.o_wb_cti(c_wb_cti),
 		.i_wb_dat(wb_dat),
 		.i_wb_ack(c_wb_ack),
-		.o_wb_bte(),
-		.o_wb_bte_nxt(c_wb_bte),
+		.o_wb_bte(c_wb_bte),
+		.o_wb_bte_nxt(),
 		.i_wb_err(c_wb_err),
 		.i_wb_no_late_error(c_wb_no_late_error),
-		.o_wb_stb_nxt(c_wb_stb),
-		.o_wb_cyc_nxt(c_wb_cyc),
-		.o_wb_wen_nxt(c_wb_wen),
-		.o_wb_sel_nxt(c_wb_sel),
-		.o_wb_dat_nxt(c_wb_dat),
-		.o_wb_adr_nxt(c_wb_adr),
-		.o_wb_cti_nxt(c_wb_cti)
+		.o_wb_stb_nxt(),
+		.o_wb_cyc_nxt(),
+		.o_wb_wen_nxt(),
+		.o_wb_sel_nxt(),
+		.o_wb_dat_nxt(),
+		.o_wb_adr_nxt(),
+		.o_wb_cti_nxt()
 	);
 	assign o_wb_cyc = wb_cyc;
 	assign o_wb_stb = wb_stb;
@@ -14323,6 +14326,8 @@ module arm925t_wb_merger (
 	i_wb_err,
 	i_wb_no_late_error
 );
+	parameter [31:0] CODE_CACHE_LINE = 16;
+	parameter [31:0] DATA_CACHE_LINE = 16;
 	input wire i_clk;
 	input wire i_reset;
 	input wire i_c_wb_stb;
@@ -14347,7 +14352,7 @@ module arm925t_wb_merger (
 	input wire [1:0] i_d_wb_bte;
 	output wire o_d_wb_ack;
 	output wire o_d_wb_err;
-	output reg o_wb_cyc;
+	output wire o_wb_cyc;
 	output reg o_wb_stb;
 	output reg o_wb_wen;
 	output reg [3:0] o_wb_sel;
@@ -14535,62 +14540,66 @@ module arm925t_wb_merger (
 	localparam [2:0] CTI_EOB = 3'b111;
 	localparam [1:0] WT = 2'b10;
 	(* preserve, dont_retime *) reg state_ff;
-	wire state_nxt;
-	wire switch;
+	wire response = i_wb_ack || i_wb_err;
+	wire last = response && (o_wb_cti == CTI_EOB);
+	wire available = !o_wb_stb || last;
+	wire want_d = i_d_wb_stb && (!o_wb_stb || (state_ff == 1'd0));
+	wire want_c = i_c_wb_stb && (!o_wb_stb || (state_ff == 1'd1));
+	wire take_d = want_d && (!want_c || (state_ff == 1'd1));
+	wire request = want_d || want_c;
 	assign o_dbg_data_owner = state_ff == 1'd1;
-	assign switch = (i_wb_ack | i_wb_err) & (o_wb_cti == CTI_EOB);
-	wire data_first = (state_ff == 1'd1) ^ switch;
-	wire any_request = i_c_wb_stb || i_d_wb_stb;
-	wire select_data = i_d_wb_stb && (data_first || !i_c_wb_stb);
-	assign state_nxt = (any_request ? (select_data ? 1'd1 : 1'd0) : state_ff);
+	assign o_c_wb_ack = (state_ff == 1'd0) && response;
+	assign o_c_wb_err = (state_ff == 1'd0) && i_wb_err;
+	assign o_c_wb_no_late_error = (state_ff == 1'd0) && i_wb_no_late_error;
+	assign o_d_wb_ack = (state_ff == 1'd1) && response;
+	assign o_d_wb_err = (state_ff == 1'd1) && i_wb_err;
+	assign o_wb_cyc = o_wb_stb;
+	assign o_wb_dat = (state_ff == 1'd1 ? i_d_wb_dat_ff : i_c_wb_dat);
+	localparam integer CW = $clog2(CODE_CACHE_LINE / 4);
+	localparam integer DW = $clog2(DATA_CACHE_LINE / 4);
+	localparam integer BW = (CW > DW ? CW : DW);
+	localparam integer C_LAST = (CODE_CACHE_LINE / 4) - 1;
+	localparam integer D_LAST = (DATA_CACHE_LINE / 4) - 1;
+	reg [BW - 1:0] remaining;
+	wire [31:0] next_c = {o_wb_adr[31:CW + 2], o_wb_adr[CW + 1:2] + 1'b1, 2'b00};
+	wire [31:0] next_d = {o_wb_adr[31:DW + 2], o_wb_adr[DW + 1:2] + 1'b1, 2'b00};
 	always @(posedge i_clk)
-		if (!i_reset)
-			;
-	always @(posedge i_clk)
-		if (i_reset)
+		if (i_reset) begin
 			state_ff <= 1'd0;
-		else
-			state_ff <= state_nxt;
-	assign o_c_wb_ack = (state_ff == 1'd0) & (i_wb_err | i_wb_ack);
-	assign o_d_wb_ack = (state_ff == 1'd1) & (i_wb_err | i_wb_ack);
-	assign o_c_wb_err = (state_ff == 1'd0) & i_wb_err;
-	assign o_c_wb_no_late_error = (state_ff == 1'd0) & i_wb_no_late_error;
-	assign o_d_wb_err = (state_ff == 1'd1) & i_wb_err;
-	generate
-		if (1) begin : l_genblk1
-			(* dont_retime *) reg [31:0] code_data_ff;
-			(* preserve, dont_retime *) reg data_owner_ff;
-			always @(posedge i_clk)
-				if (i_reset) begin
-					code_data_ff <= 32'b00000000000000000000000000000000;
-					data_owner_ff <= 1'd0;
-				end
-				else begin
-					code_data_ff <= i_c_wb_dat;
-					data_owner_ff <= (select_data ? 1'd1 : 1'd0);
-				end
-			assign o_wb_dat = (data_owner_ff == 1'd0 ? code_data_ff : i_d_wb_dat_ff);
-			always @(posedge i_clk)
-				if (i_reset) begin
-					o_wb_cyc <= 0;
-					o_wb_stb <= 0;
-					o_wb_wen <= 0;
-					o_wb_sel <= 0;
-					o_wb_adr <= 0;
-					o_wb_cti <= CTI_EOB;
-					o_wb_bte <= 2'b00;
-				end
-				else begin
-					o_wb_cyc <= i_c_wb_cyc || i_d_wb_cyc;
-					o_wb_stb <= any_request;
-					o_wb_wen <= (select_data ? i_d_wb_wen : i_c_wb_wen);
-					o_wb_sel <= (select_data ? i_d_wb_sel : i_c_wb_sel);
-					o_wb_adr <= (select_data ? i_d_wb_adr : i_c_wb_adr);
-					o_wb_cti <= (select_data ? i_d_wb_cti : i_c_wb_cti);
-					o_wb_bte <= (select_data ? i_d_wb_bte : i_c_wb_bte);
-				end
+			o_wb_stb <= 0;
+			o_wb_wen <= 0;
+			o_wb_sel <= 0;
+			o_wb_adr <= 0;
+			o_wb_cti <= CTI_EOB;
+			o_wb_bte <= 0;
+			remaining <= 0;
 		end
-	endgenerate
+		else if (available) begin
+			o_wb_stb <= request;
+			if (request) begin
+				state_ff <= (take_d ? 1'd1 : 1'd0);
+				o_wb_wen <= (take_d ? i_d_wb_wen : i_c_wb_wen);
+				o_wb_sel <= (take_d ? i_d_wb_sel : i_c_wb_sel);
+				o_wb_adr <= (take_d ? i_d_wb_adr : i_c_wb_adr);
+				o_wb_cti <= (take_d ? i_d_wb_cti : i_c_wb_cti);
+				o_wb_bte <= (take_d ? i_d_wb_bte : i_c_wb_bte);
+				remaining <= (take_d ? D_LAST[BW - 1:0] : C_LAST[BW - 1:0]);
+			end
+			else if (last)
+				state_ff <= (state_ff == 1'd1 ? 1'd0 : 1'd1);
+		end
+		else if (response) begin
+			o_wb_adr <= (state_ff == 1'd1 ? next_d : next_c);
+			o_wb_cti <= (remaining == 1 ? CTI_EOB : CTI_BURST);
+			remaining <= remaining - 1'b1;
+		end
+	always @(posedge i_clk)
+		if (!i_reset) begin
+			if (o_wb_stb && (state_ff == 1'd0))
+				;
+			if (o_wb_stb && (state_ff == 1'd1))
+				;
+		end
 endmodule
 module arm925t_writeback (
 	i_l4_enable,
