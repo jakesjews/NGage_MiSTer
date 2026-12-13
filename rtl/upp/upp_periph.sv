@@ -283,7 +283,14 @@ module upp_periph #(
 	assign p_wait  = p_sel && !done;
 	assign p_rdata = rd_q;
 
-	wire acc = p_sel && size_ok && !init_busy;
+	// The selected window determines the permitted byte enables. Keep
+	// the global size decoder out of each block's first-cycle read path.
+	// SIMIF and EUART check their own lanes and lie outside every
+	// size-restricted window. The final read and held strobes still
+	// apply the full size check, including for unsupported accesses.
+	wire access_any = p_sel && !init_busy;
+	wire access_word = access_any && be32;
+	wire acc = access_any && size_ok;
 	wire wr  = done && p_we && size_ok_h;
 	wire rd  = done && !p_we && size_ok_h;
 
@@ -368,7 +375,7 @@ module upp_periph #(
 		.reset(reset),
 		.src(src),
 		.ost_set(3'd0),                // nothing known sets the OS-timer status
-		.acc(acc && s_intc),
+		.acc(access_word && s_intc),
 		.wr(wr && h_intc),
 		.off(off),
 		.wdata(p_wdata),
@@ -385,7 +392,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.nem4(nem4),
-		.acc(acc && s_tmr),
+		.acc(access_word && s_tmr),
 		.wr(wr && h_tmr),
 		.off(off),
 		.wdata(p_wdata),
@@ -397,7 +404,7 @@ module upp_periph #(
 	upp_dma #(.ENGINES(DMA_ENGINES)) dma (
 		.clk(clk),
 		.reset(reset),
-		.acc(acc && s_dma),
+		.acc(access_word && s_dma),
 		.wr(done && p_we && dma_hit_q),
 		.off(off_q),
 		.wdata(p_wdata),
@@ -458,7 +465,7 @@ module upp_periph #(
 	upp_mmc #(.DIV(MMC_DIV), .TIMEOUT_LOG2(MMC_TIMEOUT_LOG2)) mmc (
 		.clk(clk),
 		.reset(reset),
-		.acc(acc && s_mmc),
+		.acc(access_any && s_mmc),
 		.we(p_we),
 		.wr(wr && h_mmc),
 		.rd(rd && h_mmc),
@@ -485,7 +492,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.nem4(nem4),
-		.acc(acc && s_lcd),
+		.acc(access_word && s_lcd),
 		.we(p_we),
 		.wr(wr && h_lcd),
 		.rd(rd && h_lcd),
@@ -513,7 +520,7 @@ module upp_periph #(
 	logic       nos_tick;
 	logic [1:0] mdi_events;
 	logic [31:0] d_mdi;
-	wire [31:0] m_mdi = (acc && s_mdi) ? 32'hFFFF_FFFF : 32'd0;
+	wire [31:0] m_mdi = (access_any && s_mdi) ? 32'hFFFF_FFFF : 32'd0;
 	wire [1:0] mdi_reg = s_mdi_control ? 2'd0 : {p_addr[2], !p_addr[2]};
 
 	upp_mdi mdi (
@@ -568,7 +575,7 @@ module upp_periph #(
 	wire ear_route, sim_route, tx_route;
 	wire [15:0] genio_out;
 	wire [31:0] d_genio;
-	wire [31:0] m_genio = {32{acc && s_genio}};
+	wire [31:0] m_genio = {32{access_any && s_genio}};
 	upp_gpio genio (
 		.clk(clk),
 		.reset(reset),
@@ -620,7 +627,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.present(1'b1),
-		.req(acc),
+		.req(access_any),
 		.req_held(acc_h),
 		.commit(done),
 		.we(p_we),
@@ -662,7 +669,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset || !nem4),
 		.enabled(nem4),
-		.req(acc),
+		.req(access_any),
 		.req_held(acc_h),
 		.commit(done),
 		.we(p_we),
@@ -688,7 +695,7 @@ module upp_periph #(
 	upp_cbus #(.POWER_ON_HOLD_CLKS(POWER_ON_HOLD_CLKS), .ALARM_CLKS(ALARM_CLKS)) cbus (
 		.clk(clk),
 		.reset(reset),
-		.acc(acc && s_cbus),
+		.acc(access_any && (be16 || be32) && s_cbus),
 		.we(p_we),
 		.wr(wr && h_cbus),
 		.off_hi(p_addr[2]),
@@ -733,15 +740,15 @@ module upp_periph #(
 	end
 
 	wire nos_clock_ready = clock_control == 32'h20 || clock_control == 32'h40;
-	wire clock_status = acc && pg20 && off == 12'h020;
+	wire clock_status = access_any && pg20 && off == 12'h020;
 	// Both clock units report immediate lock in the peripheral model.
-	wire dpll_status = acc && (pg48 || pg49) && off == 12'h000;
+	wire dpll_status = access_any && (pg48 || pg49) && off == 12'h000;
 	// The modeled FBUS transmitter has no traffic in flight.
-	wire fbus_status = acc && pg50 && off == 12'h504;
-	wire gsm_strap = acc && pg50 && off == 12'h000;
-	wire mbus_strobe = acc && pg50 && off == 12'h21C;
+	wire fbus_status = access_any && pg50 && off == 12'h504;
+	wire gsm_strap = access_any && pg50 && off == 12'h000;
+	wire mbus_strobe = access_any && pg50 && off == 12'h21C;
 	// The QD NOS checks the UPP_WD2 revision nibble in its native self-test.
-	wire upp_revision = acc && in_c1 && page == 8'h4B && off == 12'h000;
+	wire upp_revision = access_any && in_c1 && page == 8'h4B && off == 12'h000;
 	wire [31:0] m_q = clock_status ? 32'h1E00_0000 :
 	                  dpll_status ? 32'h0000_0001 :
 	                  fbus_status ? 32'h0000_01D0 :
@@ -752,7 +759,7 @@ module upp_periph #(
 	                  mbus_strobe ? {9'd0, st_q[23], 22'd0} :
 	                  upp_revision ? 32'h0000_0080 : m_q;
 	// the HLE RTC date register
-	wire [31:0] m_date = (acc && s_date) ? 32'hFFFF_FFFF : 32'd0;
+	wire [31:0] m_date = (access_word && s_date) ? 32'hFFFF_FFFF : 32'd0;
 	wire [31:0] d_date = (off[3:0] == 4'h0) ? rtc_base :
 	                     (off[3:0] == 4'h4) ? {31'd0, c_blank} : 32'd0;
 
@@ -770,7 +777,7 @@ module upp_periph #(
 	always_ff @(posedge clk) begin
 		cnt   <= p_sel ? (cnt == 2'd3 ? 2'd3 : cnt + 2'd1) : 2'd0;
 		rdy_q <= !init_busy && !(size_ok && blk_busy);
-		dma_hit_q <= s_dma && size_ok;
+		dma_hit_q <= s_dma && be32;
 		off_q     <= off;
 		rd_q  <= (in_c1 && size_ok) ? ((st_q & ~rmask) | rbits) : 32'd0;
 		if (reset) begin
