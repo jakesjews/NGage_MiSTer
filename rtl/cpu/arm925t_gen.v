@@ -6034,7 +6034,6 @@ module arm925t_decode (
 	i_word,
 	i_thumb,
 	i_fault,
-	i_fast_branch,
 	i_mode,
 	i_predicted,
 	i_pred_hit,
@@ -6140,7 +6139,6 @@ module arm925t_decode (
 	input wire [31:0] i_word;
 	input wire i_thumb;
 	input wire i_fault;
-	input wire i_fast_branch;
 	input wire [4:0] i_mode;
 	input wire i_predicted;
 	input wire i_pred_hit;
@@ -6267,9 +6265,9 @@ module arm925t_decode (
 	(* dont_retime *) reg [293:0] d2_bank [0:1];
 	(* dont_retime, maxfan = 32 *) reg d2_owner;
 	wire [293:0] fields;
+	reg [371:0] decoded;
 	assign fields = d2_bank[d2_owner];
-	wire [371:0] admitted;
-	always @(posedge i_clk) d2_bank[!d2_owner] <= {admitted[371-:241], admitted[76-:32], admitted[126-:4], admitted[43], $signed(admitted[15-:8]), $signed(admitted[7-:8])};
+	always @(posedge i_clk) d2_bank[!d2_owner] <= {decoded[371-:241], decoded[76-:32], decoded[126-:4], decoded[43], $signed(decoded[15-:8]), $signed(decoded[7-:8])};
 	reg [15:0] block_remaining;
 	reg [4:0] block_left;
 	reg [3:0] block_reg;
@@ -6300,8 +6298,6 @@ module arm925t_decode (
 	(* dont_retime *) reg [31:0] prefix_target;
 	reg [240:0] incoming;
 	wire [240:0] front;
-	reg [371:0] decoded;
-	reg [371:0] fast_branch;
 	wire [34:0] expanded;
 	wire thumb_und;
 	wire thumb_align;
@@ -6311,12 +6307,8 @@ module arm925t_decode (
 	reg [31:0] suffix_base;
 	reg [4:0] transfer_mode;
 	wire [127:0] raw_values;
-	wire push;
 	wire pop;
 	wire accept;
-	wire shortcut;
-	wire fast_select;
-	wire new_d2;
 	wire late_redirect;
 	wire step;
 	wire kill_younger;
@@ -6326,7 +6318,7 @@ module arm925t_decode (
 	reg load_hazard;
 	(* dont_retime *) reg fenced;
 	wire unused;
-	assign unused = &{1'b0, expanded[33:32], issued[40-:5], issued[35-:16], i_rf_value, fast_arm_twos[31], fast_thumb_twos[31]};
+	assign unused = &{1'b0, expanded[33:32], issued[40-:5], issued[35-:16], i_rf_value};
 	function automatic [2:0] count6;
 		input reg [5:0] v;
 		case (v)
@@ -6615,33 +6607,6 @@ module arm925t_decode (
 	(* keep *) wire [31:0] thumb_target = front[176-:32] + {{7 {front[200]}}, front[200:177], 1'b0};
 	(* keep *) wire [31:0] prefix_sum = front[176-:32] + {{9 {front[75]}}, front[75:65], 12'd0};
 	(* keep *) wire [31:0] suffix_sum = suffix_base + {20'd0, front[75:65], 1'b0};
-	wire [31:0] fast_arm_offset = {{6 {i_word[23]}}, i_word[23:0], 2'b00};
-	wire [31:0] fast_thumb_offset = {{20 {i_word[10]}}, i_word[10:0], 1'b0};
-	(* keep *) wire [31:0] fast_arm_ones = (i_pc ^ fast_arm_offset) ^ 32'd8;
-	(* keep *) wire [31:0] fast_arm_twos = (i_pc & fast_arm_offset) | ((i_pc | fast_arm_offset) & 32'd8);
-	(* keep *) wire [31:0] fast_thumb_ones = (i_pc ^ fast_thumb_offset) ^ 32'd4;
-	(* keep *) wire [31:0] fast_thumb_twos = (i_pc & fast_thumb_offset) | ((i_pc | fast_thumb_offset) & 32'd4);
-	(* keep *) wire [31:0] fast_arm_sum = fast_arm_ones + {fast_arm_twos[30:0], 1'b0};
-	(* keep *) wire [31:0] fast_thumb_sum = fast_thumb_ones + {fast_thumb_twos[30:0], 1'b0};
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		fast_branch = 372'd0;
-		fast_branch[371-:241] = incoming;
-		fast_branch[339-:32] = (i_thumb ? {8'hea, {13 {i_word[10]}}, i_word[10:0]} : i_word);
-		fast_branch[195-:16] = 0;
-		fast_branch[179-:16] = 0;
-		fast_branch[158-:5] = 0;
-		fast_branch[153-:4] = 0;
-		fast_branch[130-:4] = K_BRANCH;
-		fast_branch[126-:4] = 4'he;
-		fast_branch[79+:6] = bank(5'd14, i_mode);
-		fast_branch[77] = !i_thumb && i_word[24];
-		fast_branch[42] = 1;
-		fast_branch[41] = 1;
-		fast_branch[44] = 1;
-		fast_branch[76-:32] = (i_thumb ? fast_thumb_sum : fast_arm_sum);
-	end
 	function automatic block_fails;
 		input reg [3:0] cond;
 		input reg [3:0] f;
@@ -7017,27 +6982,22 @@ module arm925t_decode (
 	assign kill_younger = i_flush || redirect_valid;
 	assign o_ready = (count < 2) && !kill_younger;
 	assign accept = i_valid && o_ready;
-	assign fast_select = ((count == 0) && !i_fault) && i_fast_branch;
-	assign shortcut = (accept && fast_select) && (!d2_valid || (step && d2[41]));
-	assign push = accept && !shortcut;
 	wire allow_issue = !redirect_valid || redirect_in_d2;
 	wire d2_replace = !d2_valid || ((d2[41] && allow_issue) && (!out_valid || i_ready_payload));
-	wire head_ready = (count != 0) || ((i_valid && (count < 2)) && fast_select);
+	wire head_ready = count != 0;
 	(* keep *) wire offer_head = head_ready && d2_replace;
 	wire d2_load = offer_head && !o_hazard;
 	wire payload_en = !out_valid || i_ready_payload;
 	wire d1_load = count < 2;
-	assign new_d2 = pop || shortcut;
-	assign admitted = (fast_select ? fast_branch : decoded);
 	always @(posedge i_clk) begin
-		admit_redirect <= {admitted[149], admitted[76-:32], admitted[275:245], admitted[149], admitted[137-:3], admitted[134-:4], ((admitted[130-:4] == K_BL_SUFFIX) || admitted[332] ? 2'd1 : 2'd0)};
+		admit_redirect <= {decoded[149], decoded[76-:32], decoded[275:245], decoded[149], decoded[137-:3], decoded[134-:4], ((decoded[130-:4] == K_BL_SUFFIX) || decoded[332] ? 2'd1 : 2'd0)};
 		issue_redirect <= {d2[149], d2[76-:32], d2[275:245], d2[149], d2[137-:3], d2[134-:4], ((d2[130-:4] == K_BL_SUFFIX) || d2[332] ? 2'd1 : 2'd0)};
 	end
 	assign late_redirect = ((step && d2[44]) && d2[143]) && !taken_match;
 	reg sent_at_admit;
 	always @(posedge i_clk) begin
-		if (new_d2)
-			sent_at_admit <= (admitted[44] && !admitted[143]) && !late_redirect;
+		if (pop)
+			sent_at_admit <= (decoded[44] && !decoded[143]) && !late_redirect;
 		if ((!i_reset && step) && d2[44])
 			;
 	end
@@ -7086,7 +7046,7 @@ module arm925t_decode (
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		o_rf_row = admitted[122-:24];
+		o_rf_row = decoded[122-:24];
 		if (d2_valid && !d2[41])
 			o_rf_row[18+:6] = bank({1'b0, next_register}, (d2[330] && !(d2[328] && d2[195]) ? 5'h10 : d2[163-:5]));
 	end
@@ -7192,7 +7152,7 @@ module arm925t_decode (
 			prefix_target <= 0;
 			o_pending <= 0;
 			if (d2_load)
-				d2_q <= admitted;
+				d2_q <= decoded;
 			if (payload_en) begin
 				issued <= d2;
 				values <= raw_values;
@@ -7222,15 +7182,14 @@ module arm925t_decode (
 				d1[tail] <= incoming;
 				d1_kind[tail] <= incoming_kind;
 			end
-			if (push)
-				tail <= !tail;
 			if (accept) begin
+				tail <= !tail;
 				previous_prefix <= (i_thumb && !i_fault) && (i_word[15:11] == 5'b11110);
 				previous_next_pc <= incoming[144-:32];
 			end
 			if (pop)
 				head_select <= {head_select[0], head_select[1]};
-			case ({push, pop})
+			case ({accept, pop})
 				2'b10: count <= count + 1'b1;
 				2'b01: count <= count - 1'b1;
 				default:
@@ -7283,12 +7242,12 @@ module arm925t_decode (
 					redirect_valid <= 1;
 			end
 			if (d2_load) begin
-				d2_q <= admitted;
+				d2_q <= decoded;
 				d2_owner <= !d2_owner;
 			end
-			if (new_d2) begin
+			if (pop) begin
 				d2_valid <= 1;
-				if ((admitted[44] && !admitted[143]) && !late_redirect) begin
+				if ((decoded[44] && !decoded[143]) && !late_redirect) begin
 					redirect_in_d2 <= 1;
 					redirect_valid <= 1;
 				end
@@ -8440,7 +8399,6 @@ module arm925t_fetch (
 	o_queued,
 	i_ready,
 	o_valid,
-	o_direct,
 	o_pc,
 	o_word,
 	o_thumb,
@@ -8489,7 +8447,6 @@ module arm925t_fetch (
 	output wire [3:0] o_queued;
 	input wire i_ready;
 	output wire o_valid;
-	output wire o_direct;
 	output wire [31:0] o_pc;
 	output wire [31:0] o_word;
 	output wire o_thumb;
@@ -8598,28 +8555,6 @@ module arm925t_fetch (
 		redirected_head <= i_redirect;
 	end
 	assign head_ff = (pushed_head ? push_pkt : (redirected_head ? queue[0] : front_ff));
-	function automatic direct_opcode;
-		input reg thumb;
-		input reg [6:0] arm_bits;
-		input reg [4:0] thumb_bits;
-		direct_opcode = (thumb ? thumb_bits == 5'b11100 : arm_bits == 7'b1110101);
-	endfunction
-	(* dont_retime *) reg push_direct;
-	(* dont_retime *) reg front_direct;
-	(* dont_retime *) reg [7:0] queue_direct;
-	always @(posedge i_clk) begin
-		push_direct <= direct_opcode(pushed[49], pushed[113:107], pushed[97:93]);
-		if (push_v)
-			queue_direct[push_tail] <= push_direct;
-		if (pop)
-			front_direct <= (push_v && next_select[push_tail] ? push_direct : |(next_select & queue_direct));
-		else
-			front_direct <= o_direct;
-	end
-	assign o_direct = (pushed_head ? push_direct : (redirected_head ? queue_direct[0] : front_direct));
-	always @(posedge i_clk)
-		if (!i_reset && o_valid)
-			;
 	assign o_valid = ((count != 0) && !head_ff[47]) && (head_ff[46-:2] == epoch);
 	assign pop = o_valid && i_ready;
 	assign o_pc = head_ff[81-:32];
@@ -9036,7 +8971,6 @@ module arm925t_front_decode (
 	wire f_fault;
 	wire f_predicted;
 	wire f_hit;
-	wire f_direct;
 	wire [31:0] f_pc;
 	wire [31:0] f_word;
 	wire [31:0] f_target;
@@ -9078,7 +9012,6 @@ module arm925t_front_decode (
 		.o_dbg_fetch(o_dbg_fetch),
 		.o_queued(f_queued),
 		.i_ready(o_ready),
-		.o_direct(f_direct),
 		.o_valid(f_valid),
 		.o_pc(f_pc),
 		.o_word(f_word),
@@ -9093,7 +9026,6 @@ module arm925t_front_decode (
 		.o_ras_count(f_count)
 	);
 	arm925t_decode u_decode(
-		.i_fast_branch(f_direct),
 		.i_valid(f_valid),
 		.i_pc(f_pc),
 		.i_word(f_word),

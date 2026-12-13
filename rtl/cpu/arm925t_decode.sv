@@ -39,7 +39,7 @@ module arm925t_decode  (
     input logic i_valid,
     output logic o_ready,
     input logic [31:0] i_pc, i_word,
-    input logic i_thumb, i_fault, i_fast_branch,
+    input logic i_thumb, i_fault,
     input logic [4:0] i_mode,
     input logic i_predicted, i_pred_hit,
     input logic [31:0] i_pred_target,
@@ -182,10 +182,11 @@ module arm925t_decode  (
     (* dont_retime *) fields_t d2_bank [0:1];
     (* dont_retime, maxfan = 32 *) logic d2_owner;
     fields_t fields;
+    decoded_t decoded;
     assign fields=d2_bank[d2_owner];
     always_ff @(posedge i_clk) begin
-        d2_bank[!d2_owner]<={admitted.p,admitted.target,admitted.condition,
-            admitted.reg_shift,admitted.offset,admitted.wb_offset};
+        d2_bank[!d2_owner]<={decoded.p,decoded.target,decoded.condition,
+            decoded.reg_shift,decoded.offset,decoded.wb_offset};
     end
     // The packet already carries the first word's count and list.
     // Only a block step writes the later words' counters. A stall
@@ -214,7 +215,6 @@ module arm925t_decode  (
     (* dont_retime *) logic previous_prefix, prefix_valid;
     (* dont_retime *) logic [31:0] previous_next_pc, prefix_target;
     packet_t incoming, front;
-    decoded_t decoded, fast_branch, admitted;
     logic [34:0] expanded;
     logic thumb_und, thumb_align;
     logic [15:0] reg_list, next_remaining;
@@ -222,12 +222,12 @@ module arm925t_decode  (
     logic [31:0] suffix_base;
     logic [4:0] transfer_mode;
     logic [3:0][31:0] raw_values;
-    logic push, pop, accept, shortcut, fast_select, new_d2, late_redirect, step, kill_younger, taken_match, fallthrough_match;
+    logic pop, accept, late_redirect, step, kill_younger, taken_match, fallthrough_match;
     logic [3:0] early_used;
     logic load_hazard;
     (* dont_retime *) logic fenced;
     logic unused;
-    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, i_rf_value, fast_arm_twos[31], fast_thumb_twos[31]};
+    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, i_rf_value};
 
     // Three small truth tables and a carry-save reduction avoid four serial
     // carry-propagating population-count additions after the queue mux.
@@ -443,30 +443,6 @@ module arm925t_decode  (
     (* keep *) wire [31:0] thumb_target=front.pc_base+{{7{front.ins[23]}},front.ins[23:0],1'b0};
     (* keep *) wire [31:0] prefix_sum=front.pc_base+{{9{front.raw[10]}},front.raw[10:0],12'd0};
     (* keep *) wire [31:0] suffix_sum=suffix_base+{20'd0,front.raw[10:0],1'b0};
-    wire [31:0] fast_arm_offset={{6{i_word[23]}},i_word[23:0],2'b0};
-    wire [31:0] fast_thumb_offset={{20{i_word[10]}},i_word[10:0],1'b0};
-    // Include the architectural PC bias with carry-save logic. Writing
-    // pc+offset+8/4 inferred TWO serial carry chains on the shortcut path.
-    (* keep *) wire [31:0] fast_arm_ones=i_pc^fast_arm_offset^32'd8;
-    (* keep *) wire [31:0] fast_arm_twos=(i_pc&fast_arm_offset)|((i_pc|fast_arm_offset)&32'd8);
-    (* keep *) wire [31:0] fast_thumb_ones=i_pc^fast_thumb_offset^32'd4;
-    (* keep *) wire [31:0] fast_thumb_twos=(i_pc&fast_thumb_offset)|((i_pc|fast_thumb_offset)&32'd4);
-    (* keep *) wire [31:0] fast_arm_sum=fast_arm_ones+{fast_arm_twos[30:0],1'b0};
-    (* keep *) wire [31:0] fast_thumb_sum=fast_thumb_ones+{fast_thumb_twos[30:0],1'b0};
-    always_comb begin
-        // Only direct B/BL takes the empty-D1 shortcut. Its controls/indices
-        // are trivial and independent of general decode or list arithmetic.
-        // The source is the REGISTERED fetch queue, never the cache response.
-        fast_branch=decoded_t'(0);
-        fast_branch.p=incoming;
-        fast_branch.p.ins=i_thumb?{4'he,4'ha,{13{i_word[10]}},i_word[10:0]}:i_word;
-        fast_branch.p.list=0;fast_branch.p.rest=0;fast_branch.p.nregs=0;fast_branch.p.first=0;
-        fast_branch.kind=K_BRANCH;fast_branch.condition=4'he;
-        fast_branch.dest[0]=bank(5'd14,i_mode);
-        fast_branch.writes[0]=!i_thumb&&i_word[24];
-        fast_branch.first=1;fast_branch.last=1;fast_branch.direct=1;
-        fast_branch.target=i_thumb?fast_thumb_sum:fast_arm_sum;
-    end
     // A failed conditional LDM or STM has no transfers. Keep its first
     // issue for the usual condition, fault and interrupt checks. Suppress
     // the remaining beats only when the flags cannot change before A:
@@ -750,23 +726,20 @@ module arm925t_decode  (
     assign kill_younger=i_flush||redirect_valid;
     assign o_ready=count<2&&!kill_younger;
     assign accept=i_valid&&o_ready;
-    assign fast_select=count==0&&!i_fault&&i_fast_branch;
-    assign shortcut=accept&&fast_select&&(!d2_valid||(step&&d2.last));
-    assign push=accept&&!shortcut;
+    // All instructions pass through D1. Even when the queue is empty,
+    // the live fetch word cannot select D2 payloads or register addresses.
     // PAYLOAD_FREE: the same terms without kill_younger (or step's i_flush).
     wire allow_issue=!redirect_valid||redirect_in_d2;
     wire d2_replace=!d2_valid||(d2.last&&allow_issue&&(!out_valid||i_ready_payload));
-    wire head_ready=count!=0||(i_valid&&count<2&&fast_select);
+    wire head_ready=count!=0;
     (* keep *) wire offer_head=head_ready&&d2_replace;
     wire d2_load=offer_head&&!o_hazard;
     wire payload_en=!out_valid||i_ready_payload;
     wire d1_load=count<2;
-    assign new_d2=pop||shortcut;
-    assign admitted=fast_select?fast_branch:decoded;
     always_ff @(posedge i_clk)begin
-        admit_redirect<={admitted.p.thumb,admitted.target,{admitted.p.next_pc[31:1],admitted.p.thumb},
-            admitted.p.ras_pointer,admitted.p.ras_count,
-            admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0};
+        admit_redirect<={decoded.p.thumb,decoded.target,{decoded.p.next_pc[31:1],decoded.p.thumb},
+            decoded.p.ras_pointer,decoded.p.ras_count,
+            decoded.kind==K_BL_SUFFIX||decoded.p.ins[24]?2'd1:2'd0};
         issue_redirect<={d2.p.thumb,d2.target,{d2.p.next_pc[31:1],d2.p.thumb},
             d2.p.ras_pointer,d2.p.ras_count,
             d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0};
@@ -778,7 +751,7 @@ module arm925t_decode  (
     // synthesis translate_off
     logic sent_at_admit;
     always_ff @(posedge i_clk)begin
-        if(new_d2)sent_at_admit<=admitted.direct&&!admitted.p.predicted&&!late_redirect;
+        if(pop)sent_at_admit<=decoded.direct&&!decoded.p.predicted&&!late_redirect;
         if(!i_reset&&step&&d2.direct)
             assert (sent_at_admit==!d2.p.predicted)
                 else $fatal(1,"Direct branch admission lost its redirect");
@@ -828,7 +801,7 @@ module arm925t_decode  (
     // The committed tag either names this row or stays where it
     // was. Block transfers only advance the fourth port.
     always_comb begin
-        o_rf_row=admitted.tag;
+        o_rf_row=decoded.tag;
         if(d2_valid&&!d2.last)
             o_rf_row[3]=bank({1'b0,next_register},
                 d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
@@ -913,7 +886,7 @@ module arm925t_decode  (
             d2_owner<=0;
             previous_prefix<=0;prefix_valid<=0;previous_next_pc<=0;prefix_target<=0;
             o_pending<=0;
-            if(d2_load)d2_q<=admitted;
+            if(d2_load)d2_q<=decoded;
             if(payload_en)begin
                 `S_ENTRY_PAYLOAD
             end
@@ -926,15 +899,13 @@ module arm925t_decode  (
                 d1[tail]<=incoming;
                 d1_kind[tail]<=incoming_kind;
             end
-            if(push)begin
-                tail<=!tail;
-            end
             if(accept)begin
+                tail<=!tail;
                 previous_prefix<=i_thumb&&!i_fault&&i_word[15:11]==5'b11110;
                 previous_next_pc<=incoming.next_pc;
             end
             if(pop)head_select<={head_select[0],head_select[1]};
-            case({push,pop})2'b10:count<=count+1'b1;2'b01:count<=count-1'b1;default:;endcase
+            case({accept,pop})2'b10:count<=count+1'b1;2'b01:count<=count-1'b1;default:;endcase
             // Capacity alone clocks the payload. A source hazard changes
             // only validity and the owner; it never drives this wide enable.
             if(payload_en)begin
@@ -965,12 +936,12 @@ module arm925t_decode  (
                 if(late_redirect)redirect_valid<=1;
             end
             if(d2_load)begin
-                d2_q<=admitted;
+                d2_q<=decoded;
                 d2_owner<=!d2_owner;
             end
-            if(new_d2)begin
+            if(pop)begin
                 d2_valid<=1;
-                if(admitted.direct&&!admitted.p.predicted&&!late_redirect)begin
+                if(decoded.direct&&!decoded.p.predicted&&!late_redirect)begin
                     redirect_in_d2<=1;
                     redirect_valid<=1;
                 end

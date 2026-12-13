@@ -40,7 +40,7 @@ module arm925t_fetch #(
     output logic [1:0] o_dbg_fetch,
     output logic [3:0] o_queued,   // WALK_GATE (arm925t_core): words in the queue
     input logic i_ready,
-    output logic o_valid, o_direct,
+    output logic o_valid,
     output logic [31:0] o_pc, o_word,
     output logic o_thumb, o_fault, o_predicted, o_pred_hit,
     output logic [31:0] o_pred_target,
@@ -174,26 +174,6 @@ module arm925t_fetch #(
         redirected_head <= i_redirect;
     end
     assign head_ff = pushed_head ? push_pkt : redirected_head ? queue[0] : front_ff;
-    // The direct B/BL bit travels beside the instruction. D1 uses it
-    // to bypass an empty queue, so a late choice of head no longer feeds
-    // the instruction decoder in front of that high-fanout select.
-    function automatic logic direct_opcode(input logic thumb,
-        input logic [6:0] arm_bits, input logic [4:0] thumb_bits);
-        return thumb ? thumb_bits==5'b11100 : arm_bits==7'b1110101;
-    endfunction
-    (* dont_retime *) logic push_direct, front_direct;
-    (* dont_retime *) logic [7:0] queue_direct;
-    always_ff @(posedge i_clk)begin
-        push_direct<=direct_opcode(pushed.thumb,pushed.word[31:25],pushed.word[15:11]);
-        if(push_v)queue_direct[push_tail]<=push_direct;
-        if(pop)front_direct<=push_v&&next_select[push_tail]?push_direct:|(next_select&queue_direct);
-        else front_direct<=o_direct;
-    end
-    assign o_direct=pushed_head?push_direct:redirected_head?queue_direct[0]:front_direct;
-    // synthesis translate_off
-    always @(posedge i_clk) if(!i_reset&&o_valid)
-        assert (o_direct==direct_opcode(o_thumb,o_word[31:25],o_word[15:11])) else $fatal(1,"Misaligned branch predecode");
-    // synthesis translate_on
     assign o_valid = count != 0 && !head_ff.pending && head_ff.epoch == epoch;
     assign pop = o_valid && i_ready;
     assign o_pc = head_ff.pc;

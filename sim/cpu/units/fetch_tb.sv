@@ -21,7 +21,6 @@ module fetch_tb;
     wire [3:0] o_ras_count;
     wire [3:0] o_queued;
     wire unused = &{1'b0,o_dbg_fetch,o_queued,o_address_nxt,o_address_check,o_pred_hit,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count};
-    wire o_direct;
     arm925t_fetch dut (.*);
     int checks=0,cycle=0;
     task automatic tick;
@@ -48,8 +47,6 @@ module fetch_tb;
         logic [31:0] expected_pc, raw;
         received=0;limit=0;expected_pc=first;
         while(received<length && limit<length+30) begin
-            if(o_valid)check(o_direct==(o_thumb?o_word[15:11]==5'b11100:o_word[31:25]==7'b1110101),
-                             "branch predecode follows the output word");
             if(o_valid && i_ready) begin
                 check(o_pc==expected_pc && o_thumb==thumb,"linear PC and state");
                 // THUMB_HALF: a Thumb instruction at pc[1] arrives in the low halfword.

@@ -167,7 +167,7 @@ module decode_cache_tb;
             if(n>8)check(cycles-last_cycle==unpredicted_spacing,"constant hot unpredicted spacing");
             last_cycle=cycles;want=loop_next(want);tick();
         end
-        check(unpredicted_spacing==4,"measured unpredicted refill with registered queue and redirect");
+        check(unpredicted_spacing==5,"unpredicted refill via D1 and registered redirect");
         train(32'h0000,32'h0080);train(32'h0080,32'h00c0);train(32'h00c0,32'h0000);
         go(32'h0000);want=32'h0000;last_cycle=0;
         for(int n=0;n<100;n++)begin
@@ -186,7 +186,7 @@ module decode_cache_tb;
                   "untrained upper-halfword Thumb direct loop");
             want=want==32'hb002 ? 32'hb082 : want==32'hb082 ? 32'hb0c2 : 32'hb002;
             check(last_target==want&&o_branch_target==want,"Thumb redirect payload");
-            if(n>8)check(cycles-last_cycle==4,"Thumb cold redirect loses three hot slots");
+            if(n>8)check(cycles-last_cycle==5,"Thumb cold redirect loses four hot slots");
             last_cycle=cycles;tick();
         end
         go(32'h2002,1);want=32'h2002;

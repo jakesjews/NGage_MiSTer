@@ -85,9 +85,7 @@ module decode_tb;
     logic [2:0] o_redirect_pointer;
     logic [3:0] o_redirect_count;
     logic [1:0] o_redirect_action;
-    arm925t_decode dut (
-        .i_fast_branch(i_thumb?i_word[15:11]==5'b11100:i_word[31:25]==7'b1110101),
-        .o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.*);
+    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.*);
     wire unused = &{1'b0,o_self_dep,o_shift_pre,o_tag_class,o_ready,o_valid,o_pc,o_instruction,o_pc_base,o_next_pc,o_raw,o_mode,o_thumb,o_fault,o_force_align,o_reg_shift,o_kind,o_condition,o_tag,o_used,o_value,o_dest,o_first,o_last,o_reg_count,o_offset,o_writeback_offset,o_transfer_reg,o_branch_target,o_direct,o_match_taken,o_match_fallthrough,o_predicted,o_pred_hit,o_pred_target,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count,o_hazard,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action};
     int checks=0,cycles=0,redirects=0;
     logic [31:0] last_target=0;
@@ -324,7 +322,8 @@ module decode_tb;
         begin
             int events;events=redirects;
             send(32'hea000000,32'h9000);
-            check(o_redirect&&o_redirect_target==32'h9008,"empty-D1 branch redirects at D2 entrance");
+            check(!o_redirect,"direct fetch first enters D1");tick();
+            check(o_redirect&&o_redirect_target==32'h9008,"direct branch redirects at D2 entrance");
             repeat(5)tick();
             check(o_valid&&o_pc==32'h1000&&redirects==events+1,"early branch owner retained behind held S");
             i_ready=1;tick();
@@ -339,6 +338,7 @@ module decode_tb;
             send(32'hea000000,32'ha000);
             i_predicted=0;i_pred_target=0;
             send(32'hea000000,32'hb000);
+            check(!o_redirect,"direct fetch first enters D1");tick();
             check(o_redirect&&o_redirect_target==32'ha008&&o_pc==32'ha000,
                   "older late redirect wins simultaneous younger early redirect");
             tick();repeat(3)tick();
@@ -347,9 +347,11 @@ module decode_tb;
         // An older exception flush supersedes an early direct redirect and
         // its held owner, without admitting any target record.
         i_ready=0;single(32'he1a00000,0);send(32'hea000000,32'hc000);
+        check(!o_redirect,"direct fetch first enters D1");tick();
+        check(o_redirect&&o_redirect_target==32'hc008,"D2 owns redirect before flush");
         i_flush=1;tick();i_flush=0;i_ready=1;repeat(3)tick();
         check(!o_valid&&!o_redirect,"older flush cancels held early redirect owner");
-        // The shortcut's three-operand PC sum must wrap at 32 bits, with
+        // The direct branch PC sum must wrap at 32 bits, with
         // signed offsets and either Thumb word lane. Reference ordinary +.
         begin
             logic [31:0] state,pc,ins,expected;
@@ -363,12 +365,12 @@ module decode_tb;
                 expected=pc+32'd8+{{6{ins[23]}},ins[23:0],2'b0};
                 events=redirects;send(ins,pc);receive();
                 check(o_branch_target==expected&&last_target==expected&&redirects==events+1,
-                      "ARM shortcut signed sum and wrap");tick();
+                      "ARM branch signed sum and wrap");tick();
                 half_ins={5'b11100,state[10:0]};pc=pc|{30'd0,state[11],1'b0};
                 expected=pc+32'd4+{{20{half_ins[10]}},half_ins[10:0],1'b0};
                 events=redirects;send(pc[1]?{half_ins,16'h46c0}:{16'h46c0,half_ins},pc,1);receive();
                 check(o_branch_target==expected&&last_target==expected&&last_thumb&&redirects==events+1,
-                      "Thumb shortcut signed sum, lane and wrap");tick();
+                      "Thumb branch signed sum, lane and wrap");tick();
             end
         end
         // Full-mask/sparse lists across addressing modes and bank selections.

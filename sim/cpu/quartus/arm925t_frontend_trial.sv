@@ -36,7 +36,7 @@ module cpu_trial (
         .i_fill_pending(control[184]), .i_fill_done(control[185]), .i_fill_fault(control[186]),
         .i_ready(control[187]),
         .o_address_nxt(address_next), .o_address_check(address_check), .o_address(address),
-        .o_request(request), .o_stall(stall), .o_valid(valid), .o_pc(pc), .o_direct(),.o_word(word_data),
+        .o_request(request), .o_stall(stall), .o_valid(valid), .o_pc(pc), .o_word(word_data),
         .o_thumb(thumb), .o_fault(fault), .o_predicted(predicted), .o_pred_hit(pred_hit),
         .o_pred_target(pred_target), .o_pred_state(pred_state), .o_pred_kind(pred_kind),
         .o_ras_pointer(ras_pointer), .o_ras_count(ras_count)

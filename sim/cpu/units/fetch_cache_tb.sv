@@ -27,7 +27,7 @@ module fetch_cache_tb;
         .i_fill_pending(fill_pending),.i_fill_done(fill_done),.i_fill_fault(fill_fault),
         .o_address_nxt(addr_next),.o_address_check(addr_check),.o_address(addr),
         .o_request(request),.o_stall(stall),.i_ready(ready),.o_valid(valid),
-        .o_pc(pc),.o_direct(),.o_word(word_data),.o_fault(fault),.o_predicted(predicted),.o_pred_target(pred_target)
+        .o_pc(pc),.o_word(word_data),.o_fault(fault),.o_predicted(predicted),.o_pred_target(pred_target)
     );
     arm925t_icache #(.CACHE_SIZE(16384),.WAYS(2),.CACHE_LINE(16)) cache (
         .i_clk(clk),.i_reset(reset),.i_walk_ok(1'b1),.i_stall(stall),.i_address_check(addr_check),

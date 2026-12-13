@@ -91,7 +91,6 @@ module arm925t_front_decode #(
     logic [2:0] o_held;
     assign o_ahead=f_queued+{1'b0,o_held};
     logic f_valid,f_thumb,f_fault,f_predicted,f_hit;
-    logic f_direct;
     logic [31:0] f_pc,f_word,f_target;
     logic [1:0] f_state,f_kind;
     logic [2:0] f_pointer;
@@ -112,12 +111,12 @@ module arm925t_front_decode #(
         .i_fill_pending(i_fill_pending),.i_fill_done(i_fill_done),.i_fill_fault(i_fill_fault),
         .o_address_nxt(o_address_nxt),.o_address_check(o_address_check),.o_address(o_address),
         .o_request(o_request),.o_stall(o_stall),.o_dbg_fetch(o_dbg_fetch),.o_queued(f_queued),.i_ready(o_ready),
-        .o_direct(f_direct),.o_valid(f_valid),.o_pc(f_pc),.o_word(f_word),.o_thumb(f_thumb),.o_fault(f_fault),
+        .o_valid(f_valid),.o_pc(f_pc),.o_word(f_word),.o_thumb(f_thumb),.o_fault(f_fault),
         .o_predicted(f_predicted),.o_pred_hit(f_hit),.o_pred_target(f_target),
         .o_pred_state(f_state),.o_pred_kind(f_kind),.o_ras_pointer(f_pointer),.o_ras_count(f_count)
     );
     arm925t_decode u_decode (
-        .i_fast_branch(f_direct),.i_valid(f_valid),.i_pc(f_pc),.i_word(f_word),.i_thumb(f_thumb),.i_fault(f_fault),
+        .i_valid(f_valid),.i_pc(f_pc),.i_word(f_word),.i_thumb(f_thumb),.i_fault(f_fault),
         .i_predicted(f_predicted),.i_pred_hit(f_hit),.i_pred_target(f_target),
         .i_pred_state(f_state),.i_pred_kind(f_kind),.i_ras_pointer(f_pointer),.i_ras_count(f_count),
         .*
