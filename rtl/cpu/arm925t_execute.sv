@@ -50,7 +50,7 @@ module arm925t_execute  (
     // register it reads; only such a writer needs the accepted hit.
     input logic i_load_trust,i_self_dep,
     input logic [63:0] i_return_select, // Registered background port C.
-    input logic i_return_next_valid,i_return_ready,
+    input logic i_return_ready,
     input logic [5:0] i_return_next_tag,
     input logic [3:0] i_return_s_match,
     input logic [1:0][31:0] i_return_data,
@@ -191,7 +191,7 @@ module arm925t_execute  (
     always_ff @(posedge i_clk) begin
         if(i_reset||i_flush||o_redirect)return_a_match<=0;
         else for(int src=0;src<4;src++)
-            return_a_match[src]<=i_return_next_valid&&i_return_next_tag==
+            return_a_match[src]<=i_return_next_tag==
                 (accept?i_tag[src]:a.tag[src]);
     end
     always_comb for(int src=0;src<4;src++) begin

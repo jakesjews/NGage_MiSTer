@@ -64,7 +64,6 @@ module arm925t_decode  (
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,
     output logic [3:0] o_pending,
-    input logic i_return_next_valid,
     input logic [5:0] i_return_next_tag,
     output logic [3:0] o_return_match,
     // Producer 0's tag; producer 1's matches come from the forwarding-tag
@@ -571,7 +570,7 @@ module arm925t_decode  (
     always_ff @(posedge i_clk) begin
         if(i_reset||i_flush)o_return_match<=0;
         else for(int src=0;src<4;src++)
-            o_return_match[src]<=i_return_next_valid&&i_return_next_tag==
+            o_return_match[src]<=i_return_next_tag==
                 ((!out_valid||i_ready)?d2.tag[src]:issued.tag[src]);
     end
     // Both identities are compared in parallel with completion. Keep the

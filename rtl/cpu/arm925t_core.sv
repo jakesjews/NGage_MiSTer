@@ -354,7 +354,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
     // W_CLASS: W's static completion terms.
-    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial,normal;} w_cls_t;
+    typedef struct packed {logic exc,cp,swp,blkwb,mem_immediate,serial,normal;} w_cls_t;
     /* verilator lint_off UNUSEDSIGNAL */
     function automatic w_cls_t w_cls_of(input record_t r);
         // A replay and the write half of SWP keep the same serial
@@ -371,7 +371,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         w_cls_of.blkwb=r.kind==BLOCK&&r.ins[21];
         // Decode PC-load retirement before W's completion fanout. These
         // predicates belong to the same owner as the other W classes.
-        w_cls_of.pc_load=r.memory&&!r.store&&r.dest[0]==15&&r.kind!=SWP;
         w_cls_of.mem_immediate=r.store||(r.kind!=SWP&&r.dest[0]!=15);
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
@@ -380,7 +379,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire w_cp=w_cls.cp;
     wire w_swp=w_cls.swp;
     wire w_blkwb=w_cls.blkwb;
-    wire w_pc_load=w_cls.pc_load;
     wire w_mem_immediate=w_cls.mem_immediate;
     typedef enum logic [3:0] {RUN,HOLD,RELOAD0,RELOAD1,RETRY0,RETRY1,
         LOAD_RETURN,SWAP0,SWAP1,RESTORE,ABORT} memory_state_t;
@@ -424,6 +422,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire scalar_replay=1'b0; // Retain consumers; scalar completion never flushes independent work.
     (* dont_retime *) logic [31:0] return_data;
     logic return_next_valid,return_ready;
+    (* dont_retime *) logic return_valid;
     logic [3:0] d_return_match;
     logic [1:0][31:0] operand_return_data;
     logic [1:0] forward_load;
@@ -432,10 +431,13 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign return_next_valid=wb_complete&&w.memory&&w.load_writer&&!wb_exception;
     // The accepting edge can install a miss lock. Test the registered
     // return owner after that edge; never qualify it with the old lock.
-    // Only this one ready bit fans out to the eight registered matches.
-    assign return_ready=!i_dc_lock_return;
+    // Compare tags unconditionally in decode and execute. Capture
+    // retirement once beside the return data, then qualify all eight
+    // matches with that bit and the lock for the same owner.
+    assign return_ready=return_valid&&!i_dc_lock_return;
     assign operand_return_data={i_dc_reg_dat,return_data};
     always_ff @(posedge i_clk) begin
+        return_valid<=!i_reset&&return_next_valid;
         return_data<=load_data;
     end
     (* dont_retime *) logic swap_write,cp_seen,cp_finished;
@@ -510,7 +512,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // No cache response belongs to either reserved younger record here.
     // Resume them directly; the two RAM-lookup reload clocks serve memory
     // records only. This decision updates registered capacity, never issue.
-    wire quick_reload=memory_state==HOLD&&done&&
+    // A registered PC return, like a completed hold, can skip the
+    // RAM restart when neither of the two saved records uses memory.
+    wire resume_pair=memory_state==HOLD||memory_state==LOAD_RETURN;
+    wire quick_reload=resume_pair&&done&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
     assign early_tag={a_a_dest,d_dest};
     assign early_valid={a_a_write&{2{a_a_valid&&!a_a_can_finish}},a_s_write}&
@@ -548,19 +553,24 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // and apply cancellation only at retirement. The actual D-cache
     // strobes are still suppressed on a flush.
     wire ack_early=request_live&&i_data_ack_fast;
-    wire w_response=late_done ? !late_err2 : ack_early;
-    wire w_failed=late_done ? late_err : ack_early&&i_data_err_fast;
-    wire w_repair=w_failed&&w_blkwb;
-    wire w_run=(memory_state==RUN||memory_state==HOLD)&&
-        (!w.memory||(w_response&&(w_failed||w_mem_immediate||fast_pc_hit)));
+    wire w_run=memory_state==RUN||memory_state==HOLD;
     wire w_resume=memory_state==LOAD_RETURN&&!w_locked&&!w_swp;
-    wire w_ready=!w_repair&&(memory_state==ABORT||
+    wire w_no_bus=memory_state==ABORT||
         (w_exception&&!i_dc_lock_any)||(!w_exception&&w_cp&&cp_finished)||
-        (w_cls.normal&&(w_run||w_resume)));
+        (w_cls.normal&&((w_run&&!w.memory)||w_resume));
+    wire w_bus=w_cls.normal&&w_run&&w.memory;
+    // For a live request precompute both outcomes of the cache's
+    // fast ACK. A saved response always wins, including a retry.
+    // A faulting block with write-back restores its base first.
+    (* keep *) wire w_on_ack=!(i_data_err_fast&&w_blkwb)&&
+        (w_no_bus||(w_bus&&(i_data_err_fast||w_mem_immediate)));
+    (* keep *) wire w_on_late=!(late_err&&w_blkwb)&&
+        (w_no_bus||(w_bus&&!late_err2&&(late_err||w_mem_immediate)));
+    wire w_ready=late_done ? w_on_late : ack_early ? w_on_ack : w_no_bus;
     // On a flush both consumer stages are killed and all forwarding
     // enables are cleared below. Their index selection can be speculative.
     wire done_forward=!w.valid||w_ready;
-    wire quick_forward=memory_state==HOLD&&done_forward&&
+    wire quick_forward=resume_pair&&done_forward&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
     // synthesis translate_off
     logic reference_complete;
@@ -572,7 +582,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             else if(w_cp)reference_complete=cp_finished;
             else if(memory_state==LOAD_RETURN)reference_complete=!w_locked&&!w_swp;
             else if(memory_state==RUN||memory_state==HOLD)
-                reference_complete=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate||fast_pc_hit));
+                reference_complete=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate));
         end
         // Restore Rn on an aborting block before the exception writes ABT LR.
         if(request_done&&resp_err&&w_blkwb)reference_complete=0;
@@ -586,10 +596,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     logic [1:0][1:0][5:0] advance_tag;
     (* keep, maxfan = 32 *) wire forward_advance=(memory_state==RUN&&done_forward)||memory_state==RELOAD1||quick_forward;
-    assign advance_tag={m.dest,(memory_state==RELOAD1||memory_state==HOLD)?skid.dest:input_record.dest};
+    assign advance_tag={m.dest,(memory_state==RELOAD1||resume_pair)?skid.dest:input_record.dest};
     // Prepare the advancing M owner independently of W's completion.
     // With no advance, M stays and at most W is removed.
-    wire use_skid=memory_state==RELOAD1||memory_state==HOLD;
+    wire use_skid=memory_state==RELOAD1||resume_pair;
     // Prepare forwarding for both outcomes of the ARM condition.
     // A failed predicate advances the previous M owner into W just
     // like a pass, but contributes no producer in M. A skid record
@@ -603,8 +613,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire [1:0] possible_write=use_skid ?
         skid.writes|{1'b0,skid.load_writer} : {a_updates_base,a_writes_result||a_reads_memory};
     wire advance_m_load=advance_live&&possible_load;
-    wire drop_w=done_forward&&((memory_state==HOLD&&!quick_forward)||memory_state==ABORT||
-        (memory_state==LOAD_RETURN&&!w_locked&&w.kind!=SWP));
+    wire drop_w=done_forward&&((resume_pair&&!quick_forward)||memory_state==ABORT);
     assign forward_load=wb_flush ? 2'b0 : forward_advance ? {m.load_writer,advance_m_load} :
         {w.load_writer&&!drop_w,m.load_writer};
     // synthesis translate_off
@@ -693,6 +702,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
                 RETRY1:memory_state_next=HOLD;
                 LOAD_RETURN:if(!w_locked)begin
                     if(w.kind==SWP)begin w_next.store=1;w_next.ld=w_next.load_writer;w_cls_next.mem_immediate=1;memory_state_next=SWAP0;end
+                    else if(quick_reload)begin w_next=m;w_cls_next=w_cls_of(m);m_next=skid;skid_next.valid=0;skid_next.writes=0;skid_next.load_writer=0;memory_state_next=RUN;end
                     else if(done)begin w_next.valid=0;w_next.writes=0;w_next.load_writer=0;memory_state_next=RELOAD0;end
                 end
                 SWAP0:memory_state_next=SWAP1;
@@ -824,10 +834,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         late_done<=!i_reset&&request&&(i_data_wb_ack||i_data_wb_err)&&!i_data_ack_fast;
         late_err<=i_data_wb_err;late_err2<=i_dcache_err2;late_dat<=i_data_wb_dat;
     end
-    // A first-pass PC hit is already permission-qualified and formatted in
-    // the M/W short-response register. Retire it once here; W's registered
-    // recovery owns any redirect. Miss/hold/retry/SWP still use LOAD_RETURN.
-    wire fast_pc_hit=w_pc_load&&i_data_short_hit&&!w_waited;
     // WALK_GATE. The I-TLB's tables are walked only for a fetch that is
     // the next instruction to execute: nothing in the fetch queue, in
     // decode, in A, M, the skid record or W (a redirect comes in the clock
@@ -863,12 +869,18 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_ff @(posedge i_clk)
         if(i_reset||!back_empty||f_ahead==4'd0)walk_wait<=0;
         else if(walk_wait!=8'hFF)walk_wait<=walk_wait+1'b1;
-    assign defer_load=request_done&&!retry&&!resp_err&&!w.store&&((w.dest[0]==15&&!fast_pc_hit)||w.kind==SWP);
-    assign load_data=(memory_state==LOAD_RETURN||swap_write)?saved_load:fast_pc_hit?i_data_short_data:resp_dat;
-    // A retiring PC load either owns its saved deferred word or is a
-    // first-pass short hit. The live slow-response formatter is never
-    // consumed by a retiring redirect; keep it out of the target compare.
-    wire [31:0] pc_load_data=(memory_state==LOAD_RETURN||swap_write)?saved_load:i_data_short_data;
+    // An LDR/LDM into the PC uses LOAD_RETURN for both hits and
+    // misses. Retire the registered target after the fill releases
+    // the destination. No permission or way selection feeds a PC
+    // comparison or chooses whether W can advance on the first hit.
+    assign defer_load=request_done&&!retry&&!resp_err&&!w.store&&(w.dest[0]==15||w.kind==SWP);
+    assign load_data=(memory_state==LOAD_RETURN||swap_write)?saved_load:resp_dat;
+    // synthesis translate_off
+    always @(posedge i_clk)
+        if(!i_reset&&wb_complete&&w.memory&&!w.store&&w.dest[0]==15&&!wb_exception)
+            assert (memory_state==LOAD_RETURN&&!w_locked)
+                else $fatal(1,"Retired a PC load before its target was captured");
+    // synthesis translate_on
     // Raw write-port class follows the W owner, independently of its
     // eventual completion. A data abort is the only late class override.
     // Architectural write enable, CPSR/exception control and trace remain
@@ -888,18 +900,16 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign rf_class=memory_state==RESTORE?6'd0:{rf_static_class,(memory_state==ABORT)||(request_done&&resp_err)};
     assign wb_restore=memory_state==RESTORE;
     // REDIRECT_EQ: the return target's upper 30 bits against the prediction,
-    // once per source, in parallel; the load-word select then picks one bit.
-    logic [3:0] target_hi_eq;
+    // one compare per registered source, then select the matching bit.
+    logic [2:0] target_hi_eq;
     logic target_mismatch;
     logic target_raw_bit1;
     always_comb begin
         target_hi_eq[0]=w.pred_target[31:2]==saved_load[31:2];
-        target_hi_eq[1]=w.pred_target[31:2]==i_data_short_data[31:2];
-        target_hi_eq[2]=w.pred_target[31:2]==w.result[1][31:2];
-        target_hi_eq[3]=w.pred_target[31:2]==w.result[0][31:2];
+        target_hi_eq[1]=w.pred_target[31:2]==w.result[1][31:2];
+        target_hi_eq[2]=w.pred_target[31:2]==w.result[0][31:2];
     end
-    wire [1:0] target_source=!w.memory?(w.kind==SUFFIX?2'd2:2'd3):
-        (memory_state==LOAD_RETURN||swap_write)?2'd0:2'd1;
+    wire [1:0] target_source=w.memory ? 2'd0 : w.kind==SUFFIX ? 2'd1 : 2'd2;
     always_comb begin
         wb_complete=w.valid&&!wb_flush&&w_ready;
         done=!w.valid||wb_complete;
@@ -934,7 +944,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         if(wb_exception)wb_flags=w.flags;
         if(wb_restore)begin wb_tag0=w.dest[1];wb_data0=w.original_base;wb_pair=0;wb_flags=w.flags;end
         return_event=w.pass&&(w.pc_write||(w.memory&&!w.store&&w.dest[0]==15));
-        return_target=w.memory?pc_load_data:w.kind==SUFFIX?w.result[1]:w.result[0];
+        return_target=w.memory?saved_load:w.kind==SUFFIX?w.result[1]:w.result[0];
         target_raw_bit1=return_target[1];
         return_thumb=wb_flags[5];
         if(w.memory&&w.dest[0]==15&&!l4_enable)return_thumb=return_target[0];
@@ -1036,7 +1046,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_forward_load({possible_load,m.load_writer}),.i_advance_live(advance_live),
         .i_forward_drop(drop_w),.i_forward_new(possible_write),
         .o_forward_grant(d_forward_grant),.i_forward_write(mw_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
-        .i_return_next_valid(return_next_valid),.i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
+        .i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
         .i_reset(i_reset),
         .i_flush(wb_flush||a_redirect),
         .i_serial_continue(a_serial_continue||w_serial_continue),
@@ -1128,7 +1138,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_load_owner({w.load_writer,m.load_writer}),.i_next_load_owner(forward_load),
         .i_load_hit(w_hit_candidate&&i_data_short_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
         .i_return_select(i_dc_reg_idx),.i_return_data(operand_return_data),
-        .i_return_next_valid(return_next_valid),.i_return_next_tag(w.dest[0]),
+        .i_return_next_tag(w.dest[0]),
         .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_advance_tag(advance_tag),.i_next_advance(forward_advance),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
         .i_advance_skid(use_skid),.i_next_write(mw_write),.i_next_write_hold(mw_write),
