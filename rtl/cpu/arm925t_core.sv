@@ -327,7 +327,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     typedef struct packed {
         logic valid,pass,thumb,fault,first,last,memory,store,pc_write,predicted;
         logic irq,fiq,align_fault,user_access,load_writer;
-        logic [31:0] pc,ins,flags,next_flags,address,fcse_address,store_data,original_base;
+        logic [31:0] pc,ins,flags,address,fcse_address,store_data,original_base;
+        logic [3:0] nzcv;
         logic [31:0] psr_source,saved_psr,next_pc,pred_target,resolved_target;
         logic resolved_thumb;
         logic [5:0] spsr_tag;
@@ -382,7 +383,19 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire w_mem_immediate=w_cls.mem_immediate;
     typedef enum logic [3:0] {RUN,HOLD,RELOAD0,RELOAD1,RETRY0,RETRY1,
         LOAD_RETURN,SWAP0,SWAP1,RESTORE,ABORT} memory_state_t;
-    (* dont_retime *) record_t m,w,skid;
+    (* dont_retime *) record_t m_ff,w,skid_ff;
+    record_t m,skid;
+    logic m_from_a,skid_from_a;
+    // The finishing instruction already writes the ALU flags register.
+    // Use its output for the first cycle in M or skid. A held record
+    // saves those flags on the next edge, before A can replace them.
+    // The zero test no longer feeds the two memory-stage input muxes.
+    always_comb begin
+        m=m_ff;
+        skid=skid_ff;
+        if(m_from_a)m.nzcv=a_flags;
+        if(skid_from_a)skid.nzcv=a_flags;
+    end
     record_t input_record;
     /* verilator lint_off UNUSEDSIGNAL */
     /* verilator lint_on UNUSEDSIGNAL */
@@ -672,7 +685,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         input_record.pc=a_pc;input_record.ins=a_instruction;input_record.kind=a_kind;
         input_record.pass=a_condition_pass;input_record.thumb=a_thumb;input_record.fault=a_fault;
         input_record.first=a_first;input_record.last=a_last;input_record.pc_write=a_pc_write;
-        input_record.flags=a_cpsr;input_record.next_flags=a_cpsr_next;
+        input_record.flags=a_cpsr;input_record.nzcv=0;
         input_record.dest=a_dest;input_record.result=a_result;
         input_record.writes=a_write&{2{input_record.valid}};
         input_record.load_writer=(a_memory&&!a_store||(a_kind==CP&&a_instruction[20]&&a_condition_pass))&&a_dest[0]!=15&&input_record.valid;
@@ -949,7 +962,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         wb_valid=(wb_complete&&w.pass&&!wb_exception)||wb_restore;
         wb_cfail=wb_complete&&!w.pass&&!wb_exception;
         wb_last=w.last&&!wb_restore;
-        wb_flags=w.next_flags;wb_tag0=w.writes[0]?w.dest[0]:6'd16;
+        wb_flags={w.nzcv,w.flags[27:0]};wb_tag0=w.writes[0]?w.dest[0]:6'd16;
         wb_data0=w.result[0];wb_tag1=w.dest[1];wb_data1=w.result[1];wb_pair=w.writes[1];
         psr_mask={{8{w.ins[19]}},{8{w.ins[18]}},{8{w.ins[17]}},{8{w.ins[16]}}}&32'hf00000ff;
         if(!w.ins[22])begin psr_mask[5]=0;if(w.flags[4:0]==5'h10)psr_mask[27:0]=0;end
@@ -986,7 +999,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
     always_ff @(posedge i_clk)begin
         if(i_reset)begin
-            m<='0;w<='0;skid<='0;memory_state<=RUN;saved_load<=0;swap_write<=0;w_cls<=0;
+            m_ff<='0;w<='0;skid_ff<='0;m_from_a<=0;skid_from_a<=0;memory_state<=RUN;saved_load<=0;swap_write<=0;w_cls<=0;
             w_waited<=0;w_hit_candidate<=0;
             wb_flush<=0;wb_target<=RESET_VECTOR;wb_thumb<=0;predictor_clear<=0;
             wb_repair_pointer<=0;wb_repair_count<=0;wb_repair_action<=0;wb_repair_link<=0;
@@ -1022,7 +1035,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             if((memory_state==RUN&&done)||memory_state==RELOAD1||quick_reload)begin
                 w_waited<=0;
             end
-            m<=m_next;w<=w_next;skid<=skid_next;memory_state<=memory_state_next;w_cls<=w_cls_next;
+            m_from_a<=memory_state==RUN&&done;
+            skid_from_a<=memory_state==RUN&&!done;
+            m_ff<=m_next;w<=w_next;skid_ff<=skid_next;memory_state<=memory_state_next;w_cls<=w_cls_next;
             if(memory_state==LOAD_RETURN&&!w_locked&&w.kind==SWP)swap_write<=1;
             if(defer_load)saved_load<=resp_dat;
             if(wb_flush)begin w_waited<=0;swap_write<=0;cp_seen<=0;cp_finished<=0;end
@@ -1032,6 +1047,18 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
         end
     end
+    // synthesis translate_off
+    logic [31:0] expected_cpsr;
+    always @(posedge i_clk) begin
+        if(!i_reset)begin
+            if(m_from_a&&m.valid)
+                assert ({m.nzcv,m.flags[27:0]}==expected_cpsr) else $fatal(1,"M lost A flags");
+            if(skid_from_a&&skid.valid)
+                assert ({skid.nzcv,skid.flags[27:0]}==expected_cpsr) else $fatal(1,"Skid lost A flags");
+        end
+        expected_cpsr<=a_cpsr_next;
+    end
+    // synthesis translate_on
     assign o_dbg_wb_valid=wb_valid;assign o_dbg_wb_dvalid=wb_cfail;
     assign o_dbg_wb_uop_last=wb_last;assign o_dbg_wb_dabt={1'b0,wb_dabt};
     assign o_dbg_wb_pabt=wb_pabt;assign o_dbg_wb_fiq=wb_fiq;assign o_dbg_wb_irq=wb_irq;
@@ -1046,7 +1073,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire [31:0] load_value=load_data;
     wire unused=&{1'b0,1'b1,BP_ENTRIES,FIFO_DEPTH,RAS_DEPTH,CP,UND,SWI,MRS,BR,PREFIX,MUL,MULL,
         i_instr_data_early,i_instr_hit,cp_seen,d_ready,d_raw,d_mode,d_reg_count,d_transfer_reg,d_pred_kind,
-        a_flags,a_write_flags,a_store,a_btb_kind,a_predicted,a_psr_source,a_saved_psr,a_spsr_tag,
+        a_cpsr_next,a_flags,a_write_flags,a_store,a_btb_kind,a_predicted,a_psr_source,a_saved_psr,a_spsr_tag,
         d_early,data_pc8,pc,ins,ex_result,load_capture,load_commit,load_value};
 
     // A first-clock W short hit is trusted as a load that completes now.

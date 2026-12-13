@@ -1802,23 +1802,23 @@ module arm925t_core (
 	localparam [3:0] MUL = 13;
 	localparam [3:0] MULL = 14;
 	function automatic ld_of;
-		input reg [541:0] r;
-		ld_of = (r[535] && !r[534]) || r[527];
+		input reg [513:0] r;
+		ld_of = (r[507] && !r[506]) || r[499];
 	endfunction
 	function automatic sp_of;
-		input reg [541:0] r;
-		sp_of = ((r[8-:4] == MEM) || ((r[8-:4] == BLOCK) && r[536])) && (r[92+:6] != 15);
+		input reg [513:0] r;
+		sp_of = ((r[8-:4] == MEM) || ((r[8-:4] == BLOCK) && r[508])) && (r[92+:6] != 15);
 	endfunction
 	function automatic [6:0] w_cls_of;
-		input reg [541:0] r;
+		input reg [513:0] r;
 		begin
-			w_cls_of[1] = ((((((((r[8-:4] == CP) && (!r[483] || (r[482:479] == 7))) || ((r[8-:4] == MSR) && (r[485] || (((r[540] && r[479]) && (r[435:431] != 5'h10)) && (r[243:239] != r[435:431]))))) || (r[8-:4] == SWP)) || (r[8-:4] == SWI)) || (r[8-:4] == UND)) || r[538]) || (((r[8-:4] == DP) && r[483]) && (r[92+:6] == 15))) || (((((r[8-:4] == BLOCK) && r[485]) && r[483]) && r[478]) && r[536]);
-			w_cls_of[6] = ((r[538] || r[531]) || r[530]) || (r[540] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
-			w_cls_of[5] = r[540] && (r[8-:4] == CP);
+			w_cls_of[1] = ((((((((r[8-:4] == CP) && (!r[455] || (r[454:451] == 7))) || ((r[8-:4] == MSR) && (r[457] || (((r[512] && r[451]) && (r[407:403] != 5'h10)) && (r[243:239] != r[407:403]))))) || (r[8-:4] == SWP)) || (r[8-:4] == SWI)) || (r[8-:4] == UND)) || r[510]) || (((r[8-:4] == DP) && r[455]) && (r[92+:6] == 15))) || (((((r[8-:4] == BLOCK) && r[457]) && r[455]) && r[450]) && r[508]);
+			w_cls_of[6] = ((r[510] || r[503]) || r[502]) || (r[512] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
+			w_cls_of[5] = r[512] && (r[8-:4] == CP);
 			w_cls_of[0] = !w_cls_of[6] && !w_cls_of[5];
 			w_cls_of[4] = r[8-:4] == SWP;
-			w_cls_of[3] = (r[8-:4] == BLOCK) && r[484];
-			w_cls_of[2] = r[534] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
+			w_cls_of[3] = (r[8-:4] == BLOCK) && r[456];
+			w_cls_of[2] = r[506] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
 		end
 	endfunction
 	(* dont_retime *) reg [6:0] w_cls;
@@ -1827,14 +1827,28 @@ module arm925t_core (
 	wire w_swp = w_cls[4];
 	wire w_blkwb = w_cls[3];
 	wire w_mem_immediate = w_cls[2];
-	(* dont_retime *) reg [541:0] m;
-	(* dont_retime *) reg [541:0] w;
-	(* dont_retime *) reg [541:0] skid;
-	reg [541:0] input_record;
-	reg [541:0] m_next;
-	reg [541:0] w_next;
-	reg [541:0] skid_next;
-	reg [541:0] next_check_record;
+	(* dont_retime *) reg [513:0] m_ff;
+	(* dont_retime *) reg [513:0] w;
+	(* dont_retime *) reg [513:0] skid_ff;
+	reg [513:0] m;
+	reg [513:0] skid;
+	reg m_from_a;
+	reg skid_from_a;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		m = m_ff;
+		skid = skid_ff;
+		if (m_from_a)
+			m[274-:4] = a_flags;
+		if (skid_from_a)
+			skid[274-:4] = a_flags;
+	end
+	reg [513:0] input_record;
+	reg [513:0] m_next;
+	reg [513:0] w_next;
+	reg [513:0] skid_next;
+	reg [513:0] next_check_record;
 	reg [3:0] memory_state_next;
 	(* dont_retime *) reg [45:0] check_ff;
 	(* dont_retime, maxfan = 32 *) reg request_live;
@@ -1855,7 +1869,7 @@ module arm925t_core (
 	assign o_dc_lock_owner_advance = m[92+:6];
 	reg done;
 	wire resume_pair = (memory_state == 4'd1) || (memory_state == 4'd6);
-	wire quick_reload = ((resume_pair && done) && !(m[541] && m[535])) && !(skid[541] && skid[535]);
+	wire quick_reload = ((resume_pair && done) && !(m[513] && m[507])) && !(skid[513] && skid[507]);
 	assign o_dc_lock_owner_move = (((memory_state == 4'd0) && done) || (memory_state == 4'd3)) || quick_reload;
 	wire w_return = i_dc_returning && (w[92+:6] == i_dc_lock_tag);
 	wire scalar_replay = 1'b0;
@@ -1868,7 +1882,7 @@ module arm925t_core (
 	wire [1:0] forward_load;
 	reg wb_complete;
 	reg wb_exception;
-	assign return_next_valid = ((wb_complete && w[535]) && w[527]) && !wb_exception;
+	assign return_next_valid = ((wb_complete && w[507]) && w[499]) && !wb_exception;
 	assign return_ready = return_valid && !i_dc_lock_return;
 	assign operand_return_data = {i_dc_reg_dat, return_data};
 	wire [31:0] load_data;
@@ -1933,12 +1947,12 @@ module arm925t_core (
 	wire retry;
 	wire defer_load;
 	reg link_written;
-	wire load_call = ((((link_written && (w[8-:4] == MEM)) && w[535]) && !w[534]) && (w[92+:6] == 15)) && !w[539];
+	wire load_call = ((((link_written && (w[8-:4] == MEM)) && w[507]) && !w[506]) && (w[92+:6] == 15)) && !w[511];
 	always @(posedge i_clk)
 		if (i_reset || wb_flush)
 			link_written <= 0;
 		else if (wb_complete)
-			link_written <= (!w[539] && w[540]) && (w[490:463] == 28'h1a0e00f);
+			link_written <= (!w[511] && w[512]) && (w[462:435] == 28'h1a0e00f);
 	wire backend_ready;
 	wire wb_restore;
 	reg return_event;
@@ -1974,7 +1988,7 @@ module arm925t_core (
 	wire cp_request;
 	wire a_serial_continue;
 	(* dont_retime *) reg w_serial_continue;
-	wire cp_read = ((w[8-:4] == CP) && w[483]) && (w[482:479] != 7);
+	wire cp_read = ((w[8-:4] == CP) && w[455]) && (w[454:451] != 7);
 	wire [31:0] vector_base = (hivecs ? 32'hffff0000 : 32'd0);
 	function automatic [31:0] fcse;
 		input reg [31:0] address;
@@ -1990,29 +2004,29 @@ module arm925t_core (
 	always @(posedge i_clk)
 		if (d_valid && a_execute_ready)
 			a_spec <= d_spec;
-	assign load_valid = {skid[541] && skid[1], w[541] && w[1], m[541] && m[1], 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
+	assign load_valid = {skid[513] && skid[1], w[513] && w[1], m[513] && m[1], 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
 	assign load_speculate = {skid[0], w[0], m[0], 1'b0, a_spec, d_spec};
 	assign mw_tag = {w[103-:12], m[103-:12]};
 	assign mw_value[0+:64] = m[91-:64];
-	assign mw_value[64+:64] = {w[60+:32], (w[527] ? i_data_short_data : w[28+:32])};
-	assign mw_write[0+:2] = m[27-:2] | {1'b0, m[527]};
-	assign mw_write[2+:2] = w[27-:2] | {1'b0, w[527]};
+	assign mw_value[64+:64] = {w[60+:32], (w[499] ? i_data_short_data : w[28+:32])};
+	assign mw_write[0+:2] = m[27-:2] | {1'b0, m[499]};
+	assign mw_write[2+:2] = w[27-:2] | {1'b0, w[499]};
 	wire ack_early = request_live && i_data_ack_fast;
 	wire w_run = (memory_state == 4'd0) || (memory_state == 4'd1);
 	wire w_resume = ((memory_state == 4'd6) && !w_locked) && !w_swp;
-	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[535]) || w_resume));
-	wire w_bus = (w_cls[0] && w_run) && w[535];
+	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[507]) || w_resume));
+	wire w_bus = (w_cls[0] && w_run) && w[507];
 	(* keep *) wire w_on_ack = !(i_data_err_fast && w_blkwb) && (w_no_bus || (w_bus && (i_data_err_fast || w_mem_immediate)));
 	(* keep *) wire w_on_late = !(late_err && w_blkwb) && (w_no_bus || ((w_bus && !late_err2) && (late_err || w_mem_immediate)));
 	wire w_ready = (late_done ? w_on_late : (ack_early ? w_on_ack : w_no_bus));
-	wire done_forward = !w[541] || w_ready;
-	wire quick_forward = ((resume_pair && done_forward) && !(m[541] && m[535])) && !(skid[541] && skid[535]);
+	wire done_forward = !w[513] || w_ready;
+	wire quick_forward = ((resume_pair && done_forward) && !(m[513] && m[507])) && !(skid[513] && skid[507]);
 	reg reference_complete;
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		reference_complete = 0;
-		if (w[541] && !wb_flush) begin
+		if (w[513] && !wb_flush) begin
 			if (memory_state == 4'd10)
 				reference_complete = 1;
 			else if (w_exception)
@@ -2022,7 +2036,7 @@ module arm925t_core (
 			else if (memory_state == 4'd6)
 				reference_complete = !w_locked && !w_swp;
 			else if ((memory_state == 4'd0) || (memory_state == 4'd1))
-				reference_complete = !w[535] || ((request_done && !retry) && (resp_err || w_mem_immediate));
+				reference_complete = !w[507] || ((request_done && !retry) && (resp_err || w_mem_immediate));
 		end
 		if ((request_done && resp_err) && w_blkwb)
 			reference_complete = 0;
@@ -2049,11 +2063,11 @@ module arm925t_core (
 			;
 	wire advance_offer = use_skid || (a_a_can_finish && a_condition_pass);
 	wire advance_live = use_skid || ((a_valid && backend_ready) && a_condition_pass);
-	wire possible_load = (use_skid ? skid[527] : a_reads_memory);
-	wire [1:0] possible_write = (use_skid ? skid[27-:2] | {1'b0, skid[527]} : {a_updates_base, a_writes_result || a_reads_memory});
+	wire possible_load = (use_skid ? skid[499] : a_reads_memory);
+	wire [1:0] possible_write = (use_skid ? skid[27-:2] | {1'b0, skid[499]} : {a_updates_base, a_writes_result || a_reads_memory});
 	wire advance_m_load = advance_live && possible_load;
 	wire drop_w = done_forward && ((resume_pair && !quick_forward) || (memory_state == 4'd10));
-	assign forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[527], advance_m_load} : {w[527] && !drop_w, m[527]}));
+	assign forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[499], advance_m_load} : {w[499] && !drop_w, m[499]}));
 	wire [1:0] advance_m_write = {2 {advance_live}} & possible_write;
 	always @(posedge i_clk)
 		if (!i_reset)
@@ -2070,39 +2084,39 @@ module arm925t_core (
 	assign train_hit = (w_train ? w_train_hit : a_btb_hit);
 	assign train_state = (w_train ? w_train_state : a_btb_state);
 	assign train_kind = (w_train ? w_train_kind : a_btb_kind);
-	always @(input_record or input_record or a_kind or a_data_address[0] or align_en or a_data_address[1] or a_data_address[1:0] or a_data_address[0] or align_en or a_store_data[15:0] or a_data_address[1] or a_instruction[6:5] or a_instruction[27:26] or a_kind or a_store_data[7:0] or a_data_address[1:0] or a_instruction[22] or a_kind or a_instruction[22] or a_instruction[27:26] or a_kind or a_instruction[21] or a_instruction[24] or a_kind or a_data_address[1:0] or align_en or a_data_address[1:0] or a_cpsr[6] or i_fiq or a_first or a_cpsr[7] or i_irq or a_first or a_record_pred_state or a_record_pred_hit or a_record_count or a_record_pointer or a_record_thumb or a_redirect_target or a_prediction_target or a_predicted or a_next_pc or a_spsr_tag or a_saved_psr or a_psr_source or a_original_base or a_store_data or a_data_address or o_pid[6:0] or a_data_address or a_kind or a_store or a_memory or a_dest[6+:6] or a_dest[0+:6] or input_record[527] or a_kind or input_record[541] or a_dest[0+:6] or a_condition_pass or a_instruction[20] or a_kind or a_store or a_memory or input_record[541] or a_write or a_result or a_dest or a_cpsr_next or a_cpsr or a_pc_write or a_last or a_first or a_fault or a_thumb or a_condition_pass or a_kind or a_instruction or a_pc or backend_ready or a_valid or _sv2v_0) begin
+	always @(input_record or input_record or a_kind or a_data_address[0] or align_en or a_data_address[1] or a_data_address[1:0] or a_data_address[0] or align_en or a_store_data[15:0] or a_data_address[1] or a_instruction[6:5] or a_instruction[27:26] or a_kind or a_store_data[7:0] or a_data_address[1:0] or a_instruction[22] or a_kind or a_instruction[22] or a_instruction[27:26] or a_kind or a_instruction[21] or a_instruction[24] or a_kind or a_data_address[1:0] or align_en or a_data_address[1:0] or a_cpsr[6] or i_fiq or a_first or a_cpsr[7] or i_irq or a_first or a_record_pred_state or a_record_pred_hit or a_record_count or a_record_pointer or a_record_thumb or a_redirect_target or a_prediction_target or a_predicted or a_next_pc or a_spsr_tag or a_saved_psr or a_psr_source or a_original_base or a_store_data or a_data_address or o_pid[6:0] or a_data_address or a_kind or a_store or a_memory or a_dest[6+:6] or a_dest[0+:6] or input_record[499] or a_kind or input_record[513] or a_dest[0+:6] or a_condition_pass or a_instruction[20] or a_kind or a_store or a_memory or input_record[513] or a_write or a_result or a_dest or a_cpsr or a_pc_write or a_last or a_first or a_fault or a_thumb or a_condition_pass or a_kind or a_instruction or a_pc or backend_ready or a_valid or _sv2v_0) begin
 		if (_sv2v_0)
 			;
 		input_record = 1'sb0;
-		input_record[541] = a_valid && backend_ready;
-		input_record[526-:32] = a_pc;
-		input_record[494-:32] = a_instruction;
+		input_record[513] = a_valid && backend_ready;
+		input_record[498-:32] = a_pc;
+		input_record[466-:32] = a_instruction;
 		input_record[8-:4] = a_kind;
-		input_record[540] = a_condition_pass;
-		input_record[539] = a_thumb;
-		input_record[538] = a_fault;
-		input_record[537] = a_first;
-		input_record[536] = a_last;
-		input_record[533] = a_pc_write;
-		input_record[462-:32] = a_cpsr;
-		input_record[430-:32] = a_cpsr_next;
+		input_record[512] = a_condition_pass;
+		input_record[511] = a_thumb;
+		input_record[510] = a_fault;
+		input_record[509] = a_first;
+		input_record[508] = a_last;
+		input_record[505] = a_pc_write;
+		input_record[434-:32] = a_cpsr;
+		input_record[274-:4] = 0;
 		input_record[103-:12] = a_dest;
 		input_record[91-:64] = a_result;
-		input_record[27-:2] = a_write & {2 {input_record[541]}};
-		input_record[527] = (((a_memory && !a_store) || (((a_kind == CP) && a_instruction[20]) && a_condition_pass)) && (a_dest[0+:6] != 15)) && input_record[541];
-		if (((a_kind == MEM) && input_record[527]) && (a_dest[0+:6] == a_dest[6+:6]))
+		input_record[27-:2] = a_write & {2 {input_record[513]}};
+		input_record[499] = (((a_memory && !a_store) || (((a_kind == CP) && a_instruction[20]) && a_condition_pass)) && (a_dest[0+:6] != 15)) && input_record[513];
+		if (((a_kind == MEM) && input_record[499]) && (a_dest[0+:6] == a_dest[6+:6]))
 			input_record[27] = 0;
-		input_record[535] = a_memory;
-		input_record[534] = a_store && (a_kind != SWP);
-		input_record[398-:32] = a_data_address;
-		input_record[366-:32] = fcse(a_data_address);
-		input_record[334-:32] = a_store_data;
-		input_record[302-:32] = a_original_base;
+		input_record[507] = a_memory;
+		input_record[506] = a_store && (a_kind != SWP);
+		input_record[402-:32] = a_data_address;
+		input_record[370-:32] = fcse(a_data_address);
+		input_record[338-:32] = a_store_data;
+		input_record[306-:32] = a_original_base;
 		input_record[270-:32] = a_psr_source;
 		input_record[238-:32] = a_saved_psr;
 		input_record[109-:6] = a_spsr_tag;
 		input_record[206-:32] = a_next_pc;
-		input_record[532] = a_predicted;
+		input_record[504] = a_predicted;
 		input_record[174-:32] = a_prediction_target;
 		input_record[142-:32] = a_redirect_target;
 		input_record[110] = a_record_thumb;
@@ -2110,35 +2124,35 @@ module arm925t_core (
 		input_record[12-:4] = a_record_count;
 		input_record[4] = a_record_pred_hit;
 		input_record[3-:2] = a_record_pred_state;
-		input_record[531] = (a_first && i_irq) && !a_cpsr[7];
-		input_record[530] = (a_first && i_fiq) && !a_cpsr[6];
+		input_record[503] = (a_first && i_irq) && !a_cpsr[7];
+		input_record[502] = (a_first && i_fiq) && !a_cpsr[6];
 		input_record[19-:4] = 15;
 		input_record[25-:6] = {a_data_address[1:0], 4'b0000};
-		input_record[529] = align_en && |a_data_address[1:0];
-		input_record[528] = ((a_kind == MEM) && !a_instruction[24]) && a_instruction[21];
+		input_record[501] = align_en && |a_data_address[1:0];
+		input_record[500] = ((a_kind == MEM) && !a_instruction[24]) && a_instruction[21];
 		if ((((a_kind == MEM) && (a_instruction[27:26] == 1)) && a_instruction[22]) || ((a_kind == SWP) && a_instruction[22])) begin
 			input_record[19-:4] = 4'b0001 << a_data_address[1:0];
-			input_record[334-:32] = {4 {a_store_data[7:0]}};
+			input_record[338-:32] = {4 {a_store_data[7:0]}};
 			input_record[22] = 1;
-			input_record[529] = 0;
+			input_record[501] = 0;
 		end
 		else if ((a_kind == MEM) && (a_instruction[27:26] == 0))
 			case (a_instruction[6:5])
 				1: begin
 					input_record[19-:4] = (a_data_address[1] ? 4'b1100 : 4'b0011);
-					input_record[334-:32] = {2 {a_store_data[15:0]}};
+					input_record[338-:32] = {2 {a_store_data[15:0]}};
 					input_record[20] = 1;
-					input_record[529] = align_en && a_data_address[0];
+					input_record[501] = align_en && a_data_address[0];
 				end
 				2: begin
 					input_record[19-:4] = 4'b0001 << a_data_address[1:0];
 					input_record[23] = 1;
-					input_record[529] = 0;
+					input_record[501] = 0;
 				end
 				3: begin
 					input_record[19-:4] = (a_data_address[1] ? 4'b1100 : 4'b0011);
 					input_record[21] = 1;
-					input_record[529] = align_en && a_data_address[0];
+					input_record[501] = align_en && a_data_address[0];
 				end
 				default:
 					;
@@ -2173,15 +2187,15 @@ module arm925t_core (
 						w_next = m;
 						w_cls_next = w_cls_of(m);
 						m_next = skid;
-						skid_next[541] = 0;
+						skid_next[513] = 0;
 						skid_next[27-:2] = 0;
-						skid_next[527] = 0;
+						skid_next[499] = 0;
 						memory_state_next = 4'd0;
 					end
 					else begin
-						w_next[541] = 0;
+						w_next[513] = 0;
 						w_next[27-:2] = 0;
-						w_next[527] = 0;
+						w_next[499] = 0;
 						memory_state_next = 4'd2;
 					end
 				end
@@ -2190,7 +2204,7 @@ module arm925t_core (
 				w_next = m;
 				w_cls_next = w_cls_of(m);
 				m_next = skid;
-				skid_next[541] = 0;
+				skid_next[513] = 0;
 				skid_next[27-:2] = 0;
 				memory_state_next = 4'd0;
 			end
@@ -2199,8 +2213,8 @@ module arm925t_core (
 			4'd6:
 				if (!w_locked) begin
 					if (w[8-:4] == SWP) begin
-						w_next[534] = 1;
-						w_next[1] = w_next[527];
+						w_next[506] = 1;
+						w_next[1] = w_next[499];
 						w_cls_next[2] = 1;
 						memory_state_next = 4'd7;
 					end
@@ -2208,15 +2222,15 @@ module arm925t_core (
 						w_next = m;
 						w_cls_next = w_cls_of(m);
 						m_next = skid;
-						skid_next[541] = 0;
+						skid_next[513] = 0;
 						skid_next[27-:2] = 0;
-						skid_next[527] = 0;
+						skid_next[499] = 0;
 						memory_state_next = 4'd0;
 					end
 					else if (done) begin
-						w_next[541] = 0;
+						w_next[513] = 0;
 						w_next[27-:2] = 0;
-						w_next[527] = 0;
+						w_next[499] = 0;
 						memory_state_next = 4'd2;
 					end
 				end
@@ -2225,29 +2239,29 @@ module arm925t_core (
 			4'd9: memory_state_next = 4'd10;
 			4'd10:
 				if (done) begin
-					w_next[541] = 0;
+					w_next[513] = 0;
 					w_next[27-:2] = 0;
-					w_next[527] = 0;
+					w_next[499] = 0;
 					memory_state_next = 4'd2;
 				end
 			default: memory_state_next = 4'd0;
 		endcase
-		if (retry || ((((fill_ended && !late_done) && w[541]) && w[535]) && ((memory_state == 4'd0) || (memory_state == 4'd1))))
+		if (retry || ((((fill_ended && !late_done) && w[513]) && w[507]) && ((memory_state == 4'd0) || (memory_state == 4'd1))))
 			memory_state_next = 4'd4;
 		if (defer_load)
 			memory_state_next = 4'd6;
 		if ((request_done && resp_err) && w_blkwb)
 			memory_state_next = 4'd9;
 		if (wb_flush) begin
-			m_next[541] = 0;
-			w_next[541] = 0;
-			skid_next[541] = 0;
+			m_next[513] = 0;
+			w_next[513] = 0;
+			skid_next[513] = 0;
 			m_next[27-:2] = 0;
 			w_next[27-:2] = 0;
 			skid_next[27-:2] = 0;
-			m_next[527] = 0;
-			w_next[527] = 0;
-			skid_next[527] = 0;
+			m_next[499] = 0;
+			w_next[499] = 0;
+			skid_next[499] = 0;
 			memory_state_next = 4'd0;
 		end
 	end
@@ -2263,18 +2277,18 @@ module arm925t_core (
 			request_live <= 0;
 		end
 		else begin
-			check_ff[45-:32] <= {next_check_record[366:337], 2'b00};
-			check_ff[13-:5] <= next_check_record[431 + CPSR_MODE:431];
-			check_ff[8] <= next_check_record[528];
+			check_ff[45-:32] <= {next_check_record[370:341], 2'b00};
+			check_ff[13-:5] <= next_check_record[403 + CPSR_MODE:403];
+			check_ff[8] <= next_check_record[500];
 			check_ff[7-:6] <= next_check_record[25-:6];
-			check_ff[1] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && !next_check_record[534];
-			check_ff[0] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && next_check_record[534];
-			request_live <= (((w_next[541] && w_next[535]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
+			check_ff[1] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && !next_check_record[506];
+			check_ff[0] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && next_check_record[506];
+			request_live <= (((w_next[513] && w_next[507]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 		end
-	wire [31:2] lookup_address = (memory_state == 4'd2 ? m[398:369] : (memory_state == 4'd3 ? skid[398:369] : (((((memory_state == 4'd1) || (memory_state == 4'd4)) || (memory_state == 4'd5)) || (memory_state == 4'd7)) || (memory_state == 4'd8) ? w[398:369] : a_data_address[31:2])));
+	wire [31:2] lookup_address = (memory_state == 4'd2 ? m[402:373] : (memory_state == 4'd3 ? skid[402:373] : (((((memory_state == 4'd1) || (memory_state == 4'd4)) || (memory_state == 4'd5)) || (memory_state == 4'd7)) || (memory_state == 4'd8) ? w[402:373] : a_data_address[31:2])));
 	assign o_data_wb_adr_nxt = {(lookup_address[31:25] == 0 ? o_pid[6:0] : lookup_address[31:25]), lookup_address[24:2], 2'b00};
 	assign o_data_wb_adr_check = check_ff[45-:32];
-	assign o_data_wb_adr = {w[366:337], 2'b00};
+	assign o_data_wb_adr = {w[370:341], 2'b00};
 	assign o_data_wb_re_check = check_ff[1] && !wb_flush;
 	assign o_data_wb_we_check = check_ff[0] && !wb_flush;
 	assign o_data_wb_ldfmt_check = check_ff[7-:6];
@@ -2283,12 +2297,12 @@ module arm925t_core (
 	assign o_data_wb_swp = w_swp;
 	assign o_data_wb_cyc = request;
 	assign o_data_wb_stb = request;
-	assign o_data_wb_we = w[534];
-	assign o_data_wb_dat = w[334-:32];
+	assign o_data_wb_we = w[506];
+	assign o_data_wb_dat = w[338-:32];
 	assign o_data_wb_sel = w[19-:4];
-	assign o_data_wb_va = w[398-:32];
+	assign o_data_wb_va = w[402-:32];
 	assign o_data_wb_ldfmt = w[25-:6];
-	assign o_data_wb_align_fault = w[529];
+	assign o_data_wb_align_fault = w[501];
 	assign o_dc_reg_idx_bin = w[92+:6];
 	assign o_data_stall = 0;
 	assign o_instr_wb_adr_nxt = fcse(f_address_nxt);
@@ -2314,16 +2328,16 @@ module arm925t_core (
 	reg [5:0] port3_q;
 	always @(posedge i_clk) port3_q <= rf_next[18+:6];
 	always @(posedge i_clk)
-		if (((!i_reset && cp_request) && !w[483]) && copro_reg_en)
+		if (((!i_reset && cp_request) && !w[455]) && copro_reg_en)
 			;
-	assign cp_request = (((w[541] && w_cp) && !w_exception) && (cp_read || (!i_dc_lock_any && !i_data_fill_busy))) && !wb_flush;
+	assign cp_request = (((w[513] && w_cp) && !w_exception) && (cp_read || (!i_dc_lock_any && !i_data_fill_busy))) && !wb_flush;
 	assign request = (request_live && !late_done) && !wb_flush;
 	reg reference_live;
 	always @(posedge i_clk)
 		if (i_reset)
 			reference_live <= 0;
 		else
-			reference_live <= ((((w_next[541] && w_next[535]) && !(((w_next[538] || w_next[531]) || w_next[530]) || (w_next[540] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
+			reference_live <= ((((w_next[513] && w_next[507]) && !(((w_next[510] || w_next[503]) || w_next[502]) || (w_next[512] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 	wire ack_now = request && i_data_ack_fast;
 	assign request_done = ack_now || late_done;
 	assign resp_err = (late_done ? late_err : ack_now && i_data_err_fast);
@@ -2338,17 +2352,17 @@ module arm925t_core (
 	end
 	wire [3:0] f_ahead;
 	reg [7:0] walk_wait;
-	wire back_empty = ((!a_a_valid && !m[541]) && !skid[541]) && !w[541];
+	wire back_empty = ((!a_a_valid && !m[513]) && !skid[513]) && !w[513];
 	assign o_instr_walk_ok = back_empty && ((f_ahead == 4'd0) || (walk_wait == 8'hff));
 	always @(posedge i_clk)
 		if ((i_reset || !back_empty) || (f_ahead == 4'd0))
 			walk_wait <= 0;
 		else if (walk_wait != 8'hff)
 			walk_wait <= walk_wait + 1'b1;
-	assign defer_load = (((request_done && !retry) && !resp_err) && !w[534]) && ((w[92+:6] == 15) || (w[8-:4] == SWP));
+	assign defer_load = (((request_done && !retry) && !resp_err) && !w[506]) && ((w[92+:6] == 15) || (w[8-:4] == SWP));
 	assign load_data = ((memory_state == 4'd6) || swap_write ? saved_load : resp_dat);
 	always @(posedge i_clk)
-		if (((((!i_reset && wb_complete) && w[535]) && !w[534]) && (w[92+:6] == 15)) && !wb_exception)
+		if (((((!i_reset && wb_complete) && w[507]) && !w[506]) && (w[92+:6] == 15)) && !wb_exception)
 			;
 	(* dont_retime *) reg [5:1] rf_static_class;
 	wire [5:0] rf_class;
@@ -2356,11 +2370,11 @@ module arm925t_core (
 		if (i_reset)
 			rf_static_class <= 0;
 		else begin
-			rf_static_class[1] <= w_next[541] && w_next[530];
-			rf_static_class[2] <= w_next[541] && w_next[531];
-			rf_static_class[3] <= w_next[541] && w_next[538];
-			rf_static_class[4] <= (w_next[541] && w_next[540]) && (w_next[8-:4] == SWI);
-			rf_static_class[5] <= (w_next[541] && w_next[540]) && (w_next[8-:4] == UND);
+			rf_static_class[1] <= w_next[513] && w_next[502];
+			rf_static_class[2] <= w_next[513] && w_next[503];
+			rf_static_class[3] <= w_next[513] && w_next[510];
+			rf_static_class[4] <= (w_next[513] && w_next[512]) && (w_next[8-:4] == SWI);
+			rf_static_class[5] <= (w_next[513] && w_next[512]) && (w_next[8-:4] == UND);
 		end
 	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || (request_done && resp_err)});
 	assign wb_restore = memory_state == 4'd9;
@@ -2374,85 +2388,87 @@ module arm925t_core (
 		target_hi_eq[1] = w[174:145] == w[91-:30];
 		target_hi_eq[2] = w[174:145] == w[59-:30];
 	end
-	wire [1:0] target_source = (w[535] ? 2'd0 : (w[8-:4] == SUFFIX ? 2'd1 : 2'd2));
+	wire [1:0] target_source = (w[507] ? 2'd0 : (w[8-:4] == SUFFIX ? 2'd1 : 2'd2));
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		wb_complete = (w[541] && !wb_flush) && w_ready;
-		done = !w[541] || wb_complete;
+		wb_complete = (w[513] && !wb_flush) && w_ready;
+		done = !w[513] || wb_complete;
 		wb_dabt = wb_complete && ((memory_state == 4'd10) || (request_done && resp_err));
-		wb_fiq = (wb_complete && !wb_dabt) && w[530];
-		wb_irq = ((wb_complete && !wb_dabt) && !wb_fiq) && w[531];
-		wb_pabt = (((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && w[538];
-		wb_swi = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[540]) && (w[8-:4] == SWI);
-		wb_und = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[540]) && (w[8-:4] == UND);
+		wb_fiq = (wb_complete && !wb_dabt) && w[502];
+		wb_irq = ((wb_complete && !wb_dabt) && !wb_fiq) && w[503];
+		wb_pabt = (((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && w[510];
+		wb_swi = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[512]) && (w[8-:4] == SWI);
+		wb_und = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[512]) && (w[8-:4] == UND);
 		wb_exception = wb_dabt || (wb_complete && w_exception);
-		wb_valid = ((wb_complete && w[540]) && !wb_exception) || wb_restore;
-		wb_cfail = (wb_complete && !w[540]) && !wb_exception;
-		wb_last = w[536] && !wb_restore;
-		wb_flags = w[430-:32];
+		wb_valid = ((wb_complete && w[512]) && !wb_exception) || wb_restore;
+		wb_cfail = (wb_complete && !w[512]) && !wb_exception;
+		wb_last = w[508] && !wb_restore;
+		wb_flags = {w[274-:4], w[430:403]};
 		wb_tag0 = (w[26] ? w[92+:6] : 6'd16);
 		wb_data0 = w[28+:32];
 		wb_tag1 = w[98+:6];
 		wb_data1 = w[60+:32];
 		wb_pair = w[27];
-		psr_mask = {{8 {w[482]}}, {8 {w[481]}}, {8 {w[480]}}, {8 {w[479]}}} & 32'hf00000ff;
-		if (!w[485]) begin
+		psr_mask = {{8 {w[454]}}, {8 {w[453]}}, {8 {w[452]}}, {8 {w[451]}}} & 32'hf00000ff;
+		if (!w[457]) begin
 			psr_mask[5] = 0;
-			if (w[435:431] == 5'h10)
+			if (w[407:403] == 5'h10)
 				psr_mask[27:0] = 0;
 		end
-		if (w[535]) begin
+		if (w[507]) begin
 			wb_tag0 = (w[27] ? w[98+:6] : 6'd16);
 			wb_data0 = w[60+:32];
-			wb_pair = !w[534] || (w[8-:4] == SWP);
+			wb_pair = !w[506] || (w[8-:4] == SWP);
 			wb_tag1 = w[92+:6];
 			wb_data1 = load_data;
-			if ((((w[8-:4] == BLOCK) && w[485]) && w[483]) && (w[92+:6] == 15))
+			if ((((w[8-:4] == BLOCK) && w[457]) && w[455]) && (w[92+:6] == 15))
 				wb_flags = w[238-:32] & 32'hf00000ff;
 		end
-		if ((w[8-:4] == BX) && w[540])
+		if ((w[8-:4] == BX) && w[512])
 			wb_flags[5] = w[110];
-		if (((w[8-:4] == DP) && w[533]) && w[483])
+		if (((w[8-:4] == DP) && w[505]) && w[455])
 			wb_flags = w[238-:32] & 32'hf00000ff;
 		if (w[8-:4] == MSR) begin
-			if ((w[485] && (w[435:431] != 5'h10)) && (w[435:431] != 5'h1f)) begin
+			if ((w[457] && (w[407:403] != 5'h10)) && (w[407:403] != 5'h1f)) begin
 				wb_tag0 = w[109-:6];
 				wb_data0 = (w[238-:32] & ~psr_mask) | (w[270-:32] & psr_mask);
 			end
-			else if (!w[485])
-				wb_flags = (w[462-:32] & ~psr_mask) | (w[270-:32] & psr_mask);
+			else if (!w[457])
+				wb_flags = (w[434-:32] & ~psr_mask) | (w[270-:32] & psr_mask);
 		end
-		if ((w[8-:4] == CP) && w[540])
+		if ((w[8-:4] == CP) && w[512])
 			wb_flags[31:28] = cp_flags;
 		if (|rf_class) begin
-			wb_data0 = w[526-:32] + 32'd4;
+			wb_data0 = w[498-:32] + 32'd4;
 			wb_pair = 0;
 		end
 		if (wb_exception)
-			wb_flags = w[462-:32];
+			wb_flags = w[434-:32];
 		if (wb_restore) begin
 			wb_tag0 = w[98+:6];
-			wb_data0 = w[302-:32];
+			wb_data0 = w[306-:32];
 			wb_pair = 0;
-			wb_flags = w[462-:32];
+			wb_flags = w[434-:32];
 		end
-		return_event = w[540] && (w[533] || ((w[535] && !w[534]) && (w[92+:6] == 15)));
-		return_target = (w[535] ? saved_load : (w[8-:4] == SUFFIX ? w[60+:32] : w[28+:32]));
+		return_event = w[512] && (w[505] || ((w[507] && !w[506]) && (w[92+:6] == 15)));
+		return_target = (w[507] ? saved_load : (w[8-:4] == SUFFIX ? w[60+:32] : w[28+:32]));
 		target_raw_bit1 = return_target[1];
 		return_thumb = wb_flags[5];
-		if ((w[535] && (w[92+:6] == 15)) && !l4_enable)
+		if ((w[507] && (w[92+:6] == 15)) && !l4_enable)
 			return_thumb = return_target[0];
 		return_target = (return_thumb ? {return_target[31:1], 1'b0} : {return_target[31:2], 2'b00});
 		target_mismatch = (!target_hi_eq[target_source] || (w[144] != (return_thumb && target_raw_bit1))) || (w[143] != return_thumb);
-		return_kind = ((w[8-:4] == BLOCK) && (w[92+:6] == 15)) || ((w[494-:32] & 32'h0fffffff) == 32'h01a0f00e);
-		wb_redirect = wb_complete && ((((wb_exception || w_serial) || scalar_replay) || (return_event && (((!w[532] || target_mismatch) || ((w[8-:4] == DP) && w[483])) || ((w[8-:4] == BLOCK) && w[485])))) || (w[540] && (w[8-:4] == SWP)));
+		return_kind = ((w[8-:4] == BLOCK) && (w[92+:6] == 15)) || ((w[466-:32] & 32'h0fffffff) == 32'h01a0f00e);
+		wb_redirect = wb_complete && ((((wb_exception || w_serial) || scalar_replay) || (return_event && (((!w[504] || target_mismatch) || ((w[8-:4] == DP) && w[455])) || ((w[8-:4] == BLOCK) && w[457])))) || (w[512] && (w[8-:4] == SWP)));
 	end
 	always @(posedge i_clk)
 		if (i_reset) begin
-			m <= 1'sb0;
+			m_ff <= 1'sb0;
 			w <= 1'sb0;
-			skid <= 1'sb0;
+			skid_ff <= 1'sb0;
+			m_from_a <= 0;
+			skid_from_a <= 0;
 			memory_state <= 4'd0;
 			saved_load <= 0;
 			swap_write <= 0;
@@ -2482,23 +2498,23 @@ module arm925t_core (
 		else begin
 			w_serial_continue <= ((wb_complete && cp_read) && (w[92+:6] == 15)) && !wb_exception;
 			wb_flush <= wb_redirect;
-			predictor_clear <= (wb_redirect && w[540]) && ((w[8-:4] == CP) || (w[8-:4] == MSR));
+			predictor_clear <= (wb_redirect && w[512]) && ((w[8-:4] == CP) || (w[8-:4] == MSR));
 			wb_repair_pointer <= w[15-:3];
 			wb_repair_count <= w[12-:4];
-			wb_repair_link <= {w[206:176], w[539]};
-			wb_repair_action <= (wb_exception || !w[540] ? 2'd0 : ((((w[8-:4] == BR) && w[487]) || (w[8-:4] == SUFFIX)) || load_call ? 2'd1 : (return_event && return_kind ? 2'd2 : 2'd0)));
+			wb_repair_link <= {w[206:176], w[511]};
+			wb_repair_action <= (wb_exception || !w[512] ? 2'd0 : ((((w[8-:4] == BR) && w[459]) || (w[8-:4] == SUFFIX)) || load_call ? 2'd1 : (return_event && return_kind ? 2'd2 : 2'd0)));
 			wb_thumb <= (wb_exception ? 1'b0 : cpsr_next[5]);
 			wb_target <= (wb_dabt ? vector_base + 16 : (wb_fiq ? vector_base + 28 : (wb_irq ? vector_base + 24 : (wb_pabt ? vector_base + 12 : (wb_swi ? vector_base + 8 : (wb_und ? vector_base + 4 : (return_event ? return_target : w[206-:32])))))));
 			w_train <= ((wb_complete && return_event) && !wb_exception) && (!return_kind || (w[12-:4] != 0));
-			w_train_pc <= w[526-:32];
+			w_train_pc <= w[498-:32];
 			w_train_target <= {return_target[31:1], return_thumb};
-			w_train_thumb <= w[539];
+			w_train_thumb <= w[511];
 			w_train_hit <= w[4];
 			w_train_state <= w[3-:2];
 			w_train_kind <= (load_call ? 2'd1 : (return_kind ? 2'd2 : 2'd0));
 			if (cp_request && !cp_seen) begin
 				cp_seen <= 1;
-				cp_flags <= w[462:459];
+				cp_flags <= w[434:431];
 			end
 			if ((cp_request && copro_reg_en) && (copro_reg_wr_index == 15))
 				cp_flags <= copro_reg_wr_data[31:28];
@@ -2511,13 +2527,15 @@ module arm925t_core (
 			end
 			if (w_return)
 				saved_load <= i_dc_reg_dat;
-			if (w[541] && !done)
+			if (w[513] && !done)
 				w_waited <= 1;
 			if ((((memory_state == 4'd0) && done) || (memory_state == 4'd3)) || quick_reload)
 				w_waited <= 0;
-			m <= m_next;
+			m_from_a <= (memory_state == 4'd0) && done;
+			skid_from_a <= (memory_state == 4'd0) && !done;
+			m_ff <= m_next;
 			w <= w_next;
-			skid <= skid_next;
+			skid_ff <= skid_next;
 			memory_state <= memory_state_next;
 			w_cls <= w_cls_next;
 			if (((memory_state == 4'd6) && !w_locked) && (w[8-:4] == SWP))
@@ -2530,8 +2548,18 @@ module arm925t_core (
 				cp_seen <= 0;
 				cp_finished <= 0;
 			end
-			w_hit_candidate <= w_next[535] && ((((wb_flush || ((memory_state == 4'd0) && done)) || (memory_state == 4'd3)) || quick_reload) || !((w[541] && !done) || w_waited));
+			w_hit_candidate <= w_next[507] && ((((wb_flush || ((memory_state == 4'd0) && done)) || (memory_state == 4'd3)) || quick_reload) || !((w[513] && !done) || w_waited));
 		end
+	reg [31:0] expected_cpsr;
+	always @(posedge i_clk) begin
+		if (!i_reset) begin
+			if (m_from_a && m[513])
+				;
+			if (skid_from_a && skid[513])
+				;
+		end
+		expected_cpsr <= a_cpsr_next;
+	end
 	assign o_dbg_wb_valid = wb_valid;
 	assign o_dbg_wb_dvalid = wb_cfail;
 	assign o_dbg_wb_uop_last = wb_last;
@@ -2541,17 +2569,17 @@ module arm925t_core (
 	assign o_dbg_wb_irq = wb_irq;
 	assign o_dbg_wb_swi = wb_swi;
 	assign o_dbg_wb_und = wb_und;
-	assign o_dbg_wb_pc = w[526-:32] + (w[539] ? 32'd4 : 32'd8);
+	assign o_dbg_wb_pc = w[498-:32] + (w[511] ? 32'd4 : 32'd8);
 	assign o_dbg_wb_cpsr_nxt = cpsr_next;
-	assign o_dbg_stall = {wb_flush, a_redirect, w[541] && (w[8-:4] == CP), a_multiply_wait || a_shift_wait, d_hazard || !a_execute_ready, !d_valid, o_code_stall, memory_state != 4'd0};
-	wire [31:0] data_pc8 = w[526-:32] + (w[539] ? 32'd4 : 32'd8);
+	assign o_dbg_stall = {wb_flush, a_redirect, w[513] && (w[8-:4] == CP), a_multiply_wait || a_shift_wait, d_hazard || !a_execute_ready, !d_valid, o_code_stall, memory_state != 4'd0};
+	wire [31:0] data_pc8 = w[498-:32] + (w[511] ? 32'd4 : 32'd8);
 	wire [31:0] pc = d_pc;
 	wire [31:0] ins = d_instruction;
 	wire [31:0] ex_result = a_result[0+:32];
 	wire load_capture = |i_dc_reg_idx;
 	wire [63:0] load_commit = 0;
 	wire [31:0] load_value = load_data;
-	wire unused = &{2'b01, BP_ENTRIES, FIFO_DEPTH, RAS_DEPTH, CP, UND, SWI, MRS, BR, PREFIX, MUL, MULL, i_instr_data_early, i_instr_hit, cp_seen, d_ready, d_raw, d_mode, d_reg_count, d_transfer_reg, d_pred_kind, a_flags, a_write_flags, a_store, a_btb_kind, a_predicted, a_psr_source, a_saved_psr, a_spsr_tag, d_early, data_pc8, pc, ins, ex_result, load_capture, load_commit, load_value};
+	wire unused = &{2'b01, BP_ENTRIES, FIFO_DEPTH, RAS_DEPTH, CP, UND, SWI, MRS, BR, PREFIX, MUL, MULL, i_instr_data_early, i_instr_hit, cp_seen, d_ready, d_raw, d_mode, d_reg_count, d_transfer_reg, d_pred_kind, a_cpsr_next, a_flags, a_write_flags, a_store, a_btb_kind, a_predicted, a_psr_source, a_saved_psr, a_spsr_tag, d_early, data_pc8, pc, ins, ex_result, load_capture, load_commit, load_value};
 	wire w_load_hit = (w_hit_candidate && i_data_short_hit) && i_data_short_trust;
 	arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode(
 		.i_w_load_hit(w_load_hit),
@@ -2562,7 +2590,7 @@ module arm925t_core (
 		.i_forward_tag(mw_tag),
 		.i_advance_tag(advance_tag),
 		.i_forward_advance(forward_advance),
-		.i_forward_load({possible_load, m[527]}),
+		.i_forward_load({possible_load, m[499]}),
 		.i_advance_live(advance_offer),
 		.i_forward_drop(drop_w),
 		.i_forward_new(possible_write),
@@ -2678,7 +2706,7 @@ module arm925t_core (
 		.i_pending(d_pending),
 		.i_admit(backend_ready),
 		.i_load_wait(d_load_wait),
-		.i_load_owner({w[527], m[527]}),
+		.i_load_owner({w[499], m[499]}),
 		.i_next_load_owner(forward_load),
 		.i_load_hit(w_hit_candidate && i_data_short_hit),
 		.i_load_trust(i_data_short_trust),
@@ -2859,7 +2887,7 @@ module arm925t_core (
 	) u_cp15(
 		.i_clk(i_clk),
 		.i_reset(i_reset),
-		.i_cp_word(w[494-:32]),
+		.i_cp_word(w[466-:32]),
 		.i_cp_dav(cp_request && !cp_seen),
 		.o_cp_done(copro_done),
 		.i_cpsr(cpsr),
