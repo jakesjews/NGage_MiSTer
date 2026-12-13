@@ -164,10 +164,29 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-It has a branch predictor with a four-entry return stack (the ARM925T has
+It has a branch predictor with an eight-entry return stack (the ARM925T has
 none) and a fetch queue between F2 and D1. A correctly predicted branch
 loses no fetch slot. CP15 operations are carried out in order while the
 pipeline waits.
+
+A younger instruction that overwrites a pending load's register without
+reading it can pass D2 while the load is in A, M or the skid record
+(`WAW_PASS`). The younger instruction carries a mark through the pipe.
+With a mark behind it, a scalar load that misses waits for its word in W
+before retiring. That keeps a delayed return from overwriting the younger
+value. Check the hit timing with `arm9_reload` and the ordering on hits,
+misses and failed conditions with `arm9_waw_order_rtl`.
+
+The predictor keeps two outcomes per branch (`DIR_HISTORY`). A saturated
+counter for the current pattern overrides the branch's own counter.
+`arm9_brpattern` checks both repeating and irregular branches. The return
+stack comparison gives both sides the same direction logic.
+
+MOV and MOVS with an immediate shift can take a forwarded value in A
+(`LATE_SHIFT`). A separate rotator supplies the result and carry. RRX
+and shifts involving the PC stay in S. `late_shift` checks the flags
+and values, `arm9_pairs` measures the dependencies, and `arm9_texel`
+measures a warmed 64-pixel FillRate loop.
 
 The cycle shapes are pinned by tests with exact counts (`arm9_cycles`,
 `arm9_slots`, `arm9_branch_slots`, `arm9_predict`, `arm9_stream_timing`,
@@ -541,13 +560,13 @@ before the change, read from git at 631b6a0, in every clock:
 - `fetch_queue_miter.py` and `return_stack_miter.py`: the fetch stage and
   the predictor beside the ones before on the same arbitrary inputs, three
   million clocks each; every output, and for the fetch stage every entry
-  of the queue, its pointers and its head.
-- `btb_payload.py`: the execute stage's sources differ from the ones
-  before in nothing but where the seven training fields are assigned; a
-  yosys proof that, from any state, after one clock `o_btb_update` high
-  means the fields equal registers loaded under A's finish as before; and
-  two predictors on the same inputs, one with its training fields
-  scrambled in every clock without an update, equal in every output.
+  of the queue, its pointers and its head. Both predictors use the same
+  branch history logic from `return_stack_gold_dir.patch` and the RTL.
+- `btb_payload.py`: the seven training assignments keep their original
+  expressions and load together under `a_valid`. A Yosys proof checks that
+  after one clock from any state, whenever `o_btb_update` is high the
+  fields equal registers loaded under A's finish. A pair of predictors
+  must agree even when one has scrambled training inputs on idle clocks.
 - `mmu_en_copy.py`: a yosys proof that CP15's two MMU enable registers
   are equal after any clock from any state.
 
