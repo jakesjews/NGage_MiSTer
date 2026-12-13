@@ -1,0 +1,2 @@
+# Total clocks for 64 pixels of the warmed FillRate inner loop.
+texel 6152

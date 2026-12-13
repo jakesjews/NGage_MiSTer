@@ -1,0 +1,14 @@
+# Whole loop, 64 passes unless noted. two_of_three runs 96, random and
+# random_ref run 128, thumb_alternate runs 32. random_ref uses a NOP.
+# random records the last and penultimate counts in the bench's four
+# predictor on/off columns. The two visits start in different states.
+never 328
+always 264
+alternate 744
+pairs 527
+two_of_three 632
+three_of_four 392
+word 580
+random 1176 1176 1133 1133
+random_ref 776
+thumb_alternate 376

@@ -13105,3 +13105,101 @@ the 48-game card of 2026-11-20 did. docs/BUILDING.md describes it.
   build step (`web/build.mjs`: the pages and the package's files into
   `web/public`), which Vercel runs. `node web/test-cards.mjs` is the
   library's test.
+
+## 2026-12-12 CPU performance baseline
+
+The reference is `c999772` and the release file `NGage_20261208.rbf`
+(SHA-256 `8f9b30220bb67e0405c3e6bda7ee8efdc88430cf35e210a7d94801a6bd770468`).
+It matches [seed 50](https://github.com/jakesjews/NGage_MiSTer/actions/runs/48208910320)
+byte for byte. With Quartus 17.0.2 at 104 MHz, setup slack was −1.205 ns
+at slow 100 °C and −1.221 ns at slow −40 °C. Minimum hold was +0.054 ns.
+Both setup corners still fail. The [CPU tests](CPU.md#performance-baseline)
+check cycle counts independently of FPGA timing.
+
+### MiSTer and N-Gage QD
+
+QDProbe v2 completed 383 tests on the MiSTer with the release defaults
+(32 KiB I and D caches, fast flash), RH-29 4.10 and a fresh RAM-backed
+card. The November `QDProbe.app` was used for comparability
+(SHA-256 `81e02e4cbe35a45dc6fcdf268cdffaaa25ea8beb8a598a58f147cb90bd5d04f7`).
+A rebuild with GCC 16.2 produces a different executable. The result
+file has LF line endings. Compare it with the November phone run from
+the repository root.
+
+```sh
+python3 tools/phoneprobe/report.py \
+  tools/phoneprobe/results/phone-rh29-4.10-20261130-v2.txt \
+  tools/phoneprobe/results/core-NGage_20261208-32k-20261212.txt
+```
+
+Clocks per iteration include the loop control. Lower is faster.
+The report takes the faster reading of each repeated loop and derives
+the clock period from the add loops on each device.
+
+| Loop | QD | Release |
+|---|---:|---:|
+| Four loads, each followed by an independent add | 12.05 | 16.08 |
+| Four loads, each followed by a dependent add | 16.06 | 17.05 |
+| Alternating branch | 7.50 | 11.51 |
+| Branch with a repeating 32-bit pattern | 7.44 | 8.71 |
+| Pseudorandom branch | 8.51 | 9.04 |
+| Four 8-bit multiplies | 16.06 | 10.01 |
+
+The release trails the phone on repeated loads and alternating branches
+even though it led on all nine SPMark04 tests on December 8. The smallest
+lead was 2D Image (38.18 vs 37.33 fps). Use both measurements when
+evaluating a CPU change.
+
+### Application code in simulation
+
+The [CPU payload bench](../sim/cpu/payload-bench/README.md) ran all 15
+workloads on the generated CPU. Columns give median clocks per measured
+window with the indicated extra instruction and data waits. Each run
+repeated identically and each deliberately wrong output was rejected.
+Keep the local `result.json` for the runner's `--baseline` check of the
+inputs, testbench and reference outputs.
+
+| Workload | 0:0 | 2:9 |
+|---|---:|---:|
+| `matrix4` | 17,704 | 18,212 |
+| `transpose4` | 2,910 | 3,927 |
+| `triangle_edges` | 13,164 | 14,184 |
+| `fill16_frame` | 104,313 | 252,070 |
+| `fill16_tail` | 716 | 744 |
+| `fill8_tail` | 737 | 765 |
+| `monkey-forward` | 16,436 | 16,461 |
+| `monkey-reverse` | 16,436 | 16,461 |
+| `sega-span` | 15,939 | 15,973 |
+| `sega-fill` | 2,621 | 2,658 |
+| `asphalt-table` | 21,320 | 21,354 |
+| `asphalt-double` | 12,358 | 12,393 |
+| `asphalt-single` | 8,264 | 8,297 |
+| `sega-scan` | 3,463,858 | 4,472,937 |
+| `diffuse_m10_8x8_jpeg` | 35,913 | 35,921 |
+
+### Performance experiments on the release CPU
+
+Two isolated branches used the same ten Quartus seeds as the release
+(5, 6, 7, 9, 13, 20, 30, 40, 50, 80), the same 104 MHz constraint
+and version string 261202. Each seed's score is the worse of the two
+slow setup corners. Endpoint counts are for the best seed at 100 °C.
+
+| Build | Best seed | Best setup (ns) | Mean setup (ns) | Failing endpoints |
+|---|---:|---:|---:|---:|
+| [Release](https://github.com/jakesjews/NGage_MiSTer/actions/runs/48208910320) | 50 | −1.221 | −1.669 | 902 |
+| [Repeated loads, `d05214a`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49056281346) | 7 | −1.448 | −1.877 | 1,552 |
+| [Loads, branch history and immediate shifts, `228fa15`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49056763271) | 50 | −2.063 | −2.258 | 3,563 |
+
+The same `arm9_texel` binary took 6,152, 5,896 and 5,512 clocks
+respectively. Branch history cut the alternating ARM loop from 744
+to 296 clocks but increased the last pseudorandom loop from 1,176
+to 1,232. Neither experiment matched release timing. Only the release
+was measured on the board.
+
+Across the 30 simulated application measurements above, repeated loads
+alone reduced the median in eight and tied in 22. The largest throughput
+gain was 3.74% on `asphalt-table`. With all three changes, 26 medians
+fell and four tied. The largest gain was 10.50% on `sega-scan` at 0:0.
+Two gains on `fill16_frame` were only one clock apiece. Each comparison
+used the same workload bytes, oracles and memory waits. Game workloads
+measure specific routines and cannot establish a change in frame rate.
