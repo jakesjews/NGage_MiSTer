@@ -5,11 +5,9 @@
 // THUMB_HALF: a Thumb fetch at pc[1] stores its upper halfword in the low
 // half at queue push, so decode's instruction is the queue's word without
 // a thumb/pc multiplexer behind the head select.
-// HEAD_FF: the queue's head entry is a register of its own, loaded on every
-// edge with the entry that will be at the head after it (the next entry on
-// a pop, the pushed packet when the push lands at the head, the pending
-// and fault bits updated by a finishing fill), so decode reads it straight
-// from flops instead of through the eight-entry select.
+// HEAD_FF: the output selects a registered queue entry, the staged
+// push or the first queue slot after a redirect. No wide enable is
+// driven by a cache response.
 // QUEUE_STAGED: a push is decided late in its clock (the cache's answer for
 // the fetch in F2), and the eight entries' 900 flip-flops sat behind that
 // decision and the tail's decode. The pushed packet is registered whole in
@@ -126,7 +124,9 @@ module arm925t_fetch #(
     // Registered one-hot selection avoids a binary head decoder driving all
     // packet bits. Only stored queue data appears at this boundary.
     packet_t next_packet, pushed, head_next;
-    (* dont_retime *) packet_t head_ff;
+    packet_t head_ff;
+    (* dont_retime *) packet_t front_ff;
+    (* dont_retime *) logic pushed_head, redirected_head;
     wire [7:0] next_select = {head_select[6:0],head_select[7]};
     always_comb begin
         next_packet=packet_t'(0);
@@ -157,16 +157,23 @@ module arm925t_fetch #(
         assert (bypass_head == (push && (pop ? next_select[tail] : head_select[tail])))
             else $fatal(1,"Wrong F2 queue bypass");
     // synthesis translate_on
-    // HEAD_FF: the entry at the head after this edge, with this edge's writes.
+    // A pop selects the following packet, including a staged push.
+    // A push into an empty head already has its own register. A
+    // redirect resets the pointers, and queue[0] takes a staged push
+    // and any fill update on this edge. Save just those two choices.
     always_comb begin
-        head_next = i_redirect ? (push_v && push_tail == 3'd0 ? push_pkt : queue[0]) : pop ? next_packet : head_ff;
-        if (bypass_head) head_next = pushed;
-        else if (i_fill_done) begin
+        head_next = pop ? next_packet : head_ff;
+        if (i_fill_done) begin
             if (head_next.pending) head_next.fault = head_next.fault || i_fill_fault;
             head_next.pending = 0;
         end
     end
-    always_ff @(posedge i_clk) head_ff <= head_next;
+    always_ff @(posedge i_clk) begin
+        front_ff <= head_next;
+        pushed_head <= bypass_head;
+        redirected_head <= i_redirect;
+    end
+    assign head_ff = pushed_head ? push_pkt : redirected_head ? queue[0] : front_ff;
     assign o_valid = count != 0 && !head_ff.pending && head_ff.epoch == epoch;
     assign pop = o_valid && i_ready;
     assign o_pc = head_ff.pc;

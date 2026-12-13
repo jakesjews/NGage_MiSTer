@@ -8343,7 +8343,10 @@ module arm925t_fetch (
 	reg [113:0] next_packet;
 	reg [113:0] pushed;
 	reg [113:0] head_next;
-	(* dont_retime *) reg [113:0] head_ff;
+	wire [113:0] head_ff;
+	(* dont_retime *) reg [113:0] front_ff;
+	(* dont_retime *) reg pushed_head;
+	(* dont_retime *) reg redirected_head;
 	wire [7:0] next_select = {head_select[6:0], head_select[7]};
 	always @(*) begin
 		if (_sv2v_0)
@@ -8376,16 +8379,19 @@ module arm925t_fetch (
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		head_next = (i_redirect ? (push_v && (push_tail == 3'd0) ? push_pkt : queue[0]) : (pop ? next_packet : head_ff));
-		if (bypass_head)
-			head_next = pushed;
-		else if (i_fill_done) begin
+		head_next = (pop ? next_packet : head_ff);
+		if (i_fill_done) begin
 			if (head_next[47])
 				head_next[48] = head_next[48] || i_fill_fault;
 			head_next[47] = 0;
 		end
 	end
-	always @(posedge i_clk) head_ff <= head_next;
+	always @(posedge i_clk) begin
+		front_ff <= head_next;
+		pushed_head <= bypass_head;
+		redirected_head <= i_redirect;
+	end
+	assign head_ff = (pushed_head ? push_pkt : (redirected_head ? queue[0] : front_ff));
 	assign o_valid = ((count != 0) && !head_ff[47]) && (head_ff[46-:2] == epoch);
 	assign pop = o_valid && i_ready;
 	assign o_pc = head_ff[81-:32];
