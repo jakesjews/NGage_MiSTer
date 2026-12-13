@@ -188,7 +188,7 @@ module arm925t_decode  (
     logic [4:0] transfer_mode;
     logic [3:0][31:0] raw_values;
     logic push, pop, accept, shortcut, fast_select, new_d2, late_redirect, step, kill_younger, taken_match, fallthrough_match;
-    logic [3:0] early_used, early_hazard;
+    logic [3:0] early_used;
     logic load_hazard;
     (* dont_retime *) logic fenced;
     logic unused;
@@ -698,11 +698,16 @@ module arm925t_decode  (
     // Only operands consumed before the S/A edge need the early ALU lock.
     // Plain ALU inputs and store data can use A's precomputed late token.
     assign early_used=d2.early;
+    // A producer that can finish in this cycle will forward from M.
+    // Compare both stages in parallel, before A resolves its stalls.
+    (* keep *) logic [1:0] early_match;
     always_comb begin
-        early_hazard=0;
+        early_match=0;
         for(int src=0;src<4;src++)for(int pending=0;pending<4;pending++)
-            early_hazard[src]|=early_used[src]&&i_early_valid[pending]&&d2.tag[src]==i_early_tag[pending];
+            early_match[pending/2]|=early_used[src]&&i_early_valid[pending]&&
+                d2.tag[src]==i_early_tag[pending];
     end
+    wire early_hazard=early_match[0]||(early_match[1]&&!i_a_finish);
     // For a nonspeculative producer, any read or write conflict stalls.
     // For a speculative one, a consumer may own the destination too: its
     // pending read protects it from the older fill. Share that decision
@@ -731,13 +736,14 @@ module arm925t_decode  (
     end
     assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&is_locked(d2.tag[0])) ||
         (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])) ||
-        (|early_hazard));
+        early_hazard);
     assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
     // Every MCR issues under a fence and redirects at retirement, even
     // on a failed condition. Keep the fourth address at its source tag
     // until then. A younger D2 packet cannot read it or leave the stage.
     logic mcr_hold;
+    wire keep_mcr=d2_valid&&!i_flush&&d2.kind==K_CP&&!d2.p.ins[20];
     wire issue_mcr=step&&d2.kind==K_CP&&!d2.p.ins[20];
     always_ff @(posedge i_clk)
         if(i_reset||i_flush)mcr_hold<=0;
@@ -755,12 +761,16 @@ module arm925t_decode  (
             o_rf_row[3]=bank({1'b0,next_register},
                 d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
         o_rf_next=d2.tag;
-        if(d2_load)begin
-            o_rf_next=o_rf_row;
-            if(!i_reset&&(issue_mcr||mcr_hold))o_rf_next[3]=d2.tag[3];
-        end else if(!i_reset&&step&&!d2.last)
-            o_rf_next[3]=o_rf_row[3];
+        if(d2_load)o_rf_next[2:0]=o_rf_row[2:0];
+        // On a replacement of a valid D2 record, only a flush can
+        // suppress its issue. Prepare port 3's hold before d2_load.
+        if((d2_load&&(i_reset||(!mcr_hold&&!keep_mcr))) ||
+           (!i_reset&&step&&!d2.last))o_rf_next[3]=o_rf_row[3];
     end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&d2_load)
+        assert (issue_mcr==keep_mcr) else $fatal(1, "MCR row selection changed");
+    // synthesis translate_on
     // The register file is the core's (arm925t_writeback); decode reads it
     // through o_rf_next/i_rf_value.
     assign raw_values=i_rf_value;

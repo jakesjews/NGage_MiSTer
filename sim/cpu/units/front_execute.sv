@@ -142,7 +142,7 @@ module arm925t_front_execute #(
     assign wb=(mw_write[1][1]&&mw_valid[1]) ? 40'd1<<mw_tag[1][1] : 40'd0;
     assign wc=(mw_flags[1]&&mw_valid[1]) ? 40'd1<<17 : 40'd0;
     assign early_tag={o_a_dest,d_dest};
-    assign early_valid={o_a_write&{2{o_a_valid&&!o_a_can_finish}},o_s_write}&
+    assign early_valid={o_a_write&{2{o_a_valid}},o_s_write}&
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
@@ -174,7 +174,7 @@ module arm925t_front_execute #(
     always_comb for(int n=0;n<4;n++)rf_value[n]=(rf_tag[n]<6'd40) ? model_rf[rf_tag[n]] : 32'd0;
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
         .i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),
-        .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(1'b0),.o_load_wait(),
+        .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(o_a_can_finish),.o_load_wait(),
         .o_writes(d_writes),.o_early(d_early),.i_forward_tag(forward_tag),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_write(forward_write),
         .i_forward_load('0),.o_forward_grant(d_forward_grant),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_tag(6'd0),.o_return_match(),

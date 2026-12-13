@@ -1980,7 +1980,7 @@ module arm925t_core (
 	assign cpsr = o_dbg_wb_cpsr;
 	assign backend_ready = (memory_state == 4'd0) && !wb_flush;
 	assign early_tag = {a_a_dest, d_dest};
-	assign early_valid = {a_a_write & {2 {a_a_valid && !a_a_can_finish}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
+	assign early_valid = {a_a_write & {2 {a_a_valid}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
 	assign load_tag = {skid[92+:6], w[92+:6], m[92+:6], a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
 	wire d_spec = ((d_kind == MEM) || ((d_kind == BLOCK) && d_last)) && (d_dest[0+:6] != 15);
 	(* dont_retime *) reg a_spec;
@@ -6163,7 +6163,6 @@ module arm925t_decode (
 	wire taken_match;
 	wire fallthrough_match;
 	wire [3:0] early_used;
-	reg [3:0] early_hazard;
 	reg load_hazard;
 	(* dont_retime *) reg fenced;
 	wire unused;
@@ -6817,20 +6816,22 @@ module arm925t_decode (
 	assign late_redirect = ((step && d2[45]) && !d2[41]) && (!d2[144] || !taken_match);
 	wire d2_late = ((d2_valid && d2[45]) && !d2[41]) && (!d2[144] || !taken_match);
 	assign early_used = d2[95-:4];
+	(* keep *) reg [1:0] early_match;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		early_hazard = 0;
+		early_match = 0;
 		begin : sv2v_autoblock_15
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
 				begin : sv2v_autoblock_16
 					reg signed [31:0] pending;
 					for (pending = 0; pending < 4; pending = pending + 1)
-						early_hazard[src] = early_hazard[src] | ((early_used[src] && i_early_valid[pending]) && (d2[100 + (src * 6)+:6] == i_early_tag[pending * 6+:6]));
+						early_match[pending / 2] = early_match[pending / 2] | ((early_used[src] && i_early_valid[pending]) && (d2[100 + (src * 6)+:6] == i_early_tag[pending * 6+:6]));
 				end
 		end
 	end
+	wire early_hazard = early_match[0] || (early_match[1] && !i_a_finish);
 	reg [5:0] producer_hazard;
 	always @(d2[86+:6] or i_locked[5:0] or i_locked[6] or d2[79] or d2[80+:6] or i_locked[5:0] or i_locked[6] or d2[78] or producer_hazard or d2[95-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[91-:12] or d2[79-:2] or i_load_tag or d2[123-:24] or d2[99-:4] or _sv2v_0) begin : sv2v_autoblock_17
 		reg [3:0] reads;
@@ -6859,10 +6860,11 @@ module arm925t_decode (
 		end
 		load_hazard = (|producer_hazard || (d2[78] && is_locked(d2[80+:6]))) || (d2[79] && is_locked(d2[86+:6]));
 	end
-	assign o_hazard = d2_valid && ((((((load_hazard || fenced) || (d2[96] && is_locked(d2[100+:6]))) || (d2[97] && is_locked(d2[106+:6]))) || (d2[98] && is_locked(d2[112+:6]))) || (d2[99] && is_locked(d2[118+:6]))) || |early_hazard);
+	assign o_hazard = d2_valid && ((((((load_hazard || fenced) || (d2[96] && is_locked(d2[100+:6]))) || (d2[97] && is_locked(d2[106+:6]))) || (d2[98] && is_locked(d2[112+:6]))) || (d2[99] && is_locked(d2[118+:6]))) || early_hazard);
 	assign step = (((d2_valid && (!out_valid || i_ready)) && !o_hazard) && !i_flush) && (!redirect_ff[74] || redirect_in_d2);
 	assign pop = ((count != 0) && (!d2_valid || (step && d2[42]))) && !kill_younger;
 	reg mcr_hold;
+	wire keep_mcr = ((d2_valid && !i_flush) && (d2[131-:4] == K_CP)) && !d2[329];
 	wire issue_mcr = (step && (d2[131-:4] == K_CP)) && !d2[329];
 	always @(posedge i_clk)
 		if (i_reset || i_flush)
@@ -6879,14 +6881,14 @@ module arm925t_decode (
 		if (d2_valid && !d2[42])
 			o_rf_row[18+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
 		o_rf_next = d2[123-:24];
-		if (d2_load) begin
-			o_rf_next = o_rf_row;
-			if (!i_reset && (issue_mcr || mcr_hold))
-				o_rf_next[18+:6] = d2[118+:6];
-		end
-		else if ((!i_reset && step) && !d2[42])
+		if (d2_load)
+			o_rf_next[0+:18] = o_rf_row[0+:18];
+		if ((d2_load && (i_reset || (!mcr_hold && !keep_mcr))) || ((!i_reset && step) && !d2[42]))
 			o_rf_next[18+:6] = o_rf_row[18+:6];
 	end
+	always @(posedge i_clk)
+		if (!i_reset && d2_load)
+			;
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
 		input reg [372:0] r;

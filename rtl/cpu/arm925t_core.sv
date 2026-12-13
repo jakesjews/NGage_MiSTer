@@ -517,7 +517,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire quick_reload=resume_pair&&done&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
     assign early_tag={a_a_dest,d_dest};
-    assign early_valid={a_a_write&{2{a_a_valid&&!a_a_can_finish}},a_s_write}&
+    assign early_valid={a_a_write&{2{a_a_valid}},a_s_write}&
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
     // Pipeline load ownership and the cache's registered background lock are
     // separate. No cache ACK or producer readiness is searched in forwarding.
