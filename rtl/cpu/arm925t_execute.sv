@@ -259,41 +259,38 @@ module arm925t_execute #(
         shift_amount=prepared&&i_reg_shift?held_amount:i_shift_pre[13:6];
         shift_rot=prepared&&i_reg_shift?held_rot:i_shift_pre[5:1];
     end
-    // Keep the PC, PSR and immediate overrides off the M/W data
-    // path. The instruction class and forwarding grants arrive
-    // registered, so qualify each source before the OR tree.
-    wire op1_imm = i_shift_pre[18];
-    wire op1_pc  = i_shift_pre[17] && !i_shift_pre[16] && !op1_imm;
-    wire op1_psr = i_shift_pre[16] && !op1_imm;
-    wire [4:0] grant1 = i_forward_grant[1] & {5{!(|i_shift_pre[18:16])}};
-    wire w_take = i_load_owner[1] && grant1[3];
-    wire [31:0] shift_input_nw =
-        (i_mw_value[0][1] & {32{grant1[0]}}) |
-        (i_mw_value[0][0] & {32{grant1[1]}}) |
-        (i_mw_value[1][1] & {32{grant1[2]}}) |
-        (i_w_alu_data & {32{grant1[3] && !i_load_owner[1]}}) |
-        (i_value[1] & {32{grant1[4] && !holding}}) |
-        (held[1] & {32{grant1[4] && holding}}) |
-        (i_pc_base & {32{op1_pc && !i_reg_shift}}) |
-        ((i_pc_base + 32'd4) & {32{op1_pc && i_reg_shift}}) |
-        ({flags,i_cpsr[27:8],interrupt_mask,i_cpsr[5:0]} & {32{op1_psr}}) |
-        ({24'd0,i_instruction[7:0]} & {32{op1_imm}});
-    logic [31:0] shifted_main;
-
-    arm925t_rotate u_rotate(.i_value(shift_input_nw),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
-        .i_register(shift_register),.i_carry(1'b0),.o_value(shifted_main),
+    // Unshifted operands use the ordinary forwarding network. Only the
+    // register file, the held operand and the immediate feed the rotator.
+    // A register shift already has a prepare clock for Rs. A shifted
+    // register supplied by a live producer or the PC also takes that
+    // clock so the forwarding tree ends at held[1]. An immediate LSR or
+    // ASR of zero means 32 and ROR of zero means RRX, so only LSL #0
+    // can bypass. Byte moves have their own shift in A.
+    wire op1_imm=i_shift_pre[18];
+    wire straight=!op1_imm&&!i_reg_shift&&i_shift_pre[15:6]==0;
+    wire live_rm=!i_forward_grant[1][4]||(|i_shift_pre[17:16]);
+    wire prepare_rm=i_reg_shift||(!straight&&!op1_imm&&i_used[1]&&live_rm);
+    wire [31:0] rotate_input=op1_imm?{24'd0,i_instruction[7:0]}:
+        holding?held[1]:i_value[1];
+    logic [31:0] rotated;
+    arm925t_rotate u_rotate(.i_value(rotate_input),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
+        .i_register(shift_register),.i_carry(1'b0),.o_value(rotated),
         .o_carry(shift_carry),.o_preserve(carry_preserve),.o_rrx(rrx));
-    assign shifted=w_take?i_w_load_data:shifted_main;
+    assign shifted=straight?operand[1]:rotated;
     // synthesis translate_off
-    logic [31:0] rotated_load;
-    logic load_carry,load_preserve,load_rrx;
-    arm925t_rotate check_rotate(.i_value(i_w_load_data),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
-        .i_register(shift_register),.i_carry(1'b0),.o_value(rotated_load),
-        .o_carry(load_carry),.o_preserve(load_preserve),.o_rrx(load_rrx));
-    always @(posedge i_clk) if(!i_reset&&accept&&w_take)
-        assert (rotated_load==i_w_load_data && {load_carry,load_preserve,load_rrx}==
-                {shift_carry,carry_preserve,rrx})
-            else $fatal(1,"Forwarded W word needed a rotation");
+    logic [31:0] check_shift;
+    logic check_carry,check_preserve,check_rrx;
+    arm925t_rotate check_rotate(.i_value(op1_imm?{24'd0,i_instruction[7:0]}:operand[1]),
+        .i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
+        .i_register(shift_register),.i_carry(1'b0),.o_value(check_shift),
+        .o_carry(check_carry),.o_preserve(check_preserve),.o_rrx(check_rrx));
+    always @(posedge i_clk) if(!i_reset&&accept&&(i_used[1]||op1_imm))begin
+        assert ({shifted,shift_carry,carry_preserve,rrx}==
+                {check_shift,check_carry,check_preserve,check_rrx})
+            else $fatal(1,"Prepared shift differs from forwarding Rm");
+        if(i_forward_grant[1][3]&&i_load_owner[1])
+            assert (straight) else $fatal(1,"Forwarded W word needed a rotation");
+    end
     // synthesis translate_on
     // Late data bypass: tag comparisons were captured at S/A, and are
     // refreshed each held edge. Only registered M/W words enter A.
@@ -365,7 +362,7 @@ module arm925t_execute #(
     (* dont_retime *) logic start_product,save_product;
     assign product_phase=a_valid&&start_product;
     assign mac_phase=a_valid&&save_product;
-    assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
+    assign o_shift_wait=i_valid&&prepare_rm&&!prepared;
     assign o_multiply_wait=product_phase||mac_phase;
     // Bcc +0 skips one ARM or Thumb instruction. When the fetch stream
     // is sequential and that word is an ordinary ALU op entering A,
@@ -615,7 +612,7 @@ module arm925t_execute #(
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
                     if(s_wait[src]&&!(|i_forward_match[src])&&s_return_match[src][port])s_pending[src]<=0;
             end
-            if(i_valid&&can_prepare&&i_reg_shift&&!prepared)
+            if(i_valid&&can_prepare&&prepare_rm&&!prepared)
                 prepared<=1;
             if(i_valid&&!prepared)begin
                 if(i_reg_shift)begin held_amount<=operand[2][7:0];held_rot<=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];end

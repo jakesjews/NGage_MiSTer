@@ -7729,44 +7729,45 @@ module arm925t_execute (
 		shift_rot = (prepared && i_reg_shift ? held_rot : i_shift_pre[5:1]);
 	end
 	wire op1_imm = i_shift_pre[18];
-	wire op1_pc = (i_shift_pre[17] && !i_shift_pre[16]) && !op1_imm;
-	wire op1_psr = i_shift_pre[16] && !op1_imm;
-	wire [4:0] grant1 = i_forward_grant[5+:5] & {5 {!(|i_shift_pre[18:16])}};
-	wire w_take = i_load_owner[1] && grant1[3];
-	wire [31:0] shift_input_nw = (((((((((i_mw_value[32+:32] & {32 {grant1[0]}}) | (i_mw_value[0+:32] & {32 {grant1[1]}})) | (i_mw_value[96+:32] & {32 {grant1[2]}})) | (i_w_alu_data & {32 {grant1[3] && !i_load_owner[1]}})) | (i_value[32+:32] & {32 {grant1[4] && !holding}})) | (held[32+:32] & {32 {grant1[4] && holding}})) | (i_pc_base & {32 {op1_pc && !i_reg_shift}})) | ((i_pc_base + 32'd4) & {32 {op1_pc && i_reg_shift}})) | ({flags, i_cpsr[27:8], interrupt_mask, i_cpsr[5:0]} & {32 {op1_psr}})) | ({24'd0, i_instruction[7:0]} & {32 {op1_imm}});
-	wire [31:0] shifted_main;
+	wire straight = (!op1_imm && !i_reg_shift) && (i_shift_pre[15:6] == 0);
+	wire live_rm = !i_forward_grant[9] || |i_shift_pre[17:16];
+	wire prepare_rm = i_reg_shift || (((!straight && !op1_imm) && i_used[1]) && live_rm);
+	wire [31:0] rotate_input = (op1_imm ? {24'd0, i_instruction[7:0]} : (holding ? held[32+:32] : i_value[32+:32]));
+	wire [31:0] rotated;
 	arm925t_rotate u_rotate(
-		.i_value(shift_input_nw),
+		.i_value(rotate_input),
 		.i_amount(shift_amount),
 		.i_type(shift_type),
 		.i_rot(shift_rot),
 		.i_register(shift_register),
 		.i_carry(1'b0),
-		.o_value(shifted_main),
+		.o_value(rotated),
 		.o_carry(shift_carry),
 		.o_preserve(carry_preserve),
 		.o_rrx(rrx)
 	);
-	assign shifted = (w_take ? i_w_load_data : shifted_main);
-	wire [31:0] rotated_load;
-	wire load_carry;
-	wire load_preserve;
-	wire load_rrx;
+	assign shifted = (straight ? operand[32+:32] : rotated);
+	wire [31:0] check_shift;
+	wire check_carry;
+	wire check_preserve;
+	wire check_rrx;
 	arm925t_rotate check_rotate(
-		.i_value(i_w_load_data),
+		.i_value((op1_imm ? {24'd0, i_instruction[7:0]} : operand[32+:32])),
 		.i_amount(shift_amount),
 		.i_type(shift_type),
 		.i_rot(shift_rot),
 		.i_register(shift_register),
 		.i_carry(1'b0),
-		.o_value(rotated_load),
-		.o_carry(load_carry),
-		.o_preserve(load_preserve),
-		.o_rrx(load_rrx)
+		.o_value(check_shift),
+		.o_carry(check_carry),
+		.o_preserve(check_preserve),
+		.o_rrx(check_rrx)
 	);
 	always @(posedge i_clk)
-		if ((!i_reset && accept) && w_take)
-			;
+		if ((!i_reset && accept) && (i_used[1] || op1_imm)) begin
+			if (i_forward_grant[8] && i_load_owner[1])
+				;
+		end
 	function automatic [5:0] take_of;
 		input reg [3:0] late;
 		input reg block;
@@ -7848,7 +7849,7 @@ module arm925t_execute (
 	(* dont_retime *) reg save_product;
 	assign product_phase = a_valid && start_product;
 	assign mac_phase = a_valid && save_product;
-	assign o_shift_wait = (i_valid && i_reg_shift) && !prepared;
+	assign o_shift_wait = (i_valid && prepare_rm) && !prepared;
 	assign o_multiply_wait = product_phase || mac_phase;
 	wire can_skip = (((a[269] && !i_predicted) && !i_fault) && (i_kind == DP)) && (i_dest[0+:6] != 15);
 	wire annul = (a_valid && condition_pass) && can_skip;
@@ -8186,7 +8187,7 @@ module arm925t_execute (
 						end
 				end
 			end
-			if (((i_valid && can_prepare) && i_reg_shift) && !prepared)
+			if (((i_valid && can_prepare) && prepare_rm) && !prepared)
 				prepared <= 1;
 			if (i_valid && !prepared) begin
 				if (i_reg_shift) begin

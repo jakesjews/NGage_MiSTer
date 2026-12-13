@@ -1,3 +1,4 @@
+# A forwarded Rm going to the rotator takes a prepare clock.
 # S captures the address base and register offset before A.
 # The S base can take a trusted hit directly into its register.
 # Sixteen repetitions and the trailing marker. The cases exercise uses of
@@ -19,12 +20,12 @@ mul 50
 mul_use 50
 mul_mul 66
 mul3 146
-shifts 97
+shifts 113
 sum_shift 33
 use_store_base 65
 bytes 65
 use_value_s 81
-sum_shift_s 49
-thumb_sum_shift 49
+sum_shift_s 65
+thumb_sum_shift 65
 thumb_use_value 81
-thumb_extend 64
+thumb_extend 95
