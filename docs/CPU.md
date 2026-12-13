@@ -169,29 +169,32 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-The address adder in A uses a base and offset captured in S. It
-can start before the ALU chooses its late operands. LDM and STM keep
-the first base for the rest of the block. On post-indexed transfers
-the base goes to the cache and the ALU computes the write-back.
+For an indexed address, S captures the base and offset so that the
+address adder in A can start before the ALU selects its operands.
+A plain register address or a post-indexed transfer can use a base
+forwarded directly to A. In the post-indexed case the old base goes to
+the cache and the ALU computes the new one. LDM and STM keep the
+first base for the rest of the block.
 
-On a cache hit a load in W supplies an operand register. A dependent
-instruction waits in S for an early operand (a shifted register, an
-address base or a register offset), or in A for a late one (store
-data or an unshifted ALU input). The next clock uses the operand.
-Waiting in S for an address can cost an extra clock compared with
-a late ALU input. The response stays out of the rotator, address
-adder and ALU.
+The D-cache formats each word beside the tag comparison. M selects the
+way and registers the word, the mask and the store match together. W
+merges any bytes from the preceding store. A trusted W hit can supply
+an unshifted operand for arithmetic or a store on the same clock. A
+miss keeps the operand pending until the corresponding return.
 
-A plain, unshifted operand can still travel from W into the S/A
-register. If A has room and S has to wait, the A registers can capture
-unused data. The instruction becomes valid only when S can transfer.
+For an immediate shift of a primary ALU result, a second rotator in S
+takes the M or W result directly. The shift selects the word and carry
+together. A shift by a register still needs a clock to read the amount.
+A load that needs rotation has to reach the operand register first.
 
-A younger instruction that writes the destination of a speculative
-load without reading it can wait in S. A trusted hit releases that
-reservation. On a miss, the D-cache holds a six-bit register number
-and a valid bit until the critical word returns. Only one load can
-own the fill at a time. `sim/cpu/units/lock_summary.py` checks the
-miss state machine against a register bitmap for 16- and 32-byte lines.
+An independent writer to the destination of an older scalar load can
+enter A with a reservation. If the load is in W as the writer enters,
+S checks for a trusted hit. If the load is still in M, A checks when
+the load reaches W. A stopped pipeline keeps the reservation. The
+short response from a departing victim cannot release it. On a miss
+the D-cache locks the destination until the critical word returns.
+Only one load can own the fill at a time. See `arm9_waw_order_rtl`
+and `arm9_dep_waw_rtl` for replacement and read-modify-write cases.
 
 A 4,096-entry branch predictor and an eight-entry return stack feed a
 queue between F2 and D1. The index XORs PC[12:1] with a permutation
@@ -276,8 +279,8 @@ it, and no clock of the CPU changed (Verification has the checks):
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
   next clock, and a repairing call supplies its link directly. Other
-  repairs register the slot and read it after the previous write has
-  landed. A return in that clock can already use the restored word.
+  repairs read the slot alongside the pending write. When the two
+  addresses match, the return gets the new link on that same edge.
 - The predictor's training fields (`arm925t_execute`, BTB_FREE). They
   load on every clock with a record in A; only `o_btb_update` waits for
   A's finish, and the predictor reads the fields under it alone.
