@@ -4385,7 +4385,14 @@ module arm925t_dcache_fsm (
 	reg [63:0] reg_idx;
 	reg [63:0] lock_nxt;
 	reg [63:0] lock_ff;
-	reg lock_set_nxt;
+	wire lock_set_nxt = ((((((state_ff[IDLE] && i_rd) && !i_align_fault) && !i_fault) && !i_busy) && i_cache_en) && i_cacheable) && !i_cache_hit;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		lock_nxt = lock_ff & ~o_reg_idx;
+		if (lock_set_nxt)
+			lock_nxt[i_reg_idx_bin] = 1'b1;
+	end
 	wire held_set = lock_set_nxt && (i_reg_idx_bin == i_lock_owner_hold);
 	wire advance_set = lock_set_nxt && (i_reg_idx_bin == i_lock_owner_advance);
 	(* keep *) wire owner_held_locked = (lock_ff[i_lock_owner_hold] && !o_reg_idx[i_lock_owner_hold]) || held_set;
@@ -4530,7 +4537,7 @@ module arm925t_dcache_fsm (
 			line_req_ff <= line_req_nxt;
 			adr_ctr_ff <= adr_ctr_nxt;
 			lock_ff <= lock_nxt;
-			o_lock_any <= |lock_nxt;
+			o_lock_any <= lock_set_nxt || |(lock_ff & ~o_reg_idx);
 			o_lock_owner <= (i_lock_owner_move ? owner_advance_locked : owner_held_locked);
 			o_lock_return <= owner_held_locked;
 			state_ff <= state_nxt;
@@ -4725,8 +4732,6 @@ module arm925t_dcache_fsm (
 		o_wb_adr_nxt = o_wb_adr_ff;
 		o_wb_dat_nxt = o_wb_dat_ff;
 		o_wb_cti_nxt = o_wb_cti_ff;
-		lock_nxt = lock_ff & ~o_reg_idx;
-		lock_set_nxt = 1'd0;
 		o_wb_wen_nxt = o_wb_wen_ff;
 		o_wb_sel_nxt = o_wb_sel_ff;
 		cache_clean_req_nxt = cache_clean_req_ff;
@@ -4790,38 +4795,14 @@ module arm925t_dcache_fsm (
 					else if (i_cacheable) begin
 						if (i_wr && i_post_full)
 							o_hold = 1'b1;
-						else if (post_eligible)
-							;
-						else
-							casez ({i_cache_hit, i_cache_tag_valid})
-								2'b1z:
-									;
-								2'b01: begin
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-									if (cache_dirty && victim_alias) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[CLEAN_SINGLE] = 1'd1;
-									end
-									else if (i_rd | i_wr) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[FETCH_SINGLE] = 1'd1;
-									end
-								end
-								default: begin
-									adr_ctr_nxt = 0;
-									state_nxt[IDLE] = 1'd0;
-									state_nxt[FETCH_SINGLE] = 1'd1;
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-								end
-							endcase
+						else if (!post_eligible && !i_cache_hit) begin
+							adr_ctr_nxt = 0;
+							state_nxt[IDLE] = 1'b0;
+							if ((i_cache_tag_valid && cache_dirty) && victim_alias)
+								state_nxt[CLEAN_SINGLE] = 1'b1;
+							else
+								state_nxt[FETCH_SINGLE] = 1'b1;
+						end
 					end
 					else begin
 						state_nxt[IDLE] = 1'd0;
@@ -4966,8 +4947,6 @@ module arm925t_dcache_fsm (
 				o_wb_adr_nxt = 1'sbx;
 				o_wb_dat_nxt = 1'sbx;
 				o_wb_cti_nxt = 1'sbx;
-				lock_nxt = 1'sbx;
-				lock_set_nxt = 1'sbx;
 				o_wb_wen_nxt = 1'sbx;
 				o_wb_sel_nxt = 1'sbx;
 				cache_clean_req_nxt = 1'sbx;
@@ -5363,10 +5342,15 @@ module arm925t_dcache (
 	wire tlb_hit_ok;
 	wire tlb_hit_ok_short;
 	wire tlb_hit_ready;
-	(* dont_retime *) reg [(34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1:0] match_ff;
-	reg [(((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))) + (CACHE_LINE * 8)) - 1:0] fresh;
-	reg [(((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))) + (CACHE_LINE * 8)) - 1:0] pending_ff;
-	wire [(((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))) + (CACHE_LINE * 8)) - 1:0] response;
+	(* dont_retime *) reg [31:0] tr_cache_word;
+	reg tr_cache_hit;
+	reg tr_cache_hit_dirty;
+	reg [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] tr_cache_way;
+	reg [((2 + (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1)) + (CACHE_LINE * 8)) - 1:0] fresh;
+	reg [((2 + (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1)) + (CACHE_LINE * 8)) - 1:0] pending_ff;
+	wire [((2 + (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1)) + (CACHE_LINE * 8)) - 1:0] victim;
+	reg victim_valid_ff;
+	reg victim_dirty_ff;
 	(* dont_retime *) reg pending_valid;
 	wire [(CACHE_LINE * 8) - 1:0] cf_cache_line;
 	wire [CACHE_LINE - 1:0] cf_cache_line_ben;
@@ -5414,8 +5398,8 @@ module arm925t_dcache (
 	wire [3:0] cf_dbg_dcache;
 	reg clean_line_event;
 	assign o_fill_busy = fill_busy;
-	assign o_short_data = match_ff[34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)-:((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) >= (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) ? ((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2))) + 1 : ((2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) + 1)];
-	assign o_short_hit = (!pending_valid && match_ff[2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)]) && tlb_hit_ok_short;
+	assign o_short_data = tr_cache_word;
+	assign o_short_hit = tr_cache_hit && tlb_hit_ok_short;
 	assign o_short_trust = live_trust;
 	localparam integer SET_W = $clog2((CACHE_SIZE / WAYS) / CACHE_LINE);
 	localparam integer LINE_W = $clog2(CACHE_LINE);
@@ -5471,14 +5455,14 @@ module arm925t_dcache (
 		.o_line_done(o_line_done),
 		.o_line_req(cf_line_req),
 		.i_line_done_tr(tr_line_done),
-		.i_cache_line(response[(CACHE_LINE * 8) - 1-:CACHE_LINE * 8]),
-		.i_cache_word(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) + ((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) >= (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) ? ((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2))) + 1 : ((2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) + 1)) - 1)-:((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) >= (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) ? ((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2))) + 1 : ((2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) + 1)]),
-		.i_cache_tag_dirty(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) + 0)]),
-		.i_cache_tag(response[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)-:((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)) >= ((CACHE_LINE * 8) + 0) ? ((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)) - ((CACHE_LINE * 8) + 0)) + 1 : (((CACHE_LINE * 8) + 0) - (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) + 1)]),
-		.i_cache_tag_valid(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 0) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - 1)]),
-		.i_cache_hit(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)))]),
-		.i_cache_hit_dirty(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (1 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (1 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)))]),
-		.i_cache_way(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) : (((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) + (((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) - 1)-:(((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))]),
+		.i_cache_line(victim[(CACHE_LINE * 8) - 1-:CACHE_LINE * 8]),
+		.i_cache_word(tr_cache_word),
+		.i_cache_tag_dirty(victim[1 + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))]),
+		.i_cache_tag(victim[(((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)-:(((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)) >= ((CACHE_LINE * 8) + 0) ? (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)) - ((CACHE_LINE * 8) + 0)) + 1 : (((CACHE_LINE * 8) + 0) - ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))) + 1)]),
+		.i_cache_tag_valid(victim[2 + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))]),
+		.i_cache_hit(tr_cache_hit),
+		.i_cache_hit_dirty(tr_cache_hit_dirty),
+		.i_cache_way(tr_cache_way),
 		.o_cache_way(cf_cache_way),
 		.o_cache_tag(cf_cache_tag),
 		.o_cache_tag_dirty(cf_cache_tag_dirty),
@@ -5573,9 +5557,9 @@ module arm925t_dcache (
 		.i_lookup_address(compare_address),
 		.o_cache_hit_early(tr_cache_hit_early),
 		.i_access((i_rd_check || i_wr_check) && idle),
-		.i_accepted_hit((((((i_rd || i_wr) && o_ack) && !o_err) && !o_err2) && live_lookup) && response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)))]),
+		.i_accepted_hit((((((i_rd || i_wr) && o_ack) && !o_err) && !o_err2) && live_lookup) && tr_cache_hit),
 		.i_accepted_address(i_address),
-		.i_accepted_way(response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) : (((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) + (((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) - 1)-:(((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))]),
+		.i_accepted_way(tr_cache_way),
 		.i_idle(1'b0),
 		.o_cache_hit(raw_cache_hit),
 		.o_cache_hit_dirty(raw_cache_hit_dirty),
@@ -5625,9 +5609,9 @@ module arm925t_dcache (
 		.i_wb_ack(wb_ack[1])
 	);
 	assign compare_address = i_address_check;
-	assign cache_write_way = (live_lookup ? response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) : (((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) + (((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) - 1)-:(((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))] : cf_cache_way);
-	assign ram_write = !live_lookup || response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)))];
-	assign forward_store = ((live_lookup && cf_cache_tag_wr_en) && response[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)))]) && (compare_address[LINE_W+:SET_W] == cache_address[LINE_W+:SET_W]);
+	assign cache_write_way = (live_lookup ? tr_cache_way : cf_cache_way);
+	assign ram_write = !live_lookup || tr_cache_hit;
+	assign forward_store = ((live_lookup && cf_cache_tag_wr_en) && tr_cache_hit) && (compare_address[LINE_W+:SET_W] == cache_address[LINE_W+:SET_W]);
 	always @(*) begin : sv2v_autoblock_1
 		reg signed [31:0] w;
 		if (_sv2v_0)
@@ -5640,9 +5624,9 @@ module arm925t_dcache (
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		fresh[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))-:(((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) >= (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) ? (((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0))) + 1 : ((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) - ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)))) + 1)] = match_ff;
-		fresh[(((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? ((((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) >= 0 ? (34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 2 : 1 - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1)) + (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) - ((34 + (WAYS > 1 ? $clog2(WAYS) : 1)) + 1) : (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) + 0)) + 0)] = match_ff[0] || victim_forward;
-		fresh[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)-:((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)) >= ((CACHE_LINE * 8) + 0) ? ((((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1)) - ((CACHE_LINE * 8) + 0)) + 1 : (((CACHE_LINE * 8) + 0) - (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)) + ((CACHE_LINE * 8) - 1))) + 1)] = (victim_last ? way_tag_ff[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? 0 : ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) + ((WAYS - 1) * ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)))+:((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))] : way_tag_ff[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? 0 : ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) + 0+:((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))]);
+		fresh[2 + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))] = victim_valid_ff;
+		fresh[1 + ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))] = victim_dirty_ff || victim_forward;
+		fresh[(((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)-:(((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)) >= ((CACHE_LINE * 8) + 0) ? (((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1)) - ((CACHE_LINE * 8) + 0)) + 1 : (((CACHE_LINE * 8) + 0) - ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1) + ((CACHE_LINE * 8) - 1))) + 1)] = (victim_last ? way_tag_ff[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? 0 : ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) + ((WAYS - 1) * ((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0)))+:((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))] : way_tag_ff[((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? 0 : ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) + 0+:((((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0) >= 0 ? ((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 1 : 1 - (((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0))]);
 		fresh[(CACHE_LINE * 8) - 1-:CACHE_LINE * 8] = (victim_last ? way_line_ff[(WAYS - 1) * (CACHE_LINE * 8)+:CACHE_LINE * 8] : way_line_ff[0+:CACHE_LINE * 8]);
 		begin : sv2v_autoblock_2
 			reg signed [31:0] b;
@@ -5659,7 +5643,7 @@ module arm925t_dcache (
 		if (!pending_valid)
 			pending_ff <= fresh;
 	end
-	assign response = (pending_valid ? pending_ff : fresh);
+	assign victim = (pending_valid ? pending_ff : fresh);
 	function automatic [31:0] ld_transform;
 		input [31:0] d;
 		input [5:0] f;
@@ -5719,12 +5703,14 @@ module arm925t_dcache (
 				fwd_ben_ff <= cf_cache_line_ben;
 				fwd_dat_ff <= cf_cache_line[31:0];
 				victim_ff <= raw_victim;
-				match_ff[1] <= raw_cache_tag_valid;
-				match_ff[0] <= raw_cache_tag_dirty;
-				match_ff[2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)] <= raw_cache_hit;
-				match_ff[(WAYS > 1 ? $clog2(WAYS) : 1) + 1-:(((WAYS > 1 ? $clog2(WAYS) : 1) + 1) >= 2 ? (WAYS > 1 ? $clog2(WAYS) : 1) + 0 : 3 - ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))] <= raw_cache_way;
-				match_ff[1 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)] <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
-				match_ff[34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)-:((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) >= (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) ? ((34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1)) - (2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2))) + 1 : ((2 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 2)) - (34 + ((WAYS > 1 ? $clog2(WAYS) : 1) + 1))) + 1)] <= formatted;
+				victim_valid_ff <= raw_cache_tag_valid;
+				victim_dirty_ff <= raw_cache_tag_dirty;
+				if (!hold && !i_stall) begin
+					tr_cache_hit <= raw_cache_hit;
+					tr_cache_way <= raw_cache_way;
+					tr_cache_hit_dirty <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
+					tr_cache_word <= formatted;
+				end
 			end
 		end
 	endgenerate

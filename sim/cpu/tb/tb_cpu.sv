@@ -301,8 +301,12 @@ module tb_cpu #(
         `DC.o_hold |-> (!`DC.o_ack && !`DT.i_cache_tag_wr_en))
         else $fatal(1, "Held D-cache lookup acknowledged or wrote the RAM");
     assert property (@(posedge clk) disable iff (reset)
-        `DC.o_hold |=> (!`DC.hum_slot_ff && !dut.u_top.dc_short_hit))
-        else $fatal(1, "Speculative D-cache hit exposed during replay");
+        `DC.o_hold |=> (!`DC.hum_slot_ff && $stable({dut.u_top.dc_short_hit, dut.u_top.dc_short_data})))
+        else $fatal(1, "D-cache short response changed during replay");
+    // Load-lock admission is decoded independently from clean/fill dispatch.
+    assert property (@(posedge clk) disable iff (reset)
+        `DC.lock_set_nxt == (`DC.o_idle && `DC.i_rd && (`DC.state_nxt[3] || `DC.state_nxt[4])))
+        else $fatal(1, "Load lock disagrees with D-cache miss dispatch");
     // Check the W response across the first stall, repeated stalls and the
     // release clock. A waiting fill can re-probe with ACK low and hold low.
     assert property (@(posedge clk) disable iff (reset)
