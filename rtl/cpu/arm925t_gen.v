@@ -999,7 +999,8 @@ module arm925t_cache_tag_ram (
 		for (_gv_w_2 = 0; _gv_w_2 < WAYS; _gv_w_2 = _gv_w_2 + 1) begin : g_metadata
 			localparam w = _gv_w_2;
 			reg [(LINES / VALID_GROUP) - 1:0] valid_live;
-			reg valid_live_q;
+			reg [(LINES / VALID_GROUP) - 1:0] valid_flags;
+			wire valid_live_q = valid_flags[meta_v_read[SET_W - 1:VG_W]];
 			wire [VALID_GROUP - 1:0] valid_group_q;
 			reg [VG_W - 1:0] valid_read_bit;
 			always @(posedge i_clk) begin
@@ -1009,10 +1010,10 @@ module arm925t_cache_tag_ram (
 					valid_live[pend_addr[SET_W - 1:VG_W]] <= 1'b1;
 				if ((!i_hold || tag_ram_clear) || line_clear) begin
 					valid_read_bit <= rd_set[VG_W - 1:0];
-					valid_live_q <= valid_live[rd_set[SET_W - 1:VG_W]];
+					valid_flags <= valid_live;
 				end
 				if (i_reset)
-					valid_live_q <= 1'b0;
+					valid_flags <= 1'sb0;
 			end
 			wire [VALID_GROUP - 1:0] valid_lane_we;
 			wire [VALID_GROUP - 1:0] valid_lane_wd;
@@ -1055,7 +1056,8 @@ module arm925t_cache_tag_ram (
 			assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && (meta_v_pending[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]))) && valid_group_q[valid_read_bit];
 			if (TRACK_DIRTY) begin : g_dirty
 				reg [(LINES / 16) - 1:0] dirty_initialized;
-				reg dirty_initialized_q;
+				reg [(LINES / 16) - 1:0] dirty_flags;
+				wire dirty_initialized_q = dirty_flags[meta_d_read];
 				reg dirty_update_q;
 				wire dirty_walk = tag_ram_clean || line_clear;
 				wire pend_here = pend_en && pend_sel[w];
@@ -1073,13 +1075,13 @@ module arm925t_cache_tag_ram (
 					else if (pend_here)
 						dirty_initialized[pend_addr[SET_W - 1:4]] <= 1'b1;
 					if ((!i_hold || tag_ram_clean) || line_clear)
-						dirty_initialized_q <= dirty_initialized[dirty_read_group];
+						dirty_flags <= dirty_initialized;
 					if ((!i_hold || tag_ram_clean) || line_clear)
 						dirty_update_q <= dirty_write_here;
 					if (i_reset)
 						dirty_update_q <= 0;
 					if (i_reset)
-						dirty_initialized_q <= 1'b0;
+						dirty_flags <= 1'sb0;
 				end
 				wire [15:0] dirty_lane_we;
 				wire [15:0] dirty_lane_wd;
@@ -4406,8 +4408,6 @@ module arm925t_dcache_fsm (
 	wire critical_take;
 	reg unc_err_ff;
 	reg uncached_ff;
-	wire unused;
-	assign unused = |{phy_addr[$clog2(CACHE_LINE) - 1:0]};
 	function automatic [31:0] ld_transform;
 		input [31:0] d;
 		input [5:0] f;
@@ -4703,7 +4703,7 @@ module arm925t_dcache_fsm (
 	endfunction
 	assign o_cache_line_ben = ((ben_comp(i_address[$clog2(CACHE_LINE) - 1:2], i_ben) & {CACHE_LINE {live_write}}) | (ben_comp(address[$clog2(CACHE_LINE) - 1:2], ben) & {CACHE_LINE {saved_write}})) | {CACHE_LINE {fill_write}};
 	always @(posedge i_clk) o_idle <= state_nxt[IDLE];
-	assign o_wb_stb_nxt = (((((((((state_ff[IDLE] && (i_rd || i_wr)) && !i_align_fault) && !i_fault) && !i_busy) && !i_cache_en) && !(i_wr && post_stream)) || state_ff[UNCACHEABLE_PREPARE]) || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
+	assign o_wb_stb_nxt = ((state_ff[UNCACHEABLE_PREPARE] || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 	assign o_wb_cyc_nxt = o_wb_stb_nxt;
 	task automatic kill_bus_payload;
 		begin
@@ -4777,37 +4777,20 @@ module arm925t_dcache_fsm (
 				else if (i_rd || i_wr) begin
 					if (i_wr && post_stream)
 						o_hold = i_post_full;
-					else if (!i_cache_en) begin
-						o_hold = 1'd1;
-						state_nxt[IDLE] = 1'd0;
-						state_nxt[UNCACHEABLE] = 1'd1;
-						o_wb_adr_nxt = i_phy_addr;
-						o_wb_wen_nxt = i_wr;
-						o_wb_cti_nxt = CTI_EOB;
-						o_wb_dat_nxt = i_din;
-						o_wb_sel_nxt = i_ben;
-					end
-					else if ((i_cacheable && i_wr) && i_wt) begin
+					else if ((!i_cache_en || !i_cacheable) || (i_wr && i_wt)) begin
 						state_nxt[IDLE] = 1'd0;
 						state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
 						o_hold = 1'd1;
 					end
-					else if (i_cacheable) begin
-						if (i_wr && i_post_full)
-							o_hold = 1'b1;
-						else if (!post_eligible && !i_cache_hit) begin
-							adr_ctr_nxt = 0;
-							state_nxt[IDLE] = 1'b0;
-							if ((i_cache_tag_valid && cache_dirty) && victim_alias)
-								state_nxt[CLEAN_SINGLE] = 1'b1;
-							else
-								state_nxt[FETCH_SINGLE] = 1'b1;
-						end
-					end
-					else begin
-						state_nxt[IDLE] = 1'd0;
-						state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
-						o_hold = 1'd1;
+					else if (i_wr && i_post_full)
+						o_hold = 1'b1;
+					else if (!post_eligible && !i_cache_hit) begin
+						adr_ctr_nxt = 0;
+						state_nxt[IDLE] = 1'b0;
+						if ((i_cache_tag_valid && cache_dirty) && victim_alias)
+							state_nxt[CLEAN_SINGLE] = 1'b1;
+						else
+							state_nxt[FETCH_SINGLE] = 1'b1;
 					end
 				end
 			end
@@ -4815,11 +4798,11 @@ module arm925t_dcache_fsm (
 				o_hold = 1'd1;
 				state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
 				state_nxt[UNCACHEABLE] = 1'd1;
-				o_wb_adr_nxt = i_phy_addr;
-				o_wb_wen_nxt = i_wr;
+				o_wb_adr_nxt = phy_addr;
+				o_wb_wen_nxt = wr;
 				o_wb_cti_nxt = CTI_EOB;
-				o_wb_dat_nxt = i_din;
-				o_wb_sel_nxt = i_ben;
+				o_wb_dat_nxt = din;
+				o_wb_sel_nxt = ben;
 			end
 			state_ff[UNCACHEABLE]: begin
 				o_hold = 1'd1;
@@ -5522,7 +5505,7 @@ module arm925t_dcache (
 	);
 	wire post_busy;
 	assign o_writeback_busy = victim_writeback_busy || post_busy;
-	assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy && !post_push}}};
+	assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3 {!post_busy}}};
 	assign wb_stb[3] = wb_cyc[3];
 	assign wb_wen[3] = 1'b1;
 	assign wb_cti[3] = CTI_EOB;
@@ -5804,7 +5787,10 @@ module arm925t_dcache (
 		endcase
 	end
 	assign o_wb_cyc_nxt = (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ? |eligible_cyc : |(state_ff & wb_cyc));
-	assign o_wb_stb_nxt = ((!o_wb_stb || i_wb_ack) || i_wb_err ? (((eligible_cyc[3] && wb_stb[3]) || ((!eligible_cyc[3] && eligible_cyc[2]) && wb_stb[2])) || (((!eligible_cyc[3] && !eligible_cyc[2]) && eligible_cyc[1]) && wb_stb[1])) || ((((!eligible_cyc[3] && !eligible_cyc[2]) && !eligible_cyc[1]) && eligible_cyc[0]) && wb_stb[0]) : |(state_ff & wb_stb));
+	assign o_wb_stb_nxt = o_wb_cyc_nxt;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	always @(*) begin
 		if (_sv2v_0)
 			;

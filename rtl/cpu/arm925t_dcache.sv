@@ -343,7 +343,11 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
 // already launched bus beat is held to completion by the existing arbiter.
 logic post_push, post_full, post_busy, victim_writeback_busy;
 assign o_writeback_busy = victim_writeback_busy || post_busy;
-assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy && !post_push}}};
+// A first push is an IDLE store with a completed translation. It
+// cannot also request a fill, tag clean or walk. The registered queue
+// count blocks all three starting on the next clock, through the last
+// pop. Keep the live permission and tag checks out of arbitration.
+assign eligible_cyc = {wb_cyc[3], wb_cyc[2:0] & {3{!post_busy}}};
 assign wb_stb[3] = wb_cyc[3];
 assign wb_wen[3] = 1'b1;
 assign wb_cti[3] = CTI_EOB;
@@ -643,15 +647,15 @@ end
 //
 assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ) ? (|eligible_cyc) : (|(state_ff & wb_cyc));
 
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = (!o_wb_stb || i_wb_ack || i_wb_err) ?
-        ((eligible_cyc[3] && wb_stb[3]) ||
-         (!eligible_cyc[3] && eligible_cyc[2] && wb_stb[2]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && eligible_cyc[1] && wb_stb[1]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && !eligible_cyc[1] && eligible_cyc[0] && wb_stb[0])) :
-        (|(state_ff & wb_stb));
+// Each manager asserts its strobe for the entire cycle, including
+// the posted-store port. Use the same result instead of rebuilding
+// the priority encoder between request generation and arbitration.
+assign o_wb_stb_nxt = o_wb_cyc_nxt;
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset)
+        assert (wb_stb == wb_cyc)
+                else $fatal(1, "D-cache manager separated cycle and strobe");
+// synthesis translate_on
 
 // Combo signals for external MUXing.
 always_comb

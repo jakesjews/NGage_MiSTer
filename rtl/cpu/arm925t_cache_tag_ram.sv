@@ -644,7 +644,12 @@ end : g_short_descriptors
 
 for (genvar w=0; w<WAYS; w++) begin : g_metadata
         logic [LINES/VALID_GROUP-1:0] valid_live;
-        logic valid_live_q;
+        // Keep the group selector out of the address adder's clock.
+        // Snapshot the live flags on exactly the metadata RAM's read
+        // edge. The matching registered index selects the pre-write
+        // flag next to the RAM output, with the same collision bypass.
+        logic [LINES/VALID_GROUP-1:0] valid_flags;
+        wire valid_live_q = valid_flags[meta_v_read[SET_W-1:VG_W]];
         logic [VALID_GROUP-1:0] valid_group_q;
         logic [VG_W-1:0] valid_read_bit;
         always_ff @(posedge i_clk) begin
@@ -652,9 +657,9 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                 else if (pend_en && pend_sel[w]) valid_live[pend_addr[SET_W-1:VG_W]] <= 1'b1;
                 if (!i_hold || tag_ram_clear || line_clear) begin
                         valid_read_bit <= rd_set[VG_W-1:0];
-                        valid_live_q <= valid_live[rd_set[SET_W-1:VG_W]];
+                        valid_flags <= valid_live;
                 end
-                if (i_reset) valid_live_q <= 1'b0;
+                if (i_reset) valid_flags <= '0;
         end
         logic [VALID_GROUP-1:0] valid_lane_we, valid_lane_wd, valid_lane_q;
         if (1) begin : g_valid_lanes
@@ -691,7 +696,9 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         // has a synchronous read and one update port; no array read mux.
         if (TRACK_DIRTY) begin : g_dirty
         logic [LINES/16-1:0] dirty_initialized;
-        logic dirty_initialized_q, dirty_update_q;
+        logic [LINES/16-1:0] dirty_flags;
+        wire dirty_initialized_q = dirty_flags[meta_d_read];
+        logic dirty_update_q;
         // ARM925T: a dirty write has two sources, the pending tag write
         // (pend_*) and the walk's or line operation's line (rd_flat_ff),
         // registers both; which it is (dirty_walk) is known last, a clean
@@ -715,10 +722,10 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                 end
                 else if (pend_here) dirty_initialized[pend_addr[SET_W-1:4]] <= 1'b1;
                 if (!i_hold || tag_ram_clean || line_clear)
-                        dirty_initialized_q <= dirty_initialized[dirty_read_group];
+                        dirty_flags <= dirty_initialized;
                 if (!i_hold || tag_ram_clean || line_clear) dirty_update_q<=dirty_write_here;
                 if (i_reset) dirty_update_q<=0;
-                if (i_reset) dirty_initialized_q <= 1'b0;
+                if (i_reset) dirty_flags <= '0;
         end
         logic [15:0] dirty_lane_we, dirty_lane_wd, dirty_lane_q;
         if (1) begin : g_dirty_lanes
