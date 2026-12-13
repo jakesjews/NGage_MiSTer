@@ -7890,8 +7890,7 @@ module arm925t_execute (
 		save_product <= product_phase && a[423];
 	end
 	wire [3:0] early_w = s_w & i_early;
-	wire base_hit = i_load_hit && i_load_trust;
-	wire s_ready = (!(|early_w[3:1]) && (!early_w[0] || base_hit)) && !(|(s_block & i_early));
+	wire s_ready = !(|early_w[3:1]) && !(|(s_block & i_early));
 	wire can_prepare = ((i_admit && !i_load_wait) && s_ready) && a_space;
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
@@ -7904,6 +7903,12 @@ module arm925t_execute (
 				address_base <= operand[0+:32];
 			indexed <= (i_kind == BLOCK) || ((i_kind == MEM) && i_instruction[24]);
 			subtract <= ((i_kind == MEM) && i_instruction[24]) && !i_instruction[23];
+		end
+		else if (repair_a[0]) begin
+			if (a_return_match[0])
+				address_base <= i_return_data[0+:32];
+			if (a_return_match[1])
+				address_base <= i_return_data[32+:32];
 		end
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = (a_valid && a_ready) && i_ready;
@@ -8332,7 +8337,7 @@ module arm925t_execute (
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
-							a[50 + src] <= (i_used[src] && !i_early[src]) && s_wait[src];
+							a[50 + src] <= (i_used[src] && ((src == 0) || !i_early[src])) && s_wait[src];
 							a[54 + src] <= ((i_used[src] && !i_early[src]) && !tag_pc[src]) && !tag_psr[src];
 							{a[90 + src], a[86 + src], a[82 + src]} <= enter_track[((transition * 4) + src) * 3+:3];
 							a[0 + (src * 6)+:6] <= enter_pick[((transition * 4) + src) * 6+:6];

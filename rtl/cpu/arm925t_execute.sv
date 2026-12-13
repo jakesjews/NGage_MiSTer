@@ -401,12 +401,12 @@ module arm925t_execute #(
         start_product<=a_space&&(i_kind==MUL||i_kind==MULL);
         save_product<=product_phase&&a.ins[21];
     end
-    // Rn already receives the W word at the S/A edge. On a trusted
-    // hit it can enter the address register here. A still uses a
-    // registered base, and Rm still waits if it needs a rotation.
+    // Rn can always sample W at the S/A edge. A missed base
+    // leaves a pending bit in A and gets repaired in both the ALU
+    // and address registers. Only Rm and Rs must wait here for the
+    // shifter. No hit or permission signal controls S admission.
     wire [3:0] early_w=s_w&i_early;
-    wire base_hit=i_load_hit&&i_load_trust;
-    wire s_ready=!(|early_w[3:1])&&(!early_w[0]||base_hit)&&!(|(s_block&i_early));
+    wire s_ready=!(|early_w[3:1])&&!(|(s_block&i_early));
     wire can_prepare=i_admit&&!i_load_wait&&s_ready&&a_space;
     assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
@@ -418,6 +418,9 @@ module arm925t_execute #(
             address_base<=operand[0];
         indexed<=i_kind==BLOCK||(i_kind==MEM&&i_instruction[24]);
         subtract<=i_kind==MEM&&i_instruction[24]&&!i_instruction[23];
+    end else if(repair_a[0])begin
+        if(a_return_match[0][0])address_base<=i_return_data[0];
+        if(a_return_match[0][1])address_base<=i_return_data[1];
     end
     assign o_a_valid=a_valid;
     // Decode uses this only for the next owner's dependencies.
@@ -575,8 +578,8 @@ module arm925t_execute #(
         end
     end
     always @(posedge i_clk) if(!i_reset&&accept&&early_w[0]) begin
-        assert (i_load_hit&&i_load_trust&&operand[0]==i_w_load_data)
-            else $fatal(1,"W did not supply the early address base");
+        assert ((s_wait[0]||(i_load_hit&&i_load_trust))&&operand[0]==i_w_load_data)
+            else $fatal(1,"W did not supply or reserve the early address base");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
         assert (address_base==left_a) else $fatal(1,"Lost the active address base");
@@ -697,7 +700,7 @@ module arm925t_execute #(
                     // saved wait. M and W test the current load owners
                     // directly. If the owner leaves before returning the
                     // word, the held-record update saves that wait.
-                    a.pending[src]<=i_used[src]&&!i_early[src]&&s_wait[src];
+                    a.pending[src]<=i_used[src]&&(src==0||!i_early[src])&&s_wait[src];
                     a.late_used[src]<=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
                     {a.track_m[src],a.track_w[src],a.track_pending[src]}<=enter_track[transition][src];
                     a.take[src]<=enter_pick[transition][src];
