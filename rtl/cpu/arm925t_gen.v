@@ -1849,7 +1849,6 @@ module arm925t_core (
 	reg [513:0] m_next;
 	reg [513:0] w_next;
 	reg [513:0] skid_next;
-	reg [513:0] next_check_record;
 	reg [3:0] memory_state_next;
 	(* dont_retime *) reg [40:0] check_ff;
 	(* dont_retime, maxfan = 32 *) reg request_live;
@@ -1860,7 +1859,6 @@ module arm925t_core (
 	wire resp_err;
 	wire resp_err2;
 	wire [31:0] resp_dat;
-	reg next_check_enable;
 	(* dont_retime *) reg [3:0] memory_state;
 	(* dont_retime *) reg [31:0] saved_load;
 	(* dont_retime *) reg w_waited;
@@ -2193,6 +2191,7 @@ module arm925t_core (
 		input_record[1] = ld_of(input_record);
 		input_record[0] = sp_of(input_record);
 	end
+	wire retry_access = retry || ((((fill_ended && !late_done) && w[513]) && w[507]) && ((memory_state == 4'd0) || (memory_state == 4'd1)));
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -2277,7 +2276,7 @@ module arm925t_core (
 				end
 			default: memory_state_next = 4'd0;
 		endcase
-		if (retry || ((((fill_ended && !late_done) && w[513]) && w[507]) && ((memory_state == 4'd0) || (memory_state == 4'd1))))
+		if (retry_access)
 			memory_state_next = 4'd4;
 		if (defer_load)
 			memory_state_next = 4'd6;
@@ -2296,12 +2295,6 @@ module arm925t_core (
 			memory_state_next = 4'd0;
 		end
 	end
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		next_check_record = (((memory_state_next == 4'd1) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8) ? w_next : m_next);
-		next_check_enable = ((((memory_state_next == 4'd0) || ((memory_state_next == 4'd1) && (memory_state != 4'd0))) || (memory_state_next == 4'd3)) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8);
-	end
 	reg [513:0] lookup_record;
 	always @(*) begin
 		if (_sv2v_0)
@@ -2313,6 +2306,31 @@ module arm925t_core (
 			default: lookup_record = input_record;
 		endcase
 	end
+	reg issue_check;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		case (memory_state)
+			4'd0: issue_check = done;
+			4'd1: issue_check = !done;
+			4'd2, 4'd3, 4'd4, 4'd5, 4'd7, 4'd8: issue_check = 1;
+			default: issue_check = 0;
+		endcase
+	end
+	wire check_live = (((((issue_check && lookup_record[513]) && lookup_record[507]) && !retry_access) && !defer_load) && !(resp_err && w_blkwb)) && !wb_flush;
+	reg [513:0] next_check_record;
+	reg next_check_enable;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		next_check_record = (((memory_state_next == 4'd1) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8) ? w_next : m_next);
+		next_check_enable = ((((memory_state_next == 4'd0) || ((memory_state_next == 4'd1) && (memory_state != 4'd0))) || (memory_state_next == 4'd3)) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8);
+	end
+	always @(posedge i_clk)
+		if (!i_reset) begin
+			if (check_live)
+				;
+		end
 	always @(posedge i_clk)
 		if (((!i_reset && next_check_enable) && next_check_record[513]) && next_check_record[507])
 			;
@@ -2328,8 +2346,8 @@ module arm925t_core (
 			check_ff[40-:32] <= {lookup_record[370:341], 2'b00};
 			check_ff[8] <= lookup_record[500];
 			check_ff[7-:6] <= lookup_record[25-:6];
-			check_ff[1] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && !next_check_record[506];
-			check_ff[0] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && next_check_record[506];
+			check_ff[1] <= check_live && !lookup_record[506];
+			check_ff[0] <= check_live && lookup_record[506];
 			request_live <= (((w_next[513] && w_next[507]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 		end
 	(* preserve, dont_retime *) reg [3:0] ram_owner;

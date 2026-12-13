@@ -394,7 +394,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     record_t input_record;
     /* verilator lint_off UNUSEDSIGNAL */
     /* verilator lint_on UNUSEDSIGNAL */
-    record_t m_next,w_next,skid_next,next_check_record;
+    record_t m_next,w_next,skid_next;
     memory_state_t memory_state_next;
     typedef struct packed {
         logic [31:0] address;
@@ -408,7 +408,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     (* dont_retime *) logic [31:0] late_dat;
     logic resp_err,resp_err2;
     logic [31:0] resp_dat;
-    logic next_check_enable;
 
     (* dont_retime *) memory_state_t memory_state;
     (* dont_retime *) logic [31:0] saved_load;
@@ -763,6 +762,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         if(a_kind==BLOCK)input_record.format=0;
         input_record.ld=ld_of(input_record);input_record.sp=sp_of(input_record);
     end
+    wire retry_access=retry||(fill_ended&&!late_done&&w.valid&&w.memory&&
+        (memory_state==RUN||memory_state==HOLD));
     always_comb begin
         m_next=m;w_next=w;skid_next=skid;memory_state_next=memory_state;w_cls_next=w_cls;
             case(memory_state)
@@ -791,8 +792,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             // captured before the new tag/data existed. Re-read that owner
             // before exposing it to IDLE; otherwise a false miss can evict
             // the freshly installed dirty store line.
-            if(retry||(fill_ended&&!late_done&&w.valid&&w.memory&&
-                (memory_state==RUN||memory_state==HOLD)))memory_state_next=RETRY0;
+            if(retry_access)memory_state_next=RETRY0;
             if(defer_load)begin memory_state_next=LOAD_RETURN;end
             if(resp_err&&w_blkwb)memory_state_next=RESTORE;
             if(wb_flush)begin
@@ -801,18 +801,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
                 m_next.load_writer=0;w_next.load_writer=0;skid_next.load_writer=0;memory_state_next=RUN;
 
             end
-    end
-    // Capture the complete translation owner beside the existing cache
-    // lookup ownership transitions. FCSE was applied when A entered M.
-    always_comb begin
-        next_check_record=(memory_state_next==HOLD||memory_state_next==RETRY1||memory_state_next==SWAP1)?w_next:m_next;
-        // RUN has already sent A's index to the synchronous RAMs.
-        // On a stall the next check record is W instead. Its original
-        // response is still live or has been saved. Checking W again
-        // against A's row can start a spurious data translation walk.
-        next_check_enable=memory_state_next==RUN||
-            (memory_state_next==HOLD&&memory_state!=RUN)||
-            memory_state_next==RELOAD1||memory_state_next==RETRY1||memory_state_next==SWAP1;
     end
     // Launch the translation payload with the speculative RAM index.
     // W's completion only decides whether the check is live. A fast
@@ -827,7 +815,39 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         HOLD,RETRY0,RETRY1,SWAP0,SWAP1:lookup_record=w;
         default:lookup_record=input_record;
     endcase
+    // Decide the operation alongside the row read. RUN can use A
+    // only on completion. A stalled HOLD rechecks W. Completing a
+    // held access either starts RELOAD0 or advances two non-memory
+    // instructions, so neither case needs a check on that edge.
+    logic issue_check;
+    always_comb case(memory_state)
+        RUN:issue_check=done;
+        HOLD:issue_check=!done;
+        RELOAD0,RELOAD1,RETRY0,RETRY1,SWAP0,SWAP1:issue_check=1;
+        default:issue_check=0;
+    endcase
+    wire check_live=issue_check&&lookup_record.valid&&lookup_record.memory&&
+        !retry_access&&!defer_load&&!(resp_err&&w_blkwb)&&!wb_flush;
     // synthesis translate_off
+    // Compare with the complete owner after all state transitions.
+    record_t next_check_record;
+    logic next_check_enable;
+    always_comb begin
+        next_check_record=(memory_state_next==HOLD||memory_state_next==RETRY1||memory_state_next==SWAP1)?w_next:m_next;
+        // RUN has already sent A's index to the synchronous RAMs.
+        // On a stall the next check record is W instead. Its original
+        // response is still live or has been saved. Checking W again
+        // against A's row can start a spurious data translation walk.
+        next_check_enable=memory_state_next==RUN||
+            (memory_state_next==HOLD&&memory_state!=RUN)||
+            memory_state_next==RELOAD1||memory_state_next==RETRY1||memory_state_next==SWAP1;
+    end
+    always @(posedge i_clk) if(!i_reset)begin
+        assert (check_live==(next_check_enable&&next_check_record.valid&&next_check_record.memory))
+            else $fatal(1,"Wrong translation check enable");
+        if(check_live)assert (lookup_record.store==next_check_record.store)
+            else $fatal(1,"Wrong translation direction");
+    end
     always @(posedge i_clk) if(!i_reset&&next_check_enable&&
                                  next_check_record.valid&&next_check_record.memory)
         assert ({lookup_record.fcse_address[31:2],lookup_record.flags[4:0],
@@ -848,8 +868,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             check_ff.address<={lookup_record.fcse_address[31:2],2'b0};
             check_ff.user_access<=lookup_record.user_access;
             check_ff.format<=lookup_record.format;
-            check_ff.rd<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&!next_check_record.store;
-            check_ff.wr<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&next_check_record.store;
+            check_ff.rd<=check_live&&!lookup_record.store;
+            check_ff.wr<=check_live&&lookup_record.store;
             request_live<=(w_next.valid&&w_next.memory&&
                 !w_cls_next.exc&&
                 (memory_state_next==RUN||memory_state_next==HOLD))&&
