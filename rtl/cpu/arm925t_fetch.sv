@@ -92,6 +92,11 @@ module arm925t_fetch #(
                                               (prediction.target[0] ? 32'd2 : 32'd4);
     (* keep *) wire [31:0] sequential_next = sequential_pc +
                                               (sequential_thumb ? 32'd2 : 32'd4);
+    // A killed F2 is draining an earlier redirect. Otherwise only
+    // F2 itself can need replay. Prepare the address and state before
+    // the I-cache finishes checking the line and returning a retry.
+    (* keep *) wire [31:0] replay_pc = killed ? restart_pc : f2.pc;
+    (* keep *) wire replay_thumb = killed ? restart_thumb : f2.thumb;
     logic unused;
     assign unused = &{1'b0, i_redirect_target[0], i_redirect_pointer, i_redirect_count,
         i_redirect_action, i_redirect_link, i_predictor_clear, i_update, i_update_pc,
@@ -268,10 +273,8 @@ module arm925t_fetch #(
                 if (retry || killed) begin
                     f1.valid <= 0;
                     f2.valid <= 0;
-                    sequential_pc <= i_redirect ? {i_redirect_target[31:1],1'b0} :
-                                     retry ? f2.pc : restart_pc;
-                    sequential_thumb <= i_redirect ? i_redirect_thumb :
-                                        retry ? f2.thumb : restart_thumb;
+                    sequential_pc <= replay_pc;
+                    sequential_thumb <= replay_thumb;
                 end
                 if (i_redirect) begin
                     f1 <= {1'b1,i_redirect_thumb,epoch+2'd1,{i_redirect_target[31:1],1'b0}};
@@ -280,15 +283,19 @@ module arm925t_fetch #(
                     sequential_thumb <= i_redirect_thumb;
                 end
             end
+            // A stalled redirect overrides a retry. A stalled
+            // retry needs F2 itself. Hold the saved address until
+            // the outstanding lookup drains or a new redirect wins.
+            if (i_redirect || !killed) begin
+                restart_pc <= i_redirect ? {i_redirect_target[31:1],1'b0} : f2.pc;
+                restart_thumb <= i_redirect ? i_redirect_thumb : f2.thumb;
+            end
             if (i_redirect) begin
                 epoch <= epoch + 1'b1;
                 head_select <= 8'b1; tail <= 0; count <= 0;
                 killed <= o_stall;
-                restart_pc <= {i_redirect_target[31:1],1'b0};
-                restart_thumb <= i_redirect_thumb;
             end else if (retry) begin
                 killed <= o_stall;
-                restart_pc <= f2.pc; restart_thumb <= f2.thumb;
             end else if (advance && killed) killed <= 0;
         end
     end

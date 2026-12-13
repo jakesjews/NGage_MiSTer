@@ -8675,6 +8675,8 @@ module arm925t_fetch (
 	(* keep *) wire [31:0] redirect_next = {i_redirect_target[31:1], 1'b0} + (i_redirect_thumb ? 32'd2 : 32'd4);
 	(* keep *) wire [31:0] predicted_next = {prediction[42:12], 1'b0} + (prediction[11] ? 32'd2 : 32'd4);
 	(* keep *) wire [31:0] sequential_next = sequential_pc + (sequential_thumb ? 32'd2 : 32'd4);
+	(* keep *) wire [31:0] replay_pc = (killed ? restart_pc : f2[31-:32]);
+	(* keep *) wire replay_thumb = (killed ? restart_thumb : f2[34]);
 	wire unused;
 	assign unused = &{1'b0, i_redirect_target[0], i_redirect_pointer, i_redirect_count, i_redirect_action, i_redirect_link, i_predictor_clear, i_update, i_update_pc, i_update_target, i_update_thumb, i_update_taken, i_update_hit, i_update_state, i_update_kind};
 	assign predicted = ((prediction[44] && f1[35]) && (f1[33-:2] == epoch)) && !killed;
@@ -8862,8 +8864,8 @@ module arm925t_fetch (
 				if (retry || killed) begin
 					f1[35] <= 0;
 					f2[35] <= 0;
-					sequential_pc <= (i_redirect ? {i_redirect_target[31:1], 1'b0} : (retry ? f2[31-:32] : restart_pc));
-					sequential_thumb <= (i_redirect ? i_redirect_thumb : (retry ? f2[34] : restart_thumb));
+					sequential_pc <= replay_pc;
+					sequential_thumb <= replay_thumb;
 				end
 				if (i_redirect) begin
 					f1 <= {1'b1, i_redirect_thumb, epoch + 2'd1, i_redirect_target[31:1], 1'b0};
@@ -8872,20 +8874,19 @@ module arm925t_fetch (
 					sequential_thumb <= i_redirect_thumb;
 				end
 			end
+			if (i_redirect || !killed) begin
+				restart_pc <= (i_redirect ? {i_redirect_target[31:1], 1'b0} : f2[31-:32]);
+				restart_thumb <= (i_redirect ? i_redirect_thumb : f2[34]);
+			end
 			if (i_redirect) begin
 				epoch <= epoch + 1'b1;
 				head_select <= 8'b00000001;
 				tail <= 0;
 				count <= 0;
 				killed <= o_stall;
-				restart_pc <= {i_redirect_target[31:1], 1'b0};
-				restart_thumb <= i_redirect_thumb;
 			end
-			else if (retry) begin
+			else if (retry)
 				killed <= o_stall;
-				restart_pc <= f2[31-:32];
-				restart_thumb <= f2[34];
-			end
 			else if (advance && killed)
 				killed <= 0;
 		end
