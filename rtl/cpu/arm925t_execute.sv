@@ -219,6 +219,23 @@ module arm925t_execute #(
     end
     assign s_wait=s_block|(s_w&{4{!s_load_hit}});
     assign a_wait=a_block|(a_w&{4{!a_load_hit}});
+    // A return can only repair a saved wait, never an operand with
+    // a live bypass. Decide this from the registered owner so neither
+    // the TLB permission nor the cache hit selects a 32-bit word.
+    wire [3:0] pending_s=holding?s_pending:i_pending;
+    logic [3:0] repair_s,repair_a;
+    always_comb for(int src=0;src<4;src++)begin
+        repair_s[src]=pending_s[src]&&!(|i_forward_match[src]);
+        repair_a[src]=a.pending[src]&&a.track_pending[src];
+    end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset)for(int src=0;src<4;src++)begin
+        if(i_valid)assert (repair_s[src]==(s_wait[src]&&!(|i_forward_match[src])))
+            else $fatal(1,"S repair has a live writer");
+        if(a_valid)assert (repair_a[src]==(a_wait[src]&&a.track_pending[src]))
+            else $fatal(1,"A repair has a live writer");
+    end
+    // synthesis translate_on
     logic [31:0] shifted;
     logic [7:0] shift_amount;
     logic [1:0] shift_type;
@@ -603,14 +620,13 @@ module arm925t_execute #(
                 // A retired return is older than every live M/W match. It
                 // may repair only an operand whose live producer has left.
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
-                    if(((holding?s_pending[src]:i_pending[src]))&&
-                        !(|i_forward_match[src])&&s_return_match[src][port])
+                    if(repair_s[src]&&s_return_match[src][port])
                         held[src]<=i_return_data[port];
             end
             if(i_valid&&!accept)begin
                 holding<=1;s_pending<=s_wait;
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
-                    if(s_wait[src]&&!(|i_forward_match[src])&&s_return_match[src][port])s_pending[src]<=0;
+                    if(repair_s[src]&&s_return_match[src][port])s_pending[src]<=0;
             end
             if(i_valid&&can_prepare&&prepare_rm&&!prepared)
                 prepared<=1;
@@ -626,7 +642,7 @@ module arm925t_execute #(
                 a.store_data<=a.take[3][0]&&i_load_owner[1] ? i_w_load_data : store_a;
                 a.pending<=a_wait;
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
-                    if(a_wait[src]&&a.track_pending[src]&&a_return_match[src][port])begin
+                    if(repair_a[src]&&a_return_match[src][port])begin
                         case(src)
                             0:a.left<=i_return_data[port];1:a.right<=i_return_data[port];
                             2:a.special<=i_return_data[port];3:a.store_data<=i_return_data[port];
@@ -701,7 +717,7 @@ module arm925t_execute #(
                 // (BX/SWP Rm and the first block base) on this same edge.
                 for(int src=0;src<4;src++)begin
                     for(int port=0;port<2;port++)
-                        if(i_used[src]&&!i_early[src]&&s_wait[src]&&!(|i_forward_match[src])&&s_return_match[src][port])begin
+                        if(i_used[src]&&!i_early[src]&&repair_s[src]&&s_return_match[src][port])begin
                             case(src)
                                 0:a.left<=i_return_data[port];1:a.right<=i_return_data[port];
                                 2:a.special<=i_return_data[port];3:a.store_data<=i_return_data[port];
