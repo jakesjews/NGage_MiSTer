@@ -13176,3 +13176,30 @@ inputs, testbench and reference outputs.
 | `asphalt-single` | 8,264 | 8,297 |
 | `sega-scan` | 3,463,858 | 4,472,937 |
 | `diffuse_m10_8x8_jpeg` | 35,913 | 35,921 |
+
+### Performance experiments on the release CPU
+
+Two isolated branches used the same ten Quartus seeds as the release
+(5, 6, 7, 9, 13, 20, 30, 40, 50, 80), the same 104 MHz constraint
+and version string 261202. Each seed's score is the worse of the two
+slow setup corners. Endpoint counts are for the best seed at 100 °C.
+
+| Build | Best seed | Best setup (ns) | Mean setup (ns) | Failing endpoints |
+|---|---:|---:|---:|---:|
+| [Release](https://github.com/jakesjews/NGage_MiSTer/actions/runs/48208910320) | 50 | −1.221 | −1.669 | 902 |
+| [Repeated loads, `d05214a`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49056281346) | 7 | −1.448 | −1.877 | 1,552 |
+| [Loads, branch history and immediate shifts, `228fa15`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49056763271) | 50 | −2.063 | −2.258 | 3,563 |
+
+The same `arm9_texel` binary took 6,152, 5,896 and 5,512 clocks
+respectively. Branch history cut the alternating ARM loop from 744
+to 296 clocks but increased the last pseudorandom loop from 1,176
+to 1,232. Neither experiment matched release timing. Only the release
+was measured on the board.
+
+Across the 30 simulated application measurements above, repeated loads
+alone reduced the median in eight and tied in 22. The largest throughput
+gain was 3.74% on `asphalt-table`. With all three changes, 26 medians
+fell and four tied. The largest gain was 10.50% on `sega-scan` at 0:0.
+Two gains on `fill16_frame` were only one clock apiece. Each comparison
+used the same workload bytes, oracles and memory waits. Game workloads
+measure specific routines and cannot establish a change in frame rate.
