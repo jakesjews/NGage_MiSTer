@@ -1,21 +1,21 @@
-# A trusted W hit can supply operands to S and A on its first clock.
-# The primary M/W result feeds an immediate shift directly.
+# A can use a W hit immediately. The shifter still waits for S.
+# Primary ALU results feed an immediate shift from M/W. Loads still wait for S.
 # Single transfers take Rn and unshifted Rm in A. S still rotates shifted offsets.
 # Sixteen repetitions and the trailing marker. The cases exercise uses of
 # a preceding load, ALU or multiply result, including immediate shifts.
 plain 33
 use_alu 49
 use_far 49
-use_amount 81
+use_amount 97
 amount 49
 use_value 49
-use_value2 65
+use_value2 81
 use_plain_of_shift 49
 use_base 49
-use_index 65
-use_mul_rs 81
-use_mul_rm 81
-use_mul_far 81
+use_index 81
+use_mul_rs 97
+use_mul_rm 97
+use_mul_far 97
 mul 50
 mul_use 50
 mul_mul 66
@@ -24,8 +24,8 @@ shifts 97
 sum_shift 33
 use_store_base 49
 bytes 65
-use_value_s 65
+use_value_s 81
 sum_shift_s 49
 thumb_sum_shift 49
-thumb_use_value 65
+thumb_use_value 81
 thumb_extend 64

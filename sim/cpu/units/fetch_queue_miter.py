@@ -8,9 +8,7 @@ with that write in. It must do in every clock what the stage did that wrote
 the entry in the clock of the push: the two, the reference read from git,
 run on the same inputs, and every output is compared, and the queue itself
 (the new stage's view of each entry against the old stage's entry), the
-tail, the head and the count. An empty queue preloads a speculative word
-for D1. Check that register on every clock and compare it to the old word
-whenever there is an entry, including a pending or stalled head.
+tail, the head and the count.
 
 The inputs are arbitrary: redirects, the cache's answers (data, acknowledge,
 error, retry, a fill pending, done and faulted), decode's readiness in runs
@@ -49,7 +47,7 @@ WIDTH = {'o_address_nxt': 32, 'o_address_check': 32, 'o_address': 32, 'o_dbg_fet
          'o_pred_state': 2, 'o_pred_kind': 2, 'o_ras_pointer': 3, 'o_ras_count': 4}
 decl = ''.join('    wire [%d:0] g_%s, d_%s;\n' % (WIDTH.get(o, 1) - 1, o, o) for o in OUTS)
 ports = lambda p: ', '.join('.%s(%s_%s)' % (o, p, o) for o in OUTS)
-cmp = ' || '.join('g_%s !== d_%s' % (o, o) for o in OUTS if o != 'o_word')
+cmp = ' || '.join('g_%s !== d_%s' % (o, o) for o in OUTS)
 tb = '''module miter(output logic done);
     logic clk=0,reset,redirect,redirect_thumb,predictor_clear,update,u_thumb,u_taken,u_hit,ack,error,retry,fill_pending,fill_done,fill_fault,ready;
     logic [31:0] redirect_target,redirect_link,u_pc,u_target,data;
@@ -67,7 +65,6 @@ tb = '''module miter(output logic done);
     logic [31:0] xs=32'h2545f491;
     function automatic [31:0] r(); xs^=xs<<13; xs^=xs>>17; xs^=xs<<5; return xs; endfunction
     function automatic [31:0] addr(); return {24'd0,8'(r()&8'hfe)}|((r()&7)==0?32'h4000:32'd0); endfunction
-    logic [31:0] expected_word;
     logic slow;   // decode holds for a run of clocks, so that the queue fills
     initial begin
         done=0;reset=1;slow=0;
@@ -96,11 +93,7 @@ tb = '''module miter(output logic done);
                 if(redirect&&dut.push_v&&dut.push_tail==0)redirect_after++;
                 if(gold.pop&&dut.push_v&&gold.next_select[dut.push_tail])pop_after++;
             end
-            if(gold.count==0 || (gold.count==1 && gold.pop)) expected_word=gold.pushed.word;
-            else if(gold.pop) expected_word=gold.next_packet.word;
             clk=1;#1;clk=0;#1;
-            if(d_o_word!==expected_word || (gold.count!=0 && d_o_word!==g_o_word))
-                $fatal(1,"cycle %0d: wrong D1 instruction word",cycle);
             if(''' + cmp + ''')
                 $fatal(1,"cycle %0d: the fetch stages' outputs differ",cycle);
             for(int q=0;q<8;q++)if((dut.push_v&&dut.push_tail==q[2:0]?dut.push_pkt:dut.queue[q])!==gold.queue[q])$fatal(1,"cycle %0d: queue entry %0d differs",cycle,q);
@@ -109,7 +102,7 @@ tb = '''module miter(output logic done);
         $display("pushes %0d, pops %0d, pushes at the head %0d, clocks full %0d, redirects %0d, retries %0d; a fill done with a pending entry in the queue %0d, in the stage %0d; in the clock after a push: a redirect reading entry 0 %0d, a pop reading the pushed entry %0d; resets %0d, with a push in the reset's clock %0d",
                  pushes,pops,at_head,full,redirects,retries,done_in_queue,done_in_stage,redirect_after,pop_after,resets,reset_push);
         if(!(pushes>100000&&pops>100000&&at_head>10000&&full>10000&&redirects>10000&&retries>1000&&done_in_queue>10000&&done_in_stage>10000&&redirect_after>1000&&pop_after>10000&&resets>50&&reset_push>10))$fatal(1,"coverage");
-        $display("PASS: the fetch queue written a clock later, against the fetch stage of ''' + GOLD + ''': D1 preload, occupied words, other outputs, queue, pointers and head");
+        $display("PASS: the fetch queue written a clock later, against the fetch stage of ''' + GOLD + ''': every output, the queue, its pointers and its head in every clock");
         done=1;$finish;
     end
 endmodule

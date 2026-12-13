@@ -69,9 +69,12 @@ input logic i_lock_owner_move,
 // lock of the register W held on this one (the core's return_tag).
 (* dont_retime *) output logic     o_lock_return,
 (* dont_retime *) output logic     o_returning,
-// ARM925T: only non-faulting cache requests can use the first-edge
-// ACK. A blocked uncached request returns through o_ack and o_err.
-output logic                      o_ack_fast,
+// ARM925T: an acknowledge that is certain from registered predicates
+// alone (a cacheable IDLE access without fault, walk or alignment error,
+// hit or miss; a hit under a miss; or UNC_DONE, a registered state). It
+// implies o_ack and !o_err2, with o_err == o_err_fast (UNC_DONE's
+// registered bus error; 0 otherwise).
+output logic                      o_ack_fast, o_err_fast,
 output logic                      o_fill_busy_nxt,
 // ARM925T: in the first IDLE clock after a fill, the request that waited
 // through its end has its own, current lookup response (see keep_nxt).
@@ -682,8 +685,9 @@ assign o_err2 = err2_flat;
 // Sample the registered operation here without waiting for that strobe.
 // Only i_wr can cause an actual write.
 wire fast_slot = state_ff[IDLE] && i_tlb_hit_ready && !(i_store && i_post_full);
-assign o_ack_fast = !i_align_fault && i_cache_en && i_hit_ok &&
-                    (fast_slot || (hum_slot_ff && i_cache_hit_early));
+assign o_ack_fast = state_ff[UNC_DONE] ||
+                    (!i_align_fault && i_cache_en && i_hit_ok &&
+                     (fast_slot || (hum_slot_ff && i_cache_hit_early)));
 // In IDLE the request holds the lookup precisely when it cannot
 // acknowledge. The two active uncached stages hold it unconditionally.
 assign o_hold = state_ff[UNCACHEABLE_PREPARE] || state_ff[UNCACHEABLE] ||
@@ -692,6 +696,7 @@ assign o_hold = state_ff[UNCACHEABLE_PREPARE] || state_ff[UNCACHEABLE] ||
 always @(posedge i_clk) if(!i_reset && access_now)
         assert(i_store == i_wr) else $fatal(1,"D-cache operation changed while active");
 // synthesis translate_on
+assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 assign o_fill_busy_nxt = fill_busy_nxt;
 assign fill_busy_nxt = state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE] ||
                 state_nxt[UNLOCK_REG] || state_nxt[UNLOCK_WR] ||

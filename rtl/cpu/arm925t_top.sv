@@ -227,7 +227,7 @@ logic [63:0]     dc_wreg_idx;
 logic [5:0]      dc_rreg_idx_bin;
 logic [5:0]      dc_lock_tag;
 logic dc_lock_any, dc_lock_owner;
-logic dc_lock_return, dc_returning, dc_ack_fast, data_fill_busy_nxt;
+logic dc_lock_return, dc_returning, dc_ack_fast, dc_err_fast, data_fill_busy_nxt;
 logic data_fill_keep_nxt, data_fill_kept;
 logic [5:0] dc_lock_owner_hold, dc_lock_owner_advance;
 logic dc_lock_owner_move;
@@ -383,6 +383,7 @@ arm925t_core #(
 .i_dc_lock_return       (dc_lock_return),
 .i_dc_returning         (dc_returning),
 .i_data_ack_fast        (dc_ack_fast),
+.i_data_err_fast        (dc_err_fast),
 .i_data_fill_busy_nxt   (data_fill_busy_nxt),
 .i_data_fill_keep_nxt   (data_fill_keep_nxt),
 .i_data_fill_kept       (data_fill_kept),
@@ -510,6 +511,7 @@ u_data_cache (
 .o_lock_return          (dc_lock_return),
 .o_returning            (dc_returning),
 .o_ack_fast             (dc_ack_fast),
+.o_err_fast             (dc_err_fast),
 .o_fill_busy_nxt        (data_fill_busy_nxt),
 .o_fill_keep_nxt        (data_fill_keep_nxt),
 .o_fill_kept            (data_fill_kept),

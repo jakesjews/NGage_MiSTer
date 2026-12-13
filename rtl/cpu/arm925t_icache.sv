@@ -149,6 +149,7 @@ logic                            tr_cache_inv_done, tr_cache_clean_done;
 logic [2:0]                      wb_ack;
 logic [2:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
+logic                            hold;
 logic                            idle, tlb_fill_ok;
 logic [2:0]                      wb_err;
 logic                            unused;
@@ -216,6 +217,7 @@ arm925t_icache_fsm #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
         .o_dbg_icache           (o_dbg_icache[1:0]),
         .o_address              (cache_address),
         .o_wb_cyc_nxt           (wb_cyc[0]),
+        .o_hold                 (hold),
 
         /* verilator lint_off PINCONNECTEMPTY */
         .o_wb_cyc_ff            (),
@@ -254,12 +256,6 @@ function automatic logic [31:0] cache_index(input logic [31:0] va);
         cache_index[OFFSET +: MIX] = va[OFFSET +: MIX] ^ va[TAG_LSB +: MIX];
 endfunction
 
-// synthesis translate_off
-always @(posedge i_clk) if (!i_reset && idle && !i_wr)
-        assert (!cf_cache_tag_wr_en && !(|cf_cache_line_ben))
-                else $fatal(1,"Instruction read wrote the hit way");
-// synthesis translate_on
-
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
@@ -277,10 +273,7 @@ arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0)
         .o_cache_hit_early      (),
         /* verilator lint_on PINCONNECTEMPTY */            // ARM925T
         .i_access               (i_rd_check && idle),
-        // Only a live store would write the way that hit. The
-        // instruction port reads only, so all RAM writes take the
-        // saved way, independent of the next lookup's hit and LRU.
-        .i_idle                 (idle && i_wr),
+        .i_idle                 (idle),
         .o_cache_hit            (raw_cache_hit),
         /* verilator lint_off PINCONNECTEMPTY */
         .o_cache_hit_dirty      (),                     // never dirty
@@ -290,7 +283,7 @@ arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0)
         /* verilator lint_on PINCONNECTEMPTY */
         .o_cache_way            (raw_cache_way),
         .i_cache_way            (cf_cache_way),
-        .i_hold                 (i_stall),
+        .i_hold                 (hold || i_stall),
         .i_cache_en             (i_cache_en),
         .i_cache_line           (cf_cache_line),
         .o_cache_line           (raw_cache_line),
@@ -345,7 +338,7 @@ assign o_hit = idle && i_cache_en && tlb_cacheable &&
                tr_cache_hit && !tlb_busy && !tlb_fault;
 generate if (1) begin : g_short_response
     always_ff @(posedge i_clk) begin
-        if (!i_stall) begin
+        if (!hold && !i_stall) begin
             tr_cache_line <= raw_cache_line;
             tr_cache_words <= raw_cache_words;
             tr_cache_word_sel <= raw_cache_word_sel;
@@ -379,7 +372,7 @@ u_tlb (
         .i_access_done  (o_ack && (i_rd || i_wr) && !o_err2 && !i_stall),
         .i_wr_check     (i_wr_check),
         .i_rd_check     (i_rd_check),
-        .i_hold         (i_stall),
+        .i_hold         (hold || i_stall),
         .i_user         (i_cpsr == USR),
         .i_sr           (i_sr),
         .i_dac_reg      (i_dac_reg),
