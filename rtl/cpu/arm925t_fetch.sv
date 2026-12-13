@@ -5,7 +5,7 @@
 // THUMB_HALF: a Thumb fetch at pc[1] stores its upper halfword in the low
 // half at queue push, so decode's instruction is the queue's word without
 // a thumb/pc multiplexer behind the head select.
-// HEAD_FF: the output selects a registered queue entry, the staged
+// HEAD_FF: the metadata selects a registered queue entry, the staged
 // push or the first queue slot after a redirect. No wide enable is
 // driven by a cache response.
 // QUEUE_STAGED: a push is decided late in its clock (the cache's answer for
@@ -177,7 +177,20 @@ module arm925t_fetch #(
     assign o_valid = count != 0 && !head_ff.pending && head_ff.epoch == epoch;
     assign pop = o_valid && i_ready;
     assign o_pc = head_ff.pc;
-    assign o_word = head_ff.word;
+    // The instruction feeds Thumb expansion in D1. If F2 can become the
+    // new head, sample its word even on a retry or a stall. Without a
+    // push the queue will be empty and the word cannot be consumed.
+    // A fill completion can change pending/fault but never the word.
+    (* dont_retime *) logic [31:0] front_word;
+    always_ff @(posedge i_clk) begin
+        if (count == 0 || (count == 1 && pop)) front_word <= pushed.word;
+        else if (pop) front_word <= next_packet.word;
+    end
+    assign o_word = front_word;
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset && count != 0)
+        assert (front_word == head_ff.word) else $fatal(1,"Wrong fetch head word");
+    // synthesis translate_on
     assign o_thumb = head_ff.thumb;
     assign o_fault = head_ff.fault;
     assign o_predicted = head_ff.prediction.predicted;

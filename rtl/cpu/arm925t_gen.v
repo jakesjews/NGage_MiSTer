@@ -8748,7 +8748,16 @@ module arm925t_fetch (
 	assign o_valid = ((count != 0) && !head_ff[47]) && (head_ff[46-:2] == epoch);
 	assign pop = o_valid && i_ready;
 	assign o_pc = head_ff[81-:32];
-	assign o_word = head_ff[113-:32];
+	(* dont_retime *) reg [31:0] front_word;
+	always @(posedge i_clk)
+		if ((count == 0) || ((count == 1) && pop))
+			front_word <= pushed[113-:32];
+		else if (pop)
+			front_word <= next_packet[113-:32];
+	assign o_word = front_word;
+	always @(posedge i_clk)
+		if (!i_reset && (count != 0))
+			;
 	assign o_thumb = head_ff[49];
 	assign o_fault = head_ff[48];
 	assign o_predicted = head_ff[44];
