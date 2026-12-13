@@ -34,7 +34,7 @@ module execute_tb;
     // i_shift_pre is formed from this record exactly as decode registers it
     // (arm925t_decode shift_controls, op1_class).
     logic i_load_trust,i_writer_check,i_lock_any;
-    wire i_self_dep=1'b0;
+    logic i_self_dep;
     wire o_ready_payload;
     logic [18:0] i_shift_pre;
     // WRITES_PRE: decode's destination mask for this record (arm925t_decode
@@ -246,7 +246,7 @@ module execute_tb;
             end
         end
     end
-    arm925t_execute #(.DIRECT_PORTS(1)) dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_advance_a_tag('0),.i_w_load_data(real_value[1][0]),.i_w_alu_data(real_value[1][0]),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
+    arm925t_execute #(.DIRECT_PORTS(1)) dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_advance_a_tag('0),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
         .i_return_next_tag(normal_return_tag),
         .i_return_ready(|normal_return_select),.i_return_s_match(normal_s_match),.i_load_wait(1'b0),.i_ready(ready_m),.i_mw_tag(real_tag),.i_mw_value(real_value),.i_mw_valid(real_write),
 .o_valid(raw_o_valid),.o_pc(raw_o_pc),.o_instruction(raw_o_instruction),.o_cpsr(raw_o_cpsr),.o_cpsr_next(raw_o_cpsr_next),.o_kind(raw_o_kind),.o_thumb(raw_o_thumb),.o_fault(raw_o_fault),.o_first(raw_o_first),.o_last(raw_o_last),.o_condition_pass(raw_o_condition_pass),.o_dest(raw_o_dest),.o_result(raw_o_result),.o_write(raw_o_write),.o_write_flags(raw_o_write_flags),.o_pc_write(raw_o_pc_write),.o_memory(raw_o_memory),.o_store(raw_o_store),.o_address(raw_o_address),.o_store_data(raw_o_store_data),.o_psr_source(raw_o_psr_source),.o_saved_psr(raw_o_saved_psr),.o_original_base(raw_o_original_base),.o_next_pc(raw_o_next_pc),.o_prediction_target(raw_o_prediction_target),.o_spsr_tag(raw_o_spsr_tag),.o_predicted(raw_o_predicted),.*);
@@ -283,7 +283,7 @@ module execute_tb;
         i_last='0;
         i_kind='0;
         manual_producers=0;i_load_hit=0;i_load_owner=0;
-        i_writer_check=0;i_load_trust=1;i_lock_any=0;
+        i_writer_check=0;i_load_trust=1;i_lock_any=0;i_self_dep=0;
         i_condition='0;i_pending=0;i_return_select=0;i_return_data=0;
         i_tag='0;
         i_used='0;
@@ -588,9 +588,20 @@ module execute_tb;
         // Advance the precomputed token before dropping the manually driven
         // M ownership; real M/W registers and this token move on one edge.
         i_mw_value[1][0]=100;tick();i_load_owner=2;
-        #1;check(!raw_o_valid,"W load goes through the operand register");
-        i_mw_valid=0;tick();i_load_owner=0;receive();
+        #1;check(raw_o_valid&&raw_o_result[31:0]==106,"younger W hit supplies A directly");
+        tick();i_mw_valid=0;i_load_owner=0;receive();
         check(o_result[0]==106,"younger load hit supplies late operand");
+        // A consumer that overwrites its own input cannot retire
+        // on an apparent hit to a departing victim. Let W leave,
+        // then use the word from the background fill.
+        reset_case();manual_producers=1;i_self_dep=1;i_dest[0]=0;
+        i_mw_valid=4'b0100;i_mw_tag=0;i_load_owner=2;i_load_hit=1;i_load_trust=0;
+        i_mw_value[1][0]=32'hbad0bad0;i_value[1]=6;send();
+        check(o_a_valid&&!raw_o_valid,"untrusted hit cannot release self-dependent A");
+        i_mw_valid=0;tick();i_load_owner=0;i_load_hit=0;
+        repeat(3)begin tick();check(!raw_o_valid,"keep self-dependent writer reserved");end
+        i_return_select[1]=64'd1;i_return_data[1]=200;tick();i_return_select=0;receive();
+        check(o_result[0]==206,"self-dependent A uses the returned word");
         // The youngest writer can also be an ALU result. A stale pending
         // bit from an older load must not deadlock its ready replacement.
         reset_case();manual_producers=1;i_pending=1;

@@ -2879,8 +2879,6 @@ module arm925t_core (
 		.i_ras_pointer(d_ras_pointer),
 		.i_ras_count(d_ras_count),
 		.i_mw_value(mw_value),
-		.i_w_load_data(i_data_short_data),
-		.i_w_alu_data(older[28+:32]),
 		.i_mw_tag(mw_tag),
 		.i_mw_valid(mw_write),
 		.i_ready(backend_ready),
@@ -7439,8 +7437,6 @@ module arm925t_execute (
 	i_ras_pointer,
 	i_ras_count,
 	i_mw_value,
-	i_w_load_data,
-	i_w_alu_data,
 	i_mw_tag,
 	i_mw_valid,
 	i_ready,
@@ -7569,8 +7565,6 @@ module arm925t_execute (
 	input wire [2:0] i_ras_pointer;
 	input wire [3:0] i_ras_count;
 	input wire [127:0] i_mw_value;
-	input wire [31:0] i_w_load_data;
-	input wire [31:0] i_w_alu_data;
 	input wire [23:0] i_mw_tag;
 	input wire [3:0] i_mw_valid;
 	input wire i_ready;
@@ -7870,7 +7864,7 @@ module arm925t_execute (
 		begin : sv2v_autoblock_8
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				late_value[src * 32+:32] = ((((({32 {a[0 + ((src * 6) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 6)]}} & i_w_alu_data)) | ({32 {a[0 + ((src * 6) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 6) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 6) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 6) + 5)]}} & block_base);
+				late_value[src * 32+:32] = ((((({32 {a[0 + ((src * 6) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 6)]}} & i_mw_value[64+:32])) | ({32 {a[0 + ((src * 6) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 6) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 6) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 6) + 5)]}} & block_base);
 		end
 	end
 	always @(*) begin
@@ -7935,16 +7929,19 @@ module arm925t_execute (
 			writer_blocked <= i_writer_check && !(i_load_hit && i_load_trust);
 		else if (i_ready && !i_lock_any)
 			writer_blocked <= 0;
-	wire operands_ready = (!(|a_w) && !(|a_block)) && !writer_blocked;
-	wire a_ready = (operands_ready && !start_product) && !save_product;
-	(* keep, maxfan = 32 *) wire a_space = !a_valid || (a_ready && i_ready);
+	(* keep *) wire a_available = ((!(|a_block) && !writer_blocked) && !start_product) && !save_product;
+	wire a_needs_hit = |a_w;
+	wire a_ready = a_available && (!a_needs_hit || a_load_hit);
+	(* keep *) wire available_space = !a_valid || (a_available && i_ready);
+	(* keep, maxfan = 32 *) wire a_space = available_space && ((!a_valid || !a_needs_hit) || a_load_hit);
 	always @(posedge i_clk) begin
 		start_product <= a_space && ((i_kind == MUL) || (i_kind == MULL));
 		save_product <= product_phase && a[423];
 	end
 	wire [3:0] early_w = s_w & i_early;
 	wire s_ready = !(|early_w[3:1]) && !(|(s_block & i_early));
-	wire can_prepare = ((i_admit && !i_load_wait) && s_ready) && a_space;
+	(* keep *) wire s_available = ((i_admit && !i_load_wait) && s_ready) && available_space;
+	wire can_prepare = s_available && ((!a_valid || !a_needs_hit) || a_load_hit);
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
 	assign accept = i_valid && o_ready;
@@ -8281,10 +8278,10 @@ module arm925t_execute (
 				end
 			end
 			if (a_valid) begin
-				a[230-:32] <= (a[0] && i_load_owner[1] ? i_w_load_data : left_a);
-				a[198-:32] <= (a[6] && i_load_owner[1] ? i_w_load_data : right_a);
-				a[134-:32] <= (a[12] && i_load_owner[1] ? i_w_load_data : special_a);
-				a[166-:32] <= (a[18] && i_load_owner[1] ? i_w_load_data : store_a);
+				a[230-:32] <= left_a;
+				a[198-:32] <= right_a;
+				a[134-:32] <= special_a;
+				a[166-:32] <= store_a;
 				a[53-:4] <= a_wait;
 				begin : sv2v_autoblock_24
 					reg signed [31:0] src;

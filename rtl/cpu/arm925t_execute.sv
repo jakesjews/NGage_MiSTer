@@ -91,7 +91,6 @@ module arm925t_execute #(
     input logic [2:0] i_ras_pointer,
     input logic [3:0] i_ras_count,
     input logic [1:0][1:0][31:0] i_mw_value,
-    input logic [31:0] i_w_load_data,i_w_alu_data,
     input logic [1:0][1:0][5:0] i_mw_tag,
     input logic [1:0][1:0] i_mw_valid,
     input logic i_ready,
@@ -328,7 +327,7 @@ module arm925t_execute #(
     always_comb begin
         late_own={a.store_data,a.special,a.right,a.left};
         for(int src=0;src<4;src++)
-            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_w_alu_data)|
+            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_mw_value[1][0])|
                 ({32{a.take[src][1]}}&i_mw_value[1][1])|({32{a.take[src][2]}}&i_mw_value[0][0])|
                 ({32{a.take[src][3]}}&i_mw_value[0][1])|({32{a.take[src][5]}}&block_base);
     end
@@ -388,9 +387,6 @@ module arm925t_execute #(
     wire can_skip = a.short_skip && !i_predicted && !i_fault &&
         i_kind==DP && i_dest[0]!=15;
     wire annul = a_valid && condition_pass && can_skip;
-    // A cache response can only update an operand or its pending
-    // bit. S/A advance on registered availability, so the hit and
-    // permission signals never have to reach the pipeline enables.
     // Accept controls validity. Only the current A owner can keep
     // the payload. A blocked S, a register shift or an empty decode
     // slot can leave a bubble but never need to preserve that data.
@@ -404,9 +400,14 @@ module arm925t_execute #(
         else if(a_space)writer_blocked<=i_writer_check&&!(i_load_hit&&i_load_trust);
         else if(i_ready&&!i_lock_any)writer_blocked<=0;
     end
-    wire operands_ready=!(|a_w)&&!(|a_block)&&!writer_blocked;
-    wire a_ready=operands_ready&&!start_product&&!save_product;
-    (* keep, maxfan = 32 *) wire a_space=!a_valid||(a_ready&&i_ready);
+    // A late source can consume W on a hit. The owner picks the
+    // word independently of permission. If it misses, A retains
+    // the pending source and accepts only the corresponding return.
+    (* keep *) wire a_available=!(|a_block)&&!writer_blocked&&!start_product&&!save_product;
+    wire a_needs_hit=|a_w;
+    wire a_ready=a_available&&(!a_needs_hit||a_load_hit);
+    (* keep *) wire available_space=!a_valid||(a_available&&i_ready);
+    (* keep, maxfan = 32 *) wire a_space=available_space&&(!a_valid||!a_needs_hit||a_load_hit);
     always_ff @(posedge i_clk)begin
         start_product<=a_space&&(i_kind==MUL||i_kind==MULL);
         save_product<=product_phase&&a.ins[21];
@@ -414,10 +415,11 @@ module arm925t_execute #(
     // Rn can always sample W at the S/A edge. A missed base
     // leaves a pending bit in A and gets repaired in both the ALU
     // and address registers. Only Rm and Rs must wait here for the
-    // shifter. No hit or permission signal controls S admission.
+    // shifter. An A hit may release its slot on this same edge.
     wire [3:0] early_w=s_w&i_early;
     wire s_ready=!(|early_w[3:1])&&!(|(s_block&i_early));
-    wire can_prepare=i_admit&&!i_load_wait&&s_ready&&a_space;
+    (* keep *) wire s_available=i_admit&&!i_load_wait&&s_ready&&available_space;
+    wire can_prepare=s_available&&(!a_valid||!a_needs_hit||a_load_hit);
     assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
@@ -582,7 +584,7 @@ module arm925t_execute #(
         end
     end
     always @(posedge i_clk) if(!i_reset&&accept&&early_w[0]) begin
-        assert ((s_wait[0]||(i_load_hit&&i_load_trust))&&operand[0]==i_w_load_data)
+        assert ((s_wait[0]||(i_load_hit&&i_load_trust))&&operand[0]==i_mw_value[1][0])
             else $fatal(1,"W did not supply or reserve the early address base");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
@@ -641,12 +643,8 @@ module arm925t_execute #(
                 if(i_reg_shift)begin held_amount<=operand[2][7:0];held_rot<=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];end
             end
             if(a_valid)begin
-                // Route a matching W load to the held operand only.
-                // The live ALU bypass from W carries ALU results.
-                a.left<=a.take[0][0]&&i_load_owner[1] ? i_w_load_data : left_a;
-                a.right<=a.take[1][0]&&i_load_owner[1] ? i_w_load_data : right_a;
-                a.special<=a.take[2][0]&&i_load_owner[1] ? i_w_load_data : special_a;
-                a.store_data<=a.take[3][0]&&i_load_owner[1] ? i_w_load_data : store_a;
+                a.left<=left_a;a.right<=right_a;
+                a.special<=special_a;a.store_data<=store_a;
                 a.pending<=a_wait;
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
                     if(repair_a[src]&&a_return_match[src][port])begin

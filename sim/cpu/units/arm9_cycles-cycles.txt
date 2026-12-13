@@ -1,3 +1,4 @@
+# A can use a W hit immediately. The shifter still waits for S.
 # A blocked request now registers its response before a restart.
 # S captures the address base and register offset before A.
 # The S base can take a trusted hit directly into its register.
@@ -12,16 +13,16 @@ failed_regshift 3 3
 dp_pc 2 11
 dp_regshift_pc 3 12
 ldr_independent 3 3
-ldr_alu 5 5
+ldr_alu 4 4
 ldr_base 5 5
 ldr_shift_amount 7 7
 ldr_shift_value 6 6
-ldr_store 5 5
-ldrb 5 5
-ldrh 5 5
-ldrsb 5 5
-ldrsh 5 5
-ldr_unaligned 5 5
+ldr_store 4 4
+ldrb 4 4
+ldrh 4 4
+ldrsb 4 4
+ldrsh 4 4
+ldr_unaligned 4 4
 # PC loads and returns through a vector use the captured word.
 ldr_pc 3 11
 str 2 2
@@ -72,6 +73,6 @@ umlal_m1 4 4
 umlal_m2 4 4
 umlal_m3 4 4
 umlal_m4 4 4
-load_distance1 5 5
+load_distance1 4 4
 load_distance2 5 5
 load_distance3 6 6
