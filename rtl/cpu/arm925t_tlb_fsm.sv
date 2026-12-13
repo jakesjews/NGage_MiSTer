@@ -69,6 +69,7 @@ input   logic                     i_walk_go,
 input   logic    [7:0]           i_fsr,
 input   logic    [31:0]          i_far,
 input   logic    [31:10]         i_next_far,
+input   logic                    i_hold_far,
 input   logic                    i_cacheable,
 input   logic    [31:0]          i_phy_addr,
 
@@ -207,9 +208,15 @@ assign o_busy  = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_w
 // cache access. The walk address changes only in IDLE. At least one
 // descriptor cycle separates that edge from TRANSLATION_FAULT.
 (* dont_retime *) logic section_match, page_match;
+// Compare both possible FAR values in parallel. A late cache hold
+// selects two bits after the compares instead of steering 22 inputs.
+(* keep *) wire next_section = i_next_far[31:20] == address[31:20];
+(* keep *) wire held_section = i_far[31:20] == address[31:20];
+(* keep *) wire next_page    = next_section && i_next_far[19:10] == address[19:10];
+(* keep *) wire held_page    = held_section && i_far[19:10] == address[19:10];
 always_ff @(posedge i_clk) begin
-        section_match <= i_next_far[31:20] == address[31:20];
-        page_match    <= i_next_far[31:10] == address[31:10];
+        section_match <= i_hold_far ? held_section : next_section;
+        page_match    <= i_hold_far ? held_page : next_page;
 end
 assign fault_match = walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ?
                      section_match : page_match;

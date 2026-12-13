@@ -79,7 +79,9 @@ output logic [31:0]                     o_far,          // Fault Address Registe
 output logic                            o_cacheable,    // Cacheble stats of the PTE.
 output logic                            o_bufferable,
 output logic                            o_wt,           // ARM925T: C=1 B=0, write-through.
-output logic [31:0]                     o_phy_addr      // Physical address.
+// Keep translation in the check stage. Moving a register before
+// the physical address mux puts it ahead of the dirty alias test.
+(* dont_retime *) output logic [31:0]    o_phy_addr      // Physical address.
 );
 
 `include "arm925t_localparams.svh"

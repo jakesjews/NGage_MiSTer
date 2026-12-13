@@ -4647,7 +4647,7 @@ module arm925t_dcache_fsm (
 			repair_ff <= repair_nxt;
 			hum_slot_ff <= hum_slot_nxt;
 			o_live_lookup <= state_nxt[IDLE] || hum_slot_nxt;
-			o_live_trust <= (state_nxt[IDLE] || hum_slot_nxt) && !(o_fill_busy && !fill_busy_nxt);
+			o_live_trust <= (state_nxt[IDLE] && !o_fill_busy) || hum_slot_nxt;
 		end
 	assign hum_slot_nxt = (((state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE]) || state_nxt[UNLOCK_WR]) && lookup_ready_nxt) && (line_safe_nxt || ((state_nxt[CLEAN_SINGLE] && fill_visible_ff) && victim_safe_nxt));
 	assign hum_ack = (((hum_slot_ff && i_hit_ok) && i_cache_en) && !i_align_fault) && i_cache_hit_early;
@@ -11793,7 +11793,7 @@ module arm925t_tlb_check (
 	output reg o_cacheable;
 	output reg o_bufferable;
 	output reg o_wt;
-	output reg [31:0] o_phy_addr;
+	(* dont_retime *) output reg [31:0] o_phy_addr;
 	localparam [1:0] SECTION_ID = 2'b10;
 	localparam [1:0] PAGE_ID = 2'b01;
 	localparam [1:0] FINE_ID = 2'b11;
@@ -12237,6 +12237,7 @@ module arm925t_tlb_fsm (
 	i_fsr,
 	i_far,
 	i_next_far,
+	i_hold_far,
 	i_cacheable,
 	i_phy_addr,
 	o_fsr,
@@ -12287,6 +12288,7 @@ module arm925t_tlb_fsm (
 	input wire [7:0] i_fsr;
 	input wire [31:0] i_far;
 	input wire [31:10] i_next_far;
+	input wire i_hold_far;
 	input wire i_cacheable;
 	input wire [31:0] i_phy_addr;
 	output wire [7:0] o_fsr;
@@ -12553,9 +12555,13 @@ module arm925t_tlb_fsm (
 	assign o_busy = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
 	(* dont_retime *) reg section_match;
 	(* dont_retime *) reg page_match;
+	(* keep *) wire next_section = i_next_far[31:20] == address[31:20];
+	(* keep *) wire held_section = i_far[31:20] == address[31:20];
+	(* keep *) wire next_page = next_section && (i_next_far[19:10] == address[19:10]);
+	(* keep *) wire held_page = held_section && (i_far[19:10] == address[19:10]);
 	always @(posedge i_clk) begin
-		section_match <= i_next_far[31:20] == address[31:20];
-		page_match <= i_next_far[31:10] == address[31:10];
+		section_match <= (i_hold_far ? held_section : next_section);
+		page_match <= (i_hold_far ? held_page : next_page);
 	end
 	assign fault_match = (walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ? section_match : page_match);
 	always @(posedge i_clk)
@@ -13273,7 +13279,8 @@ module arm925t_tlb (
 		.i_walk_go(walk_go),
 		.i_fsr(fsr),
 		.i_far(far),
-		.i_next_far((i_hold ? far[31:10] : i_address_check[31:10])),
+		.i_next_far(i_address_check[31:10]),
+		.i_hold_far(i_hold),
 		.i_cacheable(cacheable),
 		.i_phy_addr(phy_addr),
 		.i_idle(i_idle),

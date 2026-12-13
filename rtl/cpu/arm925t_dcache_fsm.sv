@@ -625,7 +625,9 @@ always_ff @(posedge i_clk)
                 repair_ff <= repair_nxt;
                 hum_slot_ff <= hum_slot_nxt;
                 o_live_lookup <= state_nxt[IDLE] || hum_slot_nxt;
-                o_live_trust <= (state_nxt[IDLE] || hum_slot_nxt) && !(o_fill_busy && !fill_busy_nxt);
+                // A hit-under-miss slot is itself a busy fill. Only an
+                // IDLE slot needs to exclude the first edge out of a fill.
+                o_live_trust <= (state_nxt[IDLE] && !o_fill_busy) || hum_slot_nxt;
         end
 
 assign hum_slot_nxt = (state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE] ||
