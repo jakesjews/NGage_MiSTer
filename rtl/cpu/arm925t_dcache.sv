@@ -163,7 +163,7 @@ logic                            tlb_wt;        // ARM925T
 logic                            tlb_busy, tlb_hit_ok, tlb_hit_ok_short;
 logic tlb_hit_ready, tlb_idle_store_ok;
 logic [CACHE_LINE*8-1:0]         tr_cache_line;    // the victim's line: chosen behind the registers, see way_line_ff
-(* dont_retime *) logic [31:0]                     tr_cache_word;    // ARM925T: the short response's formatted hit word
+logic [31:0]                                       tr_cache_word;    // ARM925T: the short response's formatted hit word
 logic [CACHE_LINE*8-1:0]         cf_cache_line;
 logic [CACHE_LINE-1:0]           cf_cache_line_ben;
 logic                            cf_cache_tag_wr_en;
@@ -479,14 +479,15 @@ always_comb begin
 end
 `include "arm925t_load_format.svh"
 generate if (1) begin : g_short_response
-    logic [31:0] formatted;
+    (* dont_retime *) logic [WAYS-1:0][31:0] word_ff;
+    (* dont_retime *) logic select_ff;
     // ARM925T: W already owns registered store data, byte enables and way.
     // Build the possible word result independently of the FSM's full-line
     // write enables. Permission/acceptance selects the finished result;
     // it no longer traverses byte merge and load formatting in series.
-    // WAY_FORMAT: each way's candidate is finished (merge and format)
-    // before the hit chooses; the hit, the last-arriving term, drives only
-    // the final 2:1 select. Equal to the serial form for every way.
+    // Register both formatted words alongside the match. The tag and
+    // valid RAMs only drive the select register on this side of W.
+    // W sees exactly the same word and the same response latency.
     logic [WAYS-1:0][31:0] way_formatted;
     always_comb for (int w=0; w<WAYS; w++) begin
         logic [31:0] way_store;
@@ -498,7 +499,7 @@ generate if (1) begin : g_short_response
             cache_write_way == ((WAYS > 1) ? w[0] : 1'b0) ?
             ld_transform(way_store, i_ldfmt_check) : ld_transform(raw_cache_words[w], i_ldfmt_check);
     end
-    assign formatted = way_formatted[(WAYS > 1 && raw_cache_word_sel) ? 1 : 0];
+    assign tr_cache_word = word_ff[(WAYS > 1 && select_ff) ? 1 : 0];
     always_ff @(posedge i_clk) begin
         if (!hold && !i_stall) begin
             way_line_ff <= raw_way_line;
@@ -513,7 +514,8 @@ generate if (1) begin : g_short_response
             tr_cache_way <= raw_cache_way;
             tr_cache_hit_dirty <= raw_cache_hit_dirty ||
                 (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
-            tr_cache_word <= formatted;
+            word_ff <= way_formatted;
+            select_ff <= raw_cache_word_sel;
         end
     end
 end : g_short_response endgenerate

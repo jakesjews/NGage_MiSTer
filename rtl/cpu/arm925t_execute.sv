@@ -143,7 +143,7 @@ module arm925t_execute  (
         logic [31:0] left,right,store_data,special;
         logic [3:0] op;
         logic set_flags,shift_carry,carry_preserve,rrx,cpsr_read;
-        logic [3:0][1:0][1:0] late;
+        logic [3:0] track_m, track_w, track_pending;
         logic [3:0][5:0] tag;
         logic [3:0] late_used,pending;
         logic self_dep;
@@ -205,11 +205,10 @@ module arm925t_execute  (
         s_block[src]=(|i_forward_match[src][0]) ?
             i_forward_match[src][0][0]&&i_load_owner[0] :
             !(|i_forward_match[src][1])&&(holding?s_pending[src]:i_pending[src]);
-        a_block[src]=(|a.late[src][0]) ?
-            a.late[src][0][0]&&i_load_owner[0] :
-            !(|a.late[src][1])&&a.pending[src];
+        a_block[src]=(a.track_m[src]&&i_load_owner[0])||
+            (a.track_pending[src]&&a.pending[src]);
         s_w[src]=!(|i_forward_match[src][0])&&i_forward_match[src][1][0]&&i_load_owner[1];
-        a_w[src]=!(|a.late[src][0])&&a.late[src][1][0]&&i_load_owner[1];
+        a_w[src]=a.track_w[src]&&i_load_owner[1];
     end
     assign s_wait=s_block|(s_w&{4{!s_load_hit}});
     assign a_wait=a_block|(a_w&{4{!a_load_hit}});
@@ -292,7 +291,7 @@ module arm925t_execute  (
     // Late data bypass: tag comparisons were captured at S/A, and are
     // refreshed each held edge. Only registered M/W words enter A.
     // FREE_SELECT: the selects no longer depend on the hit, so they are
-    // registered one-hot beside a.late (a.take, refreshed on the same edges):
+    // registered one-hot beside the wait masks (a.take, refreshed on the same edges):
     // the bypass is a two-level AND-OR of the record's operand, the four M/W
     // words and, for a later block transfer's base, block_base.
     function automatic logic [5:0] take_of(input logic [1:0][1:0] late,input logic block);
@@ -467,6 +466,12 @@ module arm925t_execute  (
     // enters M. A held A record cannot also be a new M producer.
     localparam integer STAY=0, RETIRE=1, MOVE=2;
     logic [2:0][3:0][1:0][1:0] hold_match,enter_match;
+    // Save the stage that can block each operand. M shadows W even
+    // on an ALU write. A saved wait only matters with no live match.
+    function automatic logic [2:0] wait_mask(input logic [1:0][1:0] m);
+        return {m[0][0],!(|m[0])&&m[1][0],!(|m)};
+    endfunction
+    (* keep *) logic [2:0][3:0][2:0] hold_track,enter_track;
     (* keep *) logic [2:0][3:0][5:0] hold_pick,enter_pick;
     wire [1:0] transition=i_next_advance ? 2'd2 : i_drop_w ? 2'd1 : 2'd0;
     always_comb for(int src=0;src<4;src++)begin
@@ -481,6 +486,8 @@ module arm925t_execute  (
         enter_match[MOVE][src]={4{use_s}}&s_candidate_match[1][src]&
             {i_next_write[0],i_adv_write};
         for(int k=0;k<3;k++)begin
+            hold_track[k][src]=wait_mask(hold_match[k][src]);
+            enter_track[k][src]=wait_mask(enter_match[k][src]);
             hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first);
             enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first);
         end
@@ -550,16 +557,17 @@ module arm925t_execute  (
                 a.store_data<=a.take[3][0]&&i_load_owner[1] ? i_w_load_data : store_a;
                 a.pending<=a_wait;
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
-                    if(a_wait[src]&&!(|a.late[src])&&a_return_match[src][port])begin
+                    if(a_wait[src]&&a.track_pending[src]&&a_return_match[src][port])begin
                         case(src)
                             0:a.left<=i_return_data[port];1:a.right<=i_return_data[port];
                             2:a.special<=i_return_data[port];3:a.store_data<=i_return_data[port];
                         endcase
                         a.pending[src]<=0;
                     end
-                for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                    a.late[src][prod][lane]<=hold_match[transition][src][prod][lane];
-                for(int src=0;src<4;src++)a.take[src]<=hold_pick[transition][src];
+                for(int src=0;src<4;src++)begin
+                    {a.track_m[src],a.track_w[src],a.track_pending[src]}<=hold_track[transition][src];
+                    a.take[src]<=hold_pick[transition][src];
+                end
             end
             // BTB_FREE: what a finishing branch trains the predictor with.
             if(a_valid)begin
@@ -605,8 +613,7 @@ module arm925t_execute  (
                         if(i_used[src]&&!i_early[src]&&i_next_load_owner[prod]&&s_candidate_match[i_next_advance][src][prod][0])
                             a.pending[src]<=1;
                     a.late_used[src]<=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
-                    for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                        a.late[src][prod][lane]<=enter_match[transition][src][prod][lane];
+                    {a.track_m[src],a.track_w[src],a.track_pending[src]}<=enter_track[transition][src];
                     a.take[src]<=enter_pick[transition][src];
                 end
                 if(i_kind==MEM)begin
