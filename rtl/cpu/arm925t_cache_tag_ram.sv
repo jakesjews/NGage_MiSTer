@@ -639,7 +639,9 @@ always_ff @(posedge i_clk) if (!i_hold || tag_ram_clean || line_clear) dirty_rea
 // I-cache address adder and prediction mux clear of this comparison.
 logic [SET_W-1:0] meta_v_read, meta_v_write, meta_v_pending;
 logic [SET_W-1:0] meta_d_write, meta_now_v_write;
-logic [SET_W-5:0] meta_d_read;
+// Sample the dirty group with its lane RAMs. Moving the read
+// mux before this edge puts it on the last write-back ACK path.
+(* dont_retime *) logic [SET_W-5:0] meta_d_read;
 logic [WAYS-1:0] meta_now_v_en, meta_now_d_en, meta_pending_en;
 logic meta_now_dirty, write_match_q, pending_match_q;
 (* dont_retime *) logic [SET_PARTS-1:0] v_match_q, d_match_q;
@@ -752,7 +754,7 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         // No serial walk is introduced for clean/test-and-clean. Each bank
         // has a synchronous read and one update port; no array read mux.
         if (TRACK_DIRTY) begin : g_dirty
-        logic [LINES/16-1:0] dirty_initialized;
+        (* dont_retime *) logic [LINES/16-1:0] dirty_initialized;
         logic dirty_held, saved_dirty;
         // ARM925T: a dirty write has two sources, the pending tag write
         // (pend_*) and the walk's or line operation's line (rd_flat_ff),

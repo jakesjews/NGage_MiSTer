@@ -997,7 +997,7 @@ module arm925t_cache_tag_ram (
 	reg [SET_W - 1:0] meta_v_pending;
 	reg [SET_W - 1:0] meta_d_write;
 	reg [SET_W - 1:0] meta_now_v_write;
-	reg [SET_W - 5:0] meta_d_read;
+	(* dont_retime *) reg [SET_W - 5:0] meta_d_read;
 	reg [WAYS - 1:0] meta_now_v_en;
 	reg [WAYS - 1:0] meta_now_d_en;
 	reg [WAYS - 1:0] meta_pending_en;
@@ -1115,7 +1115,7 @@ module arm925t_cache_tag_ram (
 			end
 			assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && pending_match)) && valid_group_q[valid_read_bit];
 			if (TRACK_DIRTY) begin : g_dirty
-				reg [(LINES / 16) - 1:0] dirty_initialized;
+				(* dont_retime *) reg [(LINES / 16) - 1:0] dirty_initialized;
 				reg dirty_held;
 				reg saved_dirty;
 				wire dirty_walk = tag_ram_clean || line_clear;
