@@ -247,6 +247,19 @@ module decode_tb;
         i_ready=0;i_flush=1;tick();i_ready=1;i_flush=0;
         check(!o_load_wait&&!o_valid,"flush cancels held writer");
         i_load_valid[4]=0;i_load_speculate[4]=0;i_load_tag[4]=0;
+        // The same register can move through a skid slot and M
+        // before reaching W. Neither transition releases the writer.
+        i_load_tag[1]=2;i_load_valid[1]=1;i_load_speculate[1]=1;
+        single(32'he1a02003,0);
+        check(o_load_wait,"younger MOV waits for A load");i_ready=0;
+        i_load_tag[5]=2;i_load_valid=6'b100000;i_load_speculate=i_load_valid;
+        repeat(3)begin tick();check(o_valid&&o_load_wait,"load held in skid");end
+        i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        tick();check(o_valid&&o_load_wait,"older load in M");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        i_w_load_hit=1;tick();
+        check(o_valid&&!o_load_wait,"release on W hit");
+        i_ready=1;i_load_valid=0;i_load_speculate=0;i_load_tag=0;i_w_load_hit=0;tick();
         // S-only locks hold shifted operands in D2, while plain ALU inputs
         // may enter S and carry a late token into A.
         i_early_valid=1;i_early_tag[0]=1;single(32'he1a02001,0);check(!o_hazard,"unshifted Rm permits late A pickup");tick();

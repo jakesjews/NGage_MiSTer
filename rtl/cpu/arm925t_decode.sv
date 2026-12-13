@@ -671,34 +671,42 @@ module arm925t_decode  (
         (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1]&&i_advance_live : d2_m_wait[0]&&i_forward_load[0]);
     wire held_wait=(a_stays&&held_a_wait) ||
         (i_forward_advance ? held_m_wait[1]&&i_forward_load[1]&&i_advance_live : held_m_wait[0]&&i_forward_load[0]);
-    // An independent writer to W's load destination can enter S
-    // immediately. If W missed, hold that writer in S until the old
-    // load leaves W and any background lock on its destination clears.
-    // A reader of the same register already waits for the load data.
-    logic reserve_writer,writer_wait;
-    logic [5:0] writer_tag;
+    // An independent write may enter S behind a speculative load.
+    // Reserve each affected destination while its producer is in A,
+    // M, the skid slot, W or a background fill. A read of that same
+    // register already carries a data dependency. At W a trusted hit
+    // releases the reservation on the same edge as the register write.
+    logic [1:0] writer_wait, new_wait, still_waiting;
+    logic [5:1][1:0] reserve_writer;
     function automatic logic is_locked(input logic [5:0] tag);
         return i_locked[6] && i_locked[5:0]==tag;
     endfunction
-    wire new_wait=reserve_writer&&!i_w_load_hit;
-    wire still_waiting=writer_wait&&(is_locked(writer_tag)||
-        (i_load_valid[4]&&i_load_tag[4]==writer_tag&&!i_w_load_hit));
+    always_comb for(int dst=0;dst<2;dst++)begin
+        logic live, request;
+        live=is_locked(issued.dest[dst]);
+        request=0;
+        for(int k=1;k<6;k++)begin
+            live|=i_load_valid[k]&&issued.dest[dst]==i_load_tag[k]&&(k!=4||!i_w_load_hit);
+            request|=reserve_writer[k][dst]&&(k!=4||!i_w_load_hit);
+        end
+        still_waiting[dst]=writer_wait[dst]&&live;
+        new_wait[dst]=request;
+    end
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
             o_load_wait<=0;
             writer_wait<=0;
         end else if(out_valid&&!i_ready)begin
-            o_load_wait<=held_wait||still_waiting;
+            o_load_wait<=held_wait||(|still_waiting);
             writer_wait<=still_waiting;
         end else begin
-            o_load_wait<=d2_wait||new_wait;
+            o_load_wait<=d2_wait||(|new_wait);
             writer_wait<=new_wait;
-            writer_tag<=i_load_tag[4];
         end
     end
     // synthesis translate_off
     always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid)
-        assert (!writer_wait||o_load_wait) else $fatal(1,"Writer passed an outstanding load");
+        assert (!(|writer_wait)||o_load_wait) else $fatal(1,"Writer passed an outstanding load");
     // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
     assign next_register=first16(d2.remaining[14:0]);
@@ -733,10 +741,9 @@ module arm925t_decode  (
                 d2.tag[src]==i_early_tag[pending];
     end
     wire early_hazard=early_match[0]||(early_match[1]&&!i_a_finish);
-    // For a nonspeculative producer, any read or write conflict stalls.
-    // For a speculative one, a consumer may own the destination too: its
-    // pending read protects it from the older fill. Share that decision
-    // per producer instead of nesting it separately under each write port.
+    // A load in S and all non-speculative loads interlock both
+    // reads and writes here. Early reads must also wait for A.
+    // Independent writes behind speculative loads wait in S.
     logic [5:0] producer_hazard;
     always_comb begin
         logic [3:0] reads;
@@ -747,13 +754,11 @@ module arm925t_decode  (
                 reads[src]=d2.used[src] && d2.tag[src]==i_load_tag[pending];
             for(int dst=0;dst<2;dst++)
                 writes[dst]=d2.writes[dst] && d2.dest[dst]==i_load_tag[pending];
-            if(pending==4)
-                reserve_writer=i_load_valid[pending]&&i_load_speculate[pending]&&(|writes)&&!(|reads);
-            producer_hazard[pending]=i_load_valid[pending] &&
-                ((!i_load_speculate[pending] || pending==0) ?
-                    ((|reads)||(|writes)) :
-                    ((pending==1 && |(reads & d2.early)) ||
-                     ((|writes) && !(|reads) && pending!=4)));
+            if(pending!=0)reserve_writer[pending]=writes&{2{i_load_valid[pending]&&
+                i_load_speculate[pending]&&!(|reads)}};
+            producer_hazard[pending]=i_load_valid[pending]&&
+                (((!i_load_speculate[pending]||pending==0)&&((|reads)||(|writes)))||
+                 (pending==1&&|(reads&d2.early)));
         end
         load_hazard=(|producer_hazard) ||
             (d2.writes[0] && is_locked(d2.dest[0])) ||
