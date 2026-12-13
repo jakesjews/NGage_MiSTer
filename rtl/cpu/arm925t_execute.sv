@@ -72,6 +72,7 @@ module arm925t_execute  (
     input logic [1:0][1:0][5:0] i_next_tag, i_advance_tag,
     input logic i_next_advance, i_drop_w,
     input logic [1:0] i_adv_write,
+    input logic i_advance_live,
     input logic [1:0][5:0] i_advance_a_tag,i_advance_skid_tag,
     input logic i_advance_skid,
     input logic [1:0][1:0] i_next_write,
@@ -464,16 +465,16 @@ module arm925t_execute  (
     // Resolve the priority for each possible M/W transition while W
     // waits for the cache. On an advance M becomes W and A (or skid)
     // enters M. A held A record cannot also be a new M producer.
-    localparam integer STAY=0, RETIRE=1, MOVE=2;
-    logic [2:0][3:0][1:0][1:0] hold_match,enter_match;
+    localparam integer STAY=0, RETIRE=1, MOVE=2, BUBBLE=3;
+    logic [3:0][3:0][1:0][1:0] hold_match,enter_match;
     // Save the stage that can block each operand. M shadows W even
     // on an ALU write. A saved wait only matters with no live match.
     function automatic logic [2:0] wait_mask(input logic [1:0][1:0] m);
         return {m[0][0],!(|m[0])&&m[1][0],!(|m)};
     endfunction
-    (* keep *) logic [2:0][3:0][2:0] hold_track,enter_track;
-    (* keep *) logic [2:0][3:0][5:0] hold_pick,enter_pick;
-    wire [1:0] transition=i_next_advance ? 2'd2 : i_drop_w ? 2'd1 : 2'd0;
+    (* keep *) logic [3:0][3:0][2:0] hold_track,enter_track;
+    (* keep *) logic [3:0][3:0][5:0] hold_pick,enter_pick;
+    wire [1:0] transition=i_next_advance ? (i_advance_live ? 2'd2 : 2'd3) : i_drop_w ? 2'd1 : 2'd0;
     always_comb for(int src=0;src<4;src++)begin
         logic use_s;
         use_s=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
@@ -485,7 +486,9 @@ module arm925t_execute  (
             {i_next_write_hold[0],i_advance_skid?i_adv_write:2'b0};
         enter_match[MOVE][src]={4{use_s}}&s_candidate_match[1][src]&
             {i_next_write[0],i_adv_write};
-        for(int k=0;k<3;k++)begin
+        hold_match[BUBBLE][src]={hold_match[MOVE][src][1],2'b0};
+        enter_match[BUBBLE][src]={enter_match[MOVE][src][1],2'b0};
+        for(int k=0;k<4;k++)begin
             hold_track[k][src]=wait_mask(hold_match[k][src]);
             enter_track[k][src]=wait_mask(enter_match[k][src]);
             hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first);

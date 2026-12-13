@@ -75,6 +75,7 @@ module arm925t_decode  (
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance, i_forward_drop,
     input logic [1:0] i_forward_new,
+    input logic i_advance_live,
     input logic [1:0][1:0] i_forward_write,
     input logic [1:0] i_forward_load,   // M load on {advance, stay}
     (* dont_retime *) output logic [3:0][4:0] o_forward_grant,
@@ -594,10 +595,10 @@ module arm925t_decode  (
         else if(hits[1][0])grant=5'b01000;
         else grant=5'b10000;
     endfunction
-    localparam integer KEEP_BOTH=0, DROP_W=1, ADVANCE=2;
-    logic [1:0][2:0][3:0][1:0][1:0] matches_next;
-    (* keep *) logic [1:0][2:0][3:0][4:0] grant_next;
-    wire [1:0] transition=i_forward_advance ? 2'd2 : i_forward_drop ? 2'd1 : 2'd0;
+    localparam integer KEEP_BOTH=0, DROP_W=1, ADVANCE=2, BUBBLE=3;
+    logic [1:0][3:0][3:0][1:0][1:0] matches_next;
+    (* keep *) logic [1:0][3:0][3:0][4:0] grant_next;
+    wire [1:0] transition=i_forward_advance ? (i_advance_live ? 2'd2 : 2'd3) : i_forward_drop ? 2'd1 : 2'd0;
     always_comb for(int h=0;h<2;h++)for(int src=0;src<4;src++)begin
         logic [3:0] used;
         used={4{h==0?d2.used[src]:issued.used[src]}};
@@ -606,7 +607,8 @@ module arm925t_decode  (
         matches_next[h][DROP_W][src]=matches_next[h][KEEP_BOTH][src]&4'b0011;
         matches_next[h][ADVANCE][src]=used&{i_forward_write[0],i_forward_new}&
             (h==0?d2_candidate_match[1][src]:held_candidate_match[1][src]);
-        for(int k=0;k<3;k++)
+        matches_next[h][BUBBLE][src]=matches_next[h][ADVANCE][src]&4'b1100;
+        for(int k=0;k<4;k++)
             grant_next[h][k][src]=grant(matches_next[h][k][src],i_forward_load[k==ADVANCE]);
     end
     always_ff @(posedge i_clk)begin
@@ -642,9 +644,9 @@ module arm925t_decode  (
     end
     wire a_stays=i_load_valid[1]&&!i_a_finish;
     wire d2_wait=(out_valid ? i_load_valid[0]&&d2_s_wait : a_stays&&d2_a_wait) ||
-        (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1] : d2_m_wait[0]&&i_forward_load[0]);
+        (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1]&&i_advance_live : d2_m_wait[0]&&i_forward_load[0]);
     wire held_wait=(a_stays&&held_a_wait) ||
-        (i_forward_advance ? held_m_wait[1]&&i_forward_load[1] : held_m_wait[0]&&i_forward_load[0]);
+        (i_forward_advance ? held_m_wait[1]&&i_forward_load[1]&&i_advance_live : held_m_wait[0]&&i_forward_load[0]);
     // An independent writer to W's load destination can enter S
     // immediately. If W missed, hold that writer in S until the old
     // load leaves W and any background lock on its destination clears.

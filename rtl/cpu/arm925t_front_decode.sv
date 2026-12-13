@@ -32,6 +32,7 @@ module arm925t_front_decode #(
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance, i_forward_drop,
     input logic [1:0] i_forward_new,
+    input logic i_advance_live,
     input logic [1:0][1:0] i_forward_write,
     input logic [1:0] i_forward_load,   // M load on {advance, stay}
     (* dont_retime *) output logic [3:0][4:0] o_forward_grant,
