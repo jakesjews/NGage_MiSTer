@@ -11454,8 +11454,10 @@ module arm925t_predict (
 	reg [31:0] ras_top;
 	(* dont_retime *) reg holding;
 	(* dont_retime *) reg restoring;
+	(* dont_retime *) reg returning;
 	(* dont_retime *) reg bypassing;
 	(* dont_retime *) reg [31:0] restored_top;
+	(* dont_retime *) reg [31:0] returned_top;
 	(* dont_retime *) reg [31:0] pending_top;
 	(* dont_retime *) reg push_r_v;
 	(* dont_retime *) reg push_a_v;
@@ -11527,25 +11529,30 @@ module arm925t_predict (
 	wire [7:0] at_current = 8'b00000001 << pointer;
 	wire repair_pop = (i_repair_action == RETURN) && (i_repair_count != 0);
 	wire [7:0] pop_slot = {at_current[1:0], at_current[7:2]};
-	wire [7:0] repair_slot = (repair_pop ? {at_repair[1:0], at_repair[7:2]} : {at_repair[0], at_repair[7:1]});
+	wire [7:0] restore_slot = {at_repair[0], at_repair[7:1]};
+	wire [7:0] return_slot = {at_repair[1:0], at_repair[7:2]};
 	wire [7:0] written = (push_r_v ? 8'b00000001 << push_ptr_r : (push_a_v ? 8'b00000001 << push_ptr_a : 8'b00000000));
 	wire [31:0] new_link = (push_r_v ? push_link_r : push_link_a);
 	wire restore = (!i_reset && i_repair) && (i_repair_action != CALL);
-	wire overwriting = |(repair_slot & written);
+	wire restore_hit = |(restore_slot & written);
+	wire return_hit = |(return_slot & written);
 	reg [31:0] pop_top;
 	reg [31:0] repair_top;
+	reg [31:0] return_top;
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		pop_top = 0;
 		repair_top = 0;
-		ras_top = (((((held_top & {32 {holding}}) | (popped_top & {32 {popped}})) | (restored_top & {32 {restoring}})) | (pending_top & {32 {bypassing}})) | (push_link_r & {32 {push_r_v}})) | (push_link_a & {32 {push_a_v}});
+		return_top = 0;
+		ras_top = ((((((held_top & {32 {holding}}) | (popped_top & {32 {popped}})) | (restored_top & {32 {restoring}})) | (returned_top & {32 {returning}})) | (pending_top & {32 {bypassing}})) | (push_link_r & {32 {push_r_v}})) | (push_link_a & {32 {push_a_v}});
 		begin : sv2v_autoblock_1
 			reg signed [31:0] k;
 			for (k = 0; k < 8; k = k + 1)
 				begin
 					pop_top = pop_top | (stack[k] & {32 {pop_slot[k]}});
-					repair_top = repair_top | (stack[k] & {32 {repair_slot[k]}});
+					repair_top = repair_top | (stack[k] & {32 {restore_slot[k]}});
+					return_top = return_top | (stack[k] & {32 {return_slot[k]}});
 				end
 		end
 	end
@@ -11574,9 +11581,11 @@ module arm925t_predict (
 	assign o_pointer = pointer;
 	assign o_count = count;
 	always @(posedge i_clk) begin
-		restoring <= restore && !overwriting;
-		bypassing <= restore && overwriting;
+		restoring <= (restore && !repair_pop) && !restore_hit;
+		returning <= (restore && repair_pop) && !return_hit;
+		bypassing <= restore && (repair_pop ? return_hit : restore_hit);
 		restored_top <= repair_top;
+		returned_top <= return_top;
 		pending_top <= new_link;
 		holding <= i_reset || ((!i_repair && !push_call) && !pop_return);
 		held_top <= ras_top;
