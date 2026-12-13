@@ -16,6 +16,7 @@
 //    written back, each once, and the file equals the chip;
 //  * a block written again while its write-back is on its way to the file is
 //    written back a second time, with the new data;
+//  * a program committed just as the last queued write completes also reaches the file;
 //  * "Save C: now" writes back at once and reports it; with nothing to save it
 //    reports at once;
 //  * a stream of changes is written back at the latest MAX_CLKS after the
@@ -56,6 +57,7 @@ struct Hps {
 	uint32_t hold_lba = ~0u;         // a write of this block waits hold_clks before its ack
 	int hold_clks = 0;
 	bool held = false;
+	bool finish_on_program = false;  // hold the last acknowledgement for the queue-empty test
 };
 
 struct Bench {
@@ -136,6 +138,13 @@ struct Bench {
 				}
 				h.word++;
 			} else {
+				if (h.wr && h.finish_on_program) {
+					if (!t->ddram_we) { h.gap = 1; break; }
+					// End the SD transfer now. One DDR wait state commits the
+					// new program on the following queue-empty check.
+					ddr.busy = true;
+					h.finish_on_program = false;
+				}
 				t->sd_ack = 0;
 				if (h.wr) { h.writes++; h.written.push_back(h.lba); } else h.reads++;
 				h.st = Hps::END;
@@ -443,6 +452,23 @@ int main(int argc, char **argv) {
 	}
 	CHECK_EQ(b.hps.img[2 * 0x300201] | b.hps.img[2 * 0x300201 + 1] << 8, b.chip_word(0x300201), "the later word reached the file");
 	CHECK_EQ(b.file_mismatches(), 0, "file bytes wrong after a change during the write-back");
+
+	// A new mark on the last queue check must keep the drive dirty until
+	// that block reaches the file, even if the guest makes no more writes.
+	printf("change at the end of write-back\n");
+	b.hps.written.clear();
+	b.hps.finish_on_program = true;
+	b.program(0x3F0100, 0x1234);
+	b.run(QUIET + SCAN);
+	CHECK(b.t->sd_ack && b.hps.word == 256, "last write waiting for completion");
+	const int busy_pct = b.ddr.prof.busy_pct;
+	b.ddr.prof.busy_pct = 0;
+	b.program(0x3F0200, 0x5678);
+	b.ddr.prof.busy_pct = busy_pct;
+	CHECK(!b.hps.finish_on_program, "second program released the first write");
+	b.settle(1000000);
+	check_written(b, {0x3F01, 0x3F02}, "change at the end of write-back");
+	CHECK_EQ(b.file_mismatches(), 0, "file after the last queue check");
 
 	// Save C: now
 	printf("save now\n");

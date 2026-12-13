@@ -68,9 +68,11 @@ cards from the command line
 of the firmware zip.
 - To have a card in the slot at every start, name a copy of its image
 `boot1.vhd`. The game is then in the phone's menu from the start.
-- **Saves reach `boot0.vhd` a few seconds after the phone writes them.**
-  Choose **Save C: and PMM now** in the OSD before switching off right after
-  a save.
+- **C: and PMM save automatically** to writable `boot0.vhd` and `boot2.vhd`
+  files, even with the OSD closed. The core starts saving after 100 ms
+  without a change or after two seconds of continuous writes. If you're
+  switching off right after a save, choose **Save C: and PMM now** in the
+  OSD and wait for confirmation.
 - The phone takes its date and time from the MiSTer at every start. What
   you enter at the first start lasts until the next one.
 - `boot0.vhd` and `boot2.vhd` are one phone: keep them together. Replacing
