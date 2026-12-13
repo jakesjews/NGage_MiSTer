@@ -17,7 +17,7 @@
 // is kept whenever it stays valid.
 // REDIRECT_PAYLOAD (from codex/arm9v2-c4): D2's direct-branch redirect
 // payload loads on every edge, selected by whether D2's record redirects;
-// only its valid bit waits for S's acceptance (step/pop).
+// the transfer grant and branch decision are registered separately.
 // WT_TAGS: the same-edge write-through compares D2's tags with W's binary
 // write tags (registers) and ANDs W's late write enable at the end,
 // instead of selecting the one-hot write masks' bits after completion.
@@ -157,7 +157,8 @@ module arm925t_decode  (
     // Each candidate gets its own register. A wrong target comparison
     // now drives only validity. The existing age bit selects the packet
     // after the edge, including its link and return stack checkpoint.
-    (* dont_retime *) logic redirect_valid,redirect_in_d2;
+    (* dont_retime *) logic redirect_grant,redirect_request,redirect_in_d2;
+    wire redirect_valid=redirect_request&&redirect_grant;
     (* dont_retime *) redirect_t admit_redirect,issue_redirect;
     redirect_t redirect_ff;
     assign redirect_ff=redirect_in_d2?admit_redirect:issue_redirect;
@@ -221,7 +222,7 @@ module arm925t_decode  (
     logic [31:0] suffix_base;
     logic [4:0] transfer_mode;
     logic [3:0][31:0] raw_values;
-    logic pop, accept, late_redirect, step, kill_younger, taken_match, fallthrough_match;
+    logic pop, accept, step, kill_younger, taken_match, fallthrough_match;
     logic [3:0] early_used;
     logic load_hazard;
     (* dont_retime *) logic fenced;
@@ -800,8 +801,31 @@ module arm925t_decode  (
     // An unpredicted direct branch redirects on entry. If an older
     // correction wins that edge, it kills this slot before issue.
     // Only a predicted branch can need a correction on leaving D2.
-    assign late_redirect=step&&d2.direct&&d2.p.predicted&&!taken_match;
+    // Check the targets without the load hazard or S grant. If a
+    // misprediction and a new direct branch coincide, the correction
+    // owns the target. A blocked D2 suppresses both requests, even
+    // while a candidate is waiting at the head of D1.
+    wire correction=d2_valid&&allow_issue&&d2.direct&&d2.p.predicted&&!taken_match;
+    wire admission=head_ready&&!redirect_valid&&(!d2_valid||d2.last)&&
+        decoded.direct&&!decoded.p.predicted;
+    always_ff @(posedge i_clk)begin
+        redirect_request<=correction||admission;
+        redirect_in_d2<=admission&&!correction;
+        redirect_grant<=!i_reset&&!i_flush&&!o_hazard&&(!d2_valid||payload_en);
+    end
     // synthesis translate_off
+    wire late_redirect=step&&d2.direct&&d2.p.predicted&&!taken_match;
+    logic check_valid,check_admit;
+    always_ff @(posedge i_clk)begin
+        check_valid<=!i_reset&&(late_redirect||(pop&&decoded.direct&&!decoded.p.predicted));
+        check_admit<=pop&&decoded.direct&&!decoded.p.predicted&&!late_redirect;
+        if(!i_reset)begin
+            assert(redirect_valid==check_valid)
+                else $fatal(1,"Redirect lost its transfer grant");
+            if(redirect_valid)assert(redirect_in_d2==check_admit)
+                else $fatal(1,"Redirect selected a younger target");
+        end
+    end
     logic sent_at_admit;
     always_ff @(posedge i_clk)begin
         if(pop)sent_at_admit<=decoded.direct&&!decoded.p.predicted&&!late_redirect;
@@ -950,7 +974,7 @@ module arm925t_decode  (
                 matches_taken<=taken_match;matches_fallthrough<=fallthrough_match;
     always_ff @(posedge i_clk) begin
         if(i_reset) begin
-            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;redirect_valid<=0;redirect_in_d2<=0;
+            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;
             d2_owner<=0;
             previous_prefix<=0;prefix_valid<=0;previous_next_pc<=0;prefix_target<=0;
             o_pending<=0;
@@ -959,7 +983,6 @@ module arm925t_decode  (
                 `S_ENTRY_PAYLOAD
             end
         end else begin
-            redirect_valid<=0;redirect_in_d2<=0;
             if(i_ready)out_valid<=0;
             if(d2_valid&&d2.kind==K_BL_PREFIX)prefix_target<=d2.target;
             if(i_serial_continue)fenced<=0;
@@ -1001,25 +1024,18 @@ module arm925t_decode  (
                     d2_q.dest[0]<=next_bank;
                     d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
-                if(late_redirect)redirect_valid<=1;
             end
             if(d2_load)begin
                 d2_q<=decoded;
                 block_mode<=transfer_mode;
                 d2_owner<=!d2_owner;
             end
-            if(pop)begin
-                d2_valid<=1;
-                if(decoded.direct&&!decoded.p.predicted&&!late_redirect)begin
-                    redirect_in_d2<=1;
-                    redirect_valid<=1;
-                end
-            end
+            if(pop)d2_valid<=1;
             if(kill_younger)begin
                 count<=0;head_select<=2'b01;tail<=0;previous_prefix<=0;prefix_valid<=0;
                 if(i_flush||!redirect_in_d2)d2_valid<=0;
             end
-            if(i_flush)begin fenced<=0;out_valid<=0;redirect_valid<=0;end
+            if(i_flush)begin fenced<=0;out_valid<=0;end
         end
     end
     assign o_held={1'b0,count}+{2'd0,d2_valid}+{2'd0,out_valid};

@@ -6281,8 +6281,10 @@ module arm925t_decode (
 	localparam [3:0] K_SWP = 12;
 	localparam [3:0] K_MUL = 13;
 	localparam [3:0] K_MULL = 14;
-	(* dont_retime *) reg redirect_valid;
+	(* dont_retime *) reg redirect_grant;
+	(* dont_retime *) reg redirect_request;
 	(* dont_retime *) reg redirect_in_d2;
+	wire redirect_valid = redirect_request && redirect_grant;
 	(* dont_retime *) reg [73:0] admit_redirect;
 	(* dont_retime *) reg [73:0] issue_redirect;
 	wire [73:0] redirect_ff;
@@ -6344,7 +6346,6 @@ module arm925t_decode (
 	wire [127:0] raw_values;
 	wire pop;
 	wire accept;
-	wire late_redirect;
 	wire step;
 	wire kill_younger;
 	wire taken_match;
@@ -7060,7 +7061,24 @@ module arm925t_decode (
 		admit_redirect <= {decoded[149], decoded[76-:32], decoded[275:245], decoded[149], decoded[137-:3], decoded[134-:4], ((decoded[130-:4] == K_BL_SUFFIX) || decoded[332] ? 2'd1 : 2'd0)};
 		issue_redirect <= {d2[149], d2[76-:32], d2[275:245], d2[149], d2[137-:3], d2[134-:4], ((d2[130-:4] == K_BL_SUFFIX) || d2[332] ? 2'd1 : 2'd0)};
 	end
-	assign late_redirect = ((step && d2[44]) && d2[143]) && !taken_match;
+	wire correction = (((d2_valid && allow_issue) && d2[44]) && d2[143]) && !taken_match;
+	wire admission = (((head_ready && !redirect_valid) && (!d2_valid || d2[41])) && decoded[44]) && !decoded[143];
+	always @(posedge i_clk) begin
+		redirect_request <= correction || admission;
+		redirect_in_d2 <= admission && !correction;
+		redirect_grant <= ((!i_reset && !i_flush) && !o_hazard) && (!d2_valid || payload_en);
+	end
+	wire late_redirect = ((step && d2[44]) && d2[143]) && !taken_match;
+	reg check_valid;
+	reg check_admit;
+	always @(posedge i_clk) begin
+		check_valid <= !i_reset && (late_redirect || ((pop && decoded[44]) && !decoded[143]));
+		check_admit <= ((pop && decoded[44]) && !decoded[143]) && !late_redirect;
+		if (!i_reset) begin
+			if (redirect_valid)
+				;
+		end
+	end
 	reg sent_at_admit;
 	always @(posedge i_clk) begin
 		if (pop)
@@ -7221,8 +7239,6 @@ module arm925t_decode (
 			tail <= 0;
 			d2_valid <= 0;
 			out_valid <= 0;
-			redirect_valid <= 0;
-			redirect_in_d2 <= 0;
 			d2_owner <= 0;
 			previous_prefix <= 0;
 			prefix_valid <= 0;
@@ -7248,8 +7264,6 @@ module arm925t_decode (
 			end
 		end
 		else begin
-			redirect_valid <= 0;
-			redirect_in_d2 <= 0;
 			if (i_ready)
 				out_valid <= 0;
 			if (d2_valid && (d2[130-:4] == K_BL_PREFIX))
@@ -7316,21 +7330,14 @@ module arm925t_decode (
 					d2_q[95] <= 0;
 					d2_q[97] <= ((d2[328] && d2[330]) && (d2[40-:5] == 2)) && (next_register == 15);
 				end
-				if (late_redirect)
-					redirect_valid <= 1;
 			end
 			if (d2_load) begin
 				d2_q <= decoded;
 				block_mode <= transfer_mode;
 				d2_owner <= !d2_owner;
 			end
-			if (pop) begin
+			if (pop)
 				d2_valid <= 1;
-				if ((decoded[44] && !decoded[143]) && !late_redirect) begin
-					redirect_in_d2 <= 1;
-					redirect_valid <= 1;
-				end
-			end
 			if (kill_younger) begin
 				count <= 0;
 				head_select <= 2'b01;
@@ -7343,7 +7350,6 @@ module arm925t_decode (
 			if (i_flush) begin
 				fenced <= 0;
 				out_valid <= 0;
-				redirect_valid <= 0;
 			end
 		end
 	assign o_held = ({1'b0, count} + {2'd0, d2_valid}) + {2'd0, out_valid};
