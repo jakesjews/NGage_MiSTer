@@ -5824,10 +5824,11 @@ module arm925t_dcache (
 			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	wire reselect = (!o_wb_stb || i_wb_ack) || i_wb_err;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		if (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)))
+		if (reselect)
 			casez (eligible_cyc)
 				4'b1zzz: state_nxt = SELECT_POST;
 				4'b01zz: state_nxt = SELECT_TLB;
@@ -5849,8 +5850,8 @@ module arm925t_dcache (
 			default: {wb_err, wb_ack} = {8 {1'bx}};
 		endcase
 	end
-	assign o_wb_cyc_nxt = (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ? |eligible_cyc : |(state_ff & wb_cyc));
-	assign o_wb_stb_nxt = ((!o_wb_stb || i_wb_ack) || i_wb_err ? (((eligible_cyc[3] && wb_stb[3]) || ((!eligible_cyc[3] && eligible_cyc[2]) && wb_stb[2])) || (((!eligible_cyc[3] && !eligible_cyc[2]) && eligible_cyc[1]) && wb_stb[1])) || ((((!eligible_cyc[3] && !eligible_cyc[2]) && !eligible_cyc[1]) && eligible_cyc[0]) && wb_stb[0]) : |(state_ff & wb_stb));
+	assign o_wb_cyc_nxt = (reselect ? |eligible_cyc : |(state_ff & wb_cyc));
+	assign o_wb_stb_nxt = (reselect ? wb_stb[3] || ((!post_busy && !post_push) && |wb_stb[2:0]) : |(state_ff & wb_stb));
 	always @(*) begin
 		if (_sv2v_0)
 			;
