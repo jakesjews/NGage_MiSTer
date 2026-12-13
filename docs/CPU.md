@@ -241,7 +241,9 @@ it, and no clock of the CPU changed (Verification has the checks):
 - The predictor's return stack (`arm925t_predict`, STACK_STAGED). A write
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
-  next clock, and a read takes the staged write in place of its entry.
+  next clock, and a repairing call supplies its link directly. Other
+  repairs register the slot and read it after the previous write has
+  landed. A return in that clock can already use the restored word.
 - The predictor's training fields (`arm925t_execute`, BTB_FREE). They
   load on every clock with a record in A; only `o_btb_update` waits for
   A's finish, and the predictor reads the fields under it alone.
@@ -261,6 +263,8 @@ Derived from ZAP's (rtl/cpu/NOTICE):
   The I-cache XORs VA[17:14] into the low four bits of that index to
   spread code spaced 16 KiB apart across sets. The full virtual tag
   remains in the RAM. The TLB and memory bus see the original address.
+  Each cache compares the read and write sets on the edge that
+  samples both addresses. A match selects the newly written bytes.
   A hit or fill updates one LRU bit per set. A fill takes an invalid
   way first and writes back a dirty victim before reusing its way.
   On a 16-byte instruction fill with a first-beat guarantee against

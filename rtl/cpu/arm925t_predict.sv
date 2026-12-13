@@ -76,6 +76,13 @@ module arm925t_predict #(
     (* dont_retime *) logic [3:0] count;
     logic [31:0] stack [0:7];
     (* dont_retime *) logic [31:0] ras_top;   // RAS_TOP_FF: the stack's entry at pointer - 1
+    // A repair selects a slot now, before reading it. The previous
+    // pending push reaches stack on that same edge. On the next
+    // clock a return can read this slot directly, even during another
+    // redirect. A repairing CALL already supplies its own link.
+    (* dont_retime *) logic restoring;
+    (* dont_retime *) logic [7:0] restore_slot;
+    logic [31:0] restored;
     // STACK_STAGED: the write decided in the clock before, a repair's or an accepted call's.
     (* dont_retime *) logic push_r_v, push_a_v;
     (* dont_retime *) logic [2:0] push_ptr_r, push_ptr_a;
@@ -141,7 +148,7 @@ module arm925t_predict #(
         assert (!o_taken || o_probe_taken) else $fatal(1,"Missing branch RAM probe");
     // synthesis translate_on
     assign o_target = read_entry.kind == RETURN && count != 0 ?
-                      ras_top : read_entry.target;
+                      (restoring ? restored : ras_top) : read_entry.target;
     // Compute the speculative pop independently of a repair. In the
     // speculative case a pending push wrote pointer - 1, so it cannot
     // affect the word two entries down. A repair can name any slot.
@@ -154,13 +161,13 @@ module arm925t_predict #(
     wire [7:0] written = push_r_v ? 8'b1 << push_ptr_r :
                          push_a_v ? 8'b1 << push_ptr_a : 8'b0;
     wire [31:0] new_link = push_r_v ? push_link_r : push_link_a;
-    logic [31:0] pop_top, repair_top;
+    logic [31:0] pop_top;
     always_comb begin
         pop_top = 0;
-        repair_top = new_link & {32{|(repair_slot & written)}};
+        restored = 0;
         for (int k = 0; k < 8; k++) begin
             pop_top |= stack[k] & {32{pop_slot[k]}};
-            repair_top |= stack[k] & {32{repair_slot[k] && !written[k]}};
+            restored |= stack[k] & {32{restore_slot[k]}};
         end
     end
     // synthesis translate_off
@@ -187,13 +194,15 @@ module arm925t_predict #(
     // restored, not contents: corruption of speculative history can only
     // cause another checked prediction miss, never an architectural write.
     always_ff @(posedge i_clk) begin
+        restoring <= !i_reset && i_repair && i_repair_action != CALL;
+        restore_slot <= repair_slot;
+        if (restoring) ras_top <= restored;
         if (i_reset) begin
             pointer <= 0;
             count <= 0;
         end else if (i_repair) begin
             pointer <= i_repair_pointer;
             count <= i_repair_count;
-            ras_top <= repair_top;
             case (i_repair_action)
                 CALL: begin
                     ras_top <= i_repair_link;

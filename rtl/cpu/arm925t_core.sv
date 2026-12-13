@@ -360,7 +360,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
     // W_CLASS: W's static completion terms.
-    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial;} w_cls_t;
+    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial,mcr,normal;} w_cls_t;
     /* verilator lint_off UNUSEDSIGNAL */
     function automatic w_cls_t w_cls_of(input record_t r);
         // A replay and the write half of SWP keep the same serial
@@ -372,6 +372,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             (r.kind==BLOCK&&r.ins[22]&&r.ins[20]&&r.ins[15]&&r.last);
         w_cls_of.exc=r.fault||r.irq||r.fiq||(r.pass&&(r.kind==SWI||r.kind==UND));
         w_cls_of.cp=r.pass&&r.kind==CP;
+        w_cls_of.mcr=r.kind==CP&&!r.ins[20];
+        w_cls_of.normal=!w_cls_of.exc&&!w_cls_of.cp;
         w_cls_of.swp=r.kind==SWP;
         w_cls_of.blkwb=r.kind==BLOCK&&r.ins[21];
         // Decode PC-load retirement before W's completion fanout. These
@@ -550,25 +552,47 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // the mask through the record's live valid/pass/fault cone.
     assign mw_write[0]=m.writes|{1'b0,m.load_writer};
     assign mw_write[1]=w.writes|{1'b0,w.load_writer};
-    // Keep class roots visible to Quartus's fanout duplication. Identical
-    // equations preserve retirement/reload timing; no delayed completion.
-    (* keep, maxfan = 32 *) logic [2:0] complete_class;
-    (* keep, maxfan = 32 *) wire done_forward=!w.valid||complete_class[2];
+    // Check fast and registered replies in parallel. The late reply
+    // takes priority, including a retry. Use the request register here
+    // and apply cancellation only at retirement. The actual D-cache
+    // strobes are still suppressed on a flush.
+    wire ack_early=request_live&&i_data_ack_fast;
+    wire w_response=late_done ? !late_err2 : ack_early;
+    wire w_failed=late_done ? late_err : ack_early&&i_data_err_fast;
+    wire w_repair=w_failed&&w_blkwb;
+    wire w_run=(memory_state==RUN||memory_state==HOLD)&&
+        (!w.memory||(w_response&&(w_failed||w_mem_immediate||fast_pc_hit)));
+    wire w_resume=memory_state==LOAD_RETURN&&!w_locked&&!w_swp;
+    wire w_ready=!w_repair&&(memory_state==ABORT||
+        (w_exception&&!i_dc_lock_any)||(!w_exception&&w_cp&&cp_finished)||
+        (w_cls.normal&&(w_run||w_resume)));
+    // On a flush both consumer stages are killed and all forwarding
+    // enables are cleared below. Their index selection can be speculative.
+    wire done_forward=!w.valid||w_ready;
     wire quick_forward=memory_state==HOLD&&done_forward&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
-    always_comb for(int consumer=0;consumer<3;consumer++)begin
-        complete_class[consumer]=0;
+    // synthesis translate_off
+    logic reference_complete;
+    always_comb begin
+        reference_complete=0;
         if(w.valid&&!wb_flush)begin
-            if(memory_state==ABORT)complete_class[consumer]=1;
-            else if(w_exception)complete_class[consumer]=!i_dc_lock_any;
-            else if(w_cp)complete_class[consumer]=cp_finished;
-            else if(memory_state==LOAD_RETURN)complete_class[consumer]=!w_locked&&!w_swp;
+            if(memory_state==ABORT)reference_complete=1;
+            else if(w_exception)reference_complete=!i_dc_lock_any;
+            else if(w_cp)reference_complete=cp_finished;
+            else if(memory_state==LOAD_RETURN)reference_complete=!w_locked&&!w_swp;
             else if(memory_state==RUN||memory_state==HOLD)
-                complete_class[consumer]=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate||fast_pc_hit));
+                reference_complete=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate||fast_pc_hit));
         end
         // Restore Rn on an aborting block before the exception writes ABT LR.
-        if(request_done&&resp_err&&w_blkwb)complete_class[consumer]=0;
+        if(request_done&&resp_err&&w_blkwb)reference_complete=0;
     end
+    always @(posedge i_clk) if(!i_reset) begin
+        assert (wb_complete==reference_complete)
+            else $fatal(1,"W changed its completion cycle");
+        assert (wb_flush||done_forward==done)
+            else $fatal(1,"Forwarding out of step with retirement");
+    end
+    // synthesis translate_on
     logic [1:0][1:0][5:0] advance_tag;
     (* keep, maxfan = 32 *) wire forward_advance=(memory_state==RUN&&done_forward)||memory_state==RELOAD1||quick_forward;
     assign advance_tag={m.dest,(memory_state==RELOAD1||memory_state==HOLD)?skid.dest:input_record.dest};
@@ -749,7 +773,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign w_exception=w_cls.exc;
     // MCR fences D2 until W redirects. Use the unused fourth RF
     // port for CP15 during that interval, including its read delay.
-    wire cp_owns_read = w.valid && w.kind==CP && !w.ins[20] && !wb_flush;
+    logic cp_owns_read;
+    always_ff @(posedge i_clk)
+        cp_owns_read <= !i_reset && w_next.valid && w_cls_next.mcr && !wb_redirect;
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset)
+        assert (cp_owns_read==(w.valid&&w.kind==CP&&!w.ins[20]&&!wb_flush))
+            else $fatal(1,"MCR read-port ownership changed");
+    // synthesis translate_on
     wire [5:0] read_index_3 = cp_owns_read ? copro_reg_rd_index : rf_tag[3];
     // synthesis translate_off
     always @(posedge i_clk) if (!i_reset && cp_owns_read)
@@ -865,8 +896,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire [1:0] target_source=!w.memory?(w.kind==SUFFIX?2'd2:2'd3):
         (memory_state==LOAD_RETURN||swap_write)?2'd0:2'd1;
     always_comb begin
-        wb_complete=complete_class[0];
-        done=!w.valid||complete_class[1];
+        wb_complete=w.valid&&!wb_flush&&w_ready;
+        done=!w.valid||wb_complete;
         wb_dabt=wb_complete&&(memory_state==ABORT||(request_done&&resp_err));
         wb_fiq=wb_complete&&!wb_dabt&&w.fiq;
         wb_irq=wb_complete&&!wb_dabt&&!wb_fiq&&w.irq;

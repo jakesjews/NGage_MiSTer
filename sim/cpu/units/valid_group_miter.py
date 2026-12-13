@@ -74,7 +74,7 @@ gold_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.SMALL_SIZE(CACHE_SIZE)
     .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE)) gold (.i_small(1'b0),
 {con('ref')});
 arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),
-    .TRACK_DIRTY(CFG==0),.REG_COLLISION(CFG==0),.ACCEPTED_HIT_UPDATE(CFG==0),
+    .TRACK_DIRTY(CFG==0),.REG_COLLISION(1'b1),.ACCEPTED_HIT_UPDATE(CFG==0),
     .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE),.VALID_GROUP(VG)) dut (
 {con('dut')});
 integer rng=32'h0d0e+CFG*16+VG,cycle;
