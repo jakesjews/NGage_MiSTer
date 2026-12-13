@@ -255,6 +255,12 @@ function automatic logic [31:0] cache_index(input logic [31:0] va);
         cache_index[OFFSET +: MIX] = va[OFFSET +: MIX] ^ va[TAG_LSB +: MIX];
 endfunction
 
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && idle && !i_wr)
+        assert (!cf_cache_tag_wr_en && !(|cf_cache_line_ben))
+                else $fatal(1,"Instruction read wrote the hit way");
+// synthesis translate_on
+
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
@@ -272,7 +278,10 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .o_cache_hit_early      (),
         /* verilator lint_on PINCONNECTEMPTY */            // ARM925T
         .i_access               (i_rd_check && idle),
-        .i_idle                 (idle),
+        // Only a live store would write the way that hit. The
+        // instruction port reads only, so all RAM writes take the
+        // saved way, independent of the next lookup's hit and LRU.
+        .i_idle                 (idle && i_wr),
         .o_cache_hit            (raw_cache_hit),
         /* verilator lint_off PINCONNECTEMPTY */
         .o_cache_hit_dirty      (),                     // never dirty

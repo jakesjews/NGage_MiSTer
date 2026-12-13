@@ -10577,6 +10577,9 @@ module arm925t_icache (
 			cache_index[OFFSET+:MIX] = va[OFFSET+:MIX] ^ va[TAG_LSB+:MIX];
 		end
 	endfunction
+	always @(posedge i_clk)
+		if ((!i_reset && idle) && !i_wr)
+			;
 	localparam [31:0] sv2v_uu_u_cache_tag_ram_WAYS = WAYS;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_accepted_way_0 = 1'sb0;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_line_way_0 = 1'sb0;
@@ -10598,7 +10601,7 @@ module arm925t_icache (
 		.i_lookup_address(cache_index(i_address_check)),
 		.o_cache_hit_early(),
 		.i_access(i_rd_check && idle),
-		.i_idle(idle),
+		.i_idle(idle && i_wr),
 		.o_cache_hit(raw_cache_hit),
 		.o_cache_hit_dirty(),
 		.o_cache_way_line(),
