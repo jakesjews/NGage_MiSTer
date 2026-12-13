@@ -169,6 +169,14 @@ none) and a fetch queue between F2 and D1. A correctly predicted branch
 loses no fetch slot. CP15 operations are carried out in order while the
 pipeline waits.
 
+A younger instruction that overwrites a pending load's register without
+reading it can pass D2 while the load is in A, M or the skid record
+(`WAW_PASS`). The younger instruction carries a mark through the pipe.
+With a mark behind it, a scalar load that misses waits for its word in W
+before retiring. That keeps a delayed return from overwriting the younger
+value. Check the hit timing with `arm9_reload` and the ordering on hits,
+misses and failed conditions with `arm9_waw_order_rtl`.
+
 The cycle shapes are pinned by tests with exact counts (`arm9_cycles`,
 `arm9_slots`, `arm9_branch_slots`, `arm9_predict`, `arm9_stream_timing`,
 `arm9_tail`; the counts are the `*-cycles.txt` files in `sim/cpu/units`),
@@ -542,12 +550,11 @@ before the change, read from git at 631b6a0, in every clock:
   the predictor beside the ones before on the same arbitrary inputs, three
   million clocks each; every output, and for the fetch stage every entry
   of the queue, its pointers and its head.
-- `btb_payload.py`: the execute stage's sources differ from the ones
-  before in nothing but where the seven training fields are assigned; a
-  yosys proof that, from any state, after one clock `o_btb_update` high
-  means the fields equal registers loaded under A's finish as before; and
-  two predictors on the same inputs, one with its training fields
-  scrambled in every clock without an update, equal in every output.
+- `btb_payload.py`: the seven training assignments keep their original
+  expressions and load together under `a_valid`. A Yosys proof checks that
+  after one clock from any state, whenever `o_btb_update` is high the
+  fields equal registers loaded under A's finish. A pair of predictors
+  must agree even when one has scrambled training inputs on idle clocks.
 - `mmu_en_copy.py`: a yosys proof that CP15's two MMU enable registers
   are equal after any clock from any state.
 

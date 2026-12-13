@@ -8,8 +8,8 @@ clock with a record in A. Three checks, the first two against that commit's
 source read from git:
 
 1. Text. The seven assignments' right sides are the same in the two sources,
-   and the stage never reads the seven fields. WAW_PASS also carries a
-   dependency bit through execute, outside the predictor logic.
+   they load together under a_valid, and the stage never reads them.
+   The execution pipeline can change independently of these assignments.
 2. Proof (yosys). In the present stage, beside registers loaded under finish
    as before: after any one clock from any state, o_btb_update high means
    that the seven fields equal those registers.
@@ -37,7 +37,7 @@ load = re.compile(r'o_btb_(?:' + '|'.join(FIELDS) + r')<=(?!0;)[^;]+;')
 gold_bare, now_bare = bare(gold), bare(now)
 gold_loads, now_loads = load.findall(gold_bare), load.findall(now_bare)
 assert len(gold_loads) == 7 and sorted(gold_loads) == sorted(now_loads), (gold_loads, now_loads)
-assert load.sub('', now_bare).count('if(a_valid)beginend') == 1   # the seven stand alone under a_valid
+assert 'if(a_valid)begin' + ''.join(now_loads) + 'end' in now_bare, 'training fields must load together'
 body = now_bare[now_bare.index(');') + 2:]
 reads = re.findall(r'o_btb_(?:' + '|'.join(FIELDS) + r')(?!<=)', body)
 assert not reads, reads
