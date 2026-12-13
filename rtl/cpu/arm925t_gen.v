@@ -2051,7 +2051,13 @@ module arm925t_core (
 			;
 	wire [23:0] advance_tag;
 	(* keep, maxfan = 32 *) wire forward_advance = (((memory_state == 4'd0) && done_forward) || (memory_state == 4'd3)) || quick_forward;
-	assign advance_tag = {m[103-:12], ((memory_state == 4'd3) || resume_pair ? skid[103-:12] : input_record[103-:12])};
+	(* dont_retime *) reg [11:0] offer_dest;
+	always @(posedge i_clk)
+		if (memory_state == 4'd0)
+			offer_dest <= (done_forward && (!a_a_valid || a_a_can_finish) ? d_dest : a_dest);
+		else if ((memory_state == 4'd3) || quick_forward)
+			offer_dest <= a_dest;
+	assign advance_tag = {m[103-:12], offer_dest};
 	wire use_skid = (memory_state == 4'd3) || resume_pair;
 	(* dont_retime *) reg a_normal_lane;
 	(* dont_retime *) reg a_no_update;
@@ -2075,8 +2081,10 @@ module arm925t_core (
 	wire [1:0] forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[499], advance_m_load} : {w[499] && !drop_w, m[499]}));
 	wire [1:0] advance_m_write = {2 {advance_live}} & possible_write;
 	always @(posedge i_clk)
-		if (!i_reset)
-			;
+		if (!i_reset) begin
+			if ((((!wb_flush && !a_redirect) && forward_advance) && advance_live) && |possible_write)
+				;
+		end
 	always @(posedge i_clk)
 		if (!i_reset && !wb_flush)
 			;

@@ -621,7 +621,18 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     logic [1:0][1:0][5:0] advance_tag;
     (* keep, maxfan = 32 *) wire forward_advance=(memory_state==RUN&&done_forward)||memory_state==RELOAD1||quick_forward;
-    assign advance_tag={m.dest,(memory_state==RELOAD1||resume_pair)?skid.dest:input_record.dest};
+    // Register the tag that can enter M. A free A slot takes S's
+    // destination when W retires. If W blocks the pipeline, the current
+    // A instruction goes into the skid slot and owns the next M grant
+    // until reload. A bubble offers no destination.
+    (* dont_retime *) logic [1:0][5:0] offer_dest;
+    always_ff @(posedge i_clk)begin
+        if(memory_state==RUN)
+            offer_dest<=done_forward&&(!a_a_valid||a_a_can_finish)?d_dest:a_dest;
+        else if(memory_state==RELOAD1||quick_forward)
+            offer_dest<=a_dest;
+    end
+    assign advance_tag={m.dest,offer_dest};
     // Prepare the advancing M owner independently of W's completion.
     // With no advance, M stays and at most W is removed.
     wire use_skid=memory_state==RELOAD1||resume_pair;
@@ -659,6 +670,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always @(posedge i_clk) if (!i_reset) begin
         assert (wb_flush||a_redirect||advance_offer==advance_live)
             else $fatal(1,"Forwarded a canceled A record");
+        if(!wb_flush&&!a_redirect&&forward_advance&&advance_live&&(|possible_write))
+            assert(offer_dest==(use_skid?skid.dest:input_record.dest))
+                else $fatal(1,"Forwarding tag disagrees with M owner");
         assert (!(wb_flush||a_redirect)||(!a_valid&&!a_execute_ready))
             else $fatal(1,"Advanced through a pipeline flush");
     end
