@@ -34,8 +34,7 @@ parameter logic [31:0] SECTION_TLB_ENTRIES    = 32'd64,
 parameter logic [31:0] FPAGE_TLB_ENTRIES      = 32'd64,
 parameter logic [31:0] CACHE_LINE             = 32'd16,
 parameter logic [3:0]  EXT_ABORT_FS           = 4'b1000, // ARM925T: see arm925t_dcache_fsm.
-parameter logic [31:0] WAYS                   = 32'd2,   // ARM925T: 1 or 2 (arm925t_cache_tag_ram).
-parameter logic [31:0] CPSR_MODE              = 32'd4
+parameter logic [31:0] WAYS                   = 32'd2    // ARM925T: 1 or 2 (arm925t_cache_tag_ram).
 
 )
 (
@@ -115,7 +114,7 @@ input   logic [31:0]     i_line_addr,
 input   logic            i_line_way,     // ARM925T: of an operation by index
 output  logic            o_line_done,
 
-input   logic [CPSR_MODE:0]    i_cpsr,
+input   logic                  i_user,
 input   logic [1:0]            i_sr,
 input   logic [31:0]           i_baddr,
 input   logic [31:0]           i_dac_reg,
@@ -551,7 +550,7 @@ u_tlb (
         // Preserve all TLB reads and the permission-check result while
         // the CPU waits for a fill. Cache RAMs must still accept writes.
         .i_hold         (hold || i_stall || (fill_busy && (i_rd || i_wr) && !o_ack)),
-        .i_cpsr         (i_cpsr),
+        .i_user         (i_user),
         .i_sr           (i_sr),
         .i_dac_reg      (i_dac_reg),
         .i_baddr        (i_baddr),

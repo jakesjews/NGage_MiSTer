@@ -165,8 +165,7 @@ logic            wb_err;
 logic            cpu_mmu_en;
 logic            cpu_mmu_en_d;   // ARM925T: its copy for the data side (arm925t_cp15)
 logic [ARM925T_CPSR_MODE:0] cpu_cpsr;
-logic            cpu_mem_translate;
-logic [ARM925T_CPSR_MODE:0] cpu_mem_cpsr;   // ARM925T: see arm925t_core o_mem_cpsr
+logic            cpu_mem_user;
 logic [31:0]     cpu_daddr, cpu_daddr_nxt, cpu_daddr_check;
 logic [31:0]     cpu_iaddr, cpu_iaddr_nxt, cpu_iaddr_check;
 assign o_dbg_pc = cpu_iaddr; // ARM925T: debug overlay
@@ -348,8 +347,7 @@ arm925t_core #(
 .i_fsr                  ({24'd0,dc_fsr}),
 .i_far                  (dc_far),
 
-.o_mem_translate        (cpu_mem_translate),
-.o_mem_cpsr             (cpu_mem_cpsr),
+.o_mem_user             (cpu_mem_user),
 .o_data_wb_align_fault  (cpu_align_fault),
 .o_data_wb_va           (cpu_daddr_va),
 .o_data_wb_ldfmt        (cpu_dldfmt),
@@ -538,7 +536,7 @@ u_data_cache (
 .i_cache_en             (cpu_dc_en),
 .i_cache_inv_req        (cpu_dc_inv),
 .i_cache_clean_req      (cpu_dc_clean),
-.i_cpsr                 (cpu_mem_translate ? USR : cpu_mem_cpsr),
+.i_user                 (cpu_mem_user),
 .i_sr                   (cpu_sr),
 .i_baddr                (cpu_baddr),
 .i_dac_reg              (cpu_dac_reg_d),

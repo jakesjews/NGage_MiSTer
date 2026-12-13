@@ -30,7 +30,6 @@ parameter logic [31:0] LPAGE_TLB_ENTRIES   = 32'd32,
 parameter logic [31:0] SPAGE_TLB_ENTRIES   = 32'd256,
 parameter logic [31:0] SECTION_TLB_ENTRIES = 32'd64,
 parameter logic [31:0] FPAGE_TLB_ENTRIES   = 32'd64,
-parameter logic [31:0] CPSR_MODE           = 32'd4,
 // ARM925T: the small-page TLB is SPAGE_TLB_WAYS-way set-associative (1, 2
 // or 4 ways of SPAGE_TLB_ENTRIES sets each, indexed by VA[19:12] upward as
 // before). The ARM925T's TLBs are fully associative, so two pages never
@@ -73,7 +72,7 @@ input   logic    [31:0]  i_address_nxt,
 input   logic            i_hold,
 
 // CPSR, SR, DAC register.
-input   logic    [CPSR_MODE:0] i_cpsr,
+input   logic                  i_user,
 input   logic    [1:0]   i_sr,
 input   logic    [31:0]  i_dac_reg,
 input   logic    [31:0]  i_baddr,
@@ -470,7 +469,6 @@ arm925t_tlb_check #(
 .SECTION_TLB_ENTRIES(SECTION_TLB_ENTRIES),
 .FPAGE_TLB_ENTRIES(FPAGE_TLB_ENTRIES),
 .SPAGE_TLB_WAYS(SPAGE_TLB_WAYS),
-.CPSR_MODE(ARM925T_CPSR_MODE),
 .MMU_OFF_CACHEABLE(MMU_OFF_CACHEABLE)
 )
 u_tlb_check (
@@ -482,7 +480,7 @@ u_tlb_check (
 .i_rd           (i_rd_check),
 .i_wr           (i_wr_check),
 
-.i_cpsr         (i_cpsr),
+.i_user         (i_user),
 .i_sr           (i_sr),
 .i_dac_reg      (i_dac_reg),
 

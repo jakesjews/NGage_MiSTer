@@ -31,7 +31,6 @@ module arm925t_tlb_check #(
         parameter logic [31:0] SPAGE_TLB_ENTRIES   = 32'd256,
         parameter logic [31:0] SECTION_TLB_ENTRIES = 32'd64,
         parameter logic [31:0] FPAGE_TLB_ENTRIES   = 32'd64,
-        parameter logic [31:0] CPSR_MODE           = 32'd4,
         // ARM925T: ways of the small-page TLB (1, 2 or 4), each of
         // SPAGE_TLB_ENTRIES sets (arm925t_tlb).
         parameter logic [31:0] SPAGE_TLB_WAYS      = 32'd2,
@@ -51,7 +50,7 @@ input logic [31:0]                       i_va,           // Virtual address.
 input logic                              i_rd,           // Read request.
 input logic                              i_wr,           // Write request.
 
-input logic [CPSR_MODE:0]                i_cpsr,         // CPSR.
+input   logic                  i_user,
 input logic [1:0]                        i_sr,           // Status Register.
 input logic [15:0]                       i_se_domain, i_lp_domain, i_fp_domain,
 input logic [SPAGE_TLB_WAYS-1:0][15:0]   i_sp_domain,
@@ -111,11 +110,10 @@ typedef struct packed {
         logic denied;
         logic [7:0] fsr;
 } check_t;
-wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
 // Prepare the four AP decisions while the TLB RAM is reading.
 wire [3:0] ap_ok;
 for (genvar k=0; k<4; k++) begin : g_ap
-        assign ap_ok[k] = is_apsr_ok(user_mode,i_rd,i_wr,{k[1:0],i_sr});
+        assign ap_ok[k] = is_apsr_ok(i_user,i_rd,i_wr,{k[1:0],i_sr});
 end
 wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12],
                 i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};

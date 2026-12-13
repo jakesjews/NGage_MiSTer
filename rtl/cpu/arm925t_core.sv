@@ -90,9 +90,9 @@ output logic [31:0]                      o_data_wb_adr_check,
 output logic                             o_data_wb_we_check,
 output logic                             o_data_wb_re_check,
 
-// Force user view.
+// Data-side swap and effective access privilege.
 output logic                             o_data_wb_swp,
-output logic                             o_mem_translate,
+output logic                             o_mem_user,
 
 // ARM925T: the access on o_data_wb_* breaks the alignment rule (control bit
 // A) and its full virtual address, for the FAR.
@@ -143,9 +143,6 @@ output logic    [31:0]                   o_instr_wb_adr_check,
 
 // Determines user or supervisory mode. Cache must use this for VM.
 output logic      [CPSR_MODE:0]           o_cpsr,
-
-// ARM925T: the mode of the data access being checked (with o_mem_translate)
-output logic      [CPSR_MODE:0]           o_mem_cpsr,
 
 // -----------------------------------------------------
 // For MMU/cache connectivity.
@@ -407,7 +404,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     memory_state_t memory_state_next;
     typedef struct packed {
         logic [31:0] address;
-        logic [4:0] mode;
         logic user_access;
         logic [5:0] format;
         logic rd,wr;
@@ -748,7 +744,11 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         input_record.fiq=a_first&&i_fiq&&!a_cpsr[6];
         input_record.sel=15;input_record.format={a_data_address[1:0],4'b0};
         input_record.align_fault=align_en&&|a_data_address[1:0];
-        input_record.user_access=a_kind==MEM&&!a_instruction[24]&&a_instruction[21];
+        // The D-TLB needs one privilege bit per access. Compute it
+        // before the M/retry selection, including LDRT and STRT in
+        // privileged modes. A replay keeps the original privilege.
+        input_record.user_access=a_cpsr[4:0]==5'h10||
+            (a_kind==MEM&&!a_instruction[24]&&a_instruction[21]);
         if((a_kind==MEM&&a_instruction[27:26]==1&&a_instruction[22])||
            (a_kind==SWP&&a_instruction[22]))begin
             input_record.sel=4'b1<<a_data_address[1:0];
@@ -839,12 +839,17 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
                 {next_check_record.fcse_address[31:2],next_check_record.flags[4:0],
                  next_check_record.format,next_check_record.user_access})
             else $fatal(1,"Translation does not match the launched address");
+    always @(posedge i_clk) if(!i_reset&&next_check_enable&&
+                                 next_check_record.valid&&next_check_record.memory)
+        assert (lookup_record.user_access==
+                (next_check_record.flags[4:0]==5'h10 ||
+                 (next_check_record.kind==MEM && !next_check_record.ins[24] && next_check_record.ins[21])))
+            else $fatal(1,"Data access lost its privilege");
     // synthesis translate_on
     always_ff @(posedge i_clk) begin
         if(i_reset)begin check_ff<='0;request_live<=0;end
         else begin
             check_ff.address<={lookup_record.fcse_address[31:2],2'b0};
-            check_ff.mode<=lookup_record.flags[CPSR_MODE:0];
             check_ff.user_access<=lookup_record.user_access;
             check_ff.format<=lookup_record.format;
             check_ff.rd<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&!next_check_record.store;
@@ -885,8 +890,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_data_wb_re_check=check_ff.rd&&!wb_flush;
     assign o_data_wb_we_check=check_ff.wr&&!wb_flush;
     assign o_data_wb_ldfmt_check=check_ff.format;
-    assign o_mem_cpsr=check_ff.mode;
-    assign o_mem_translate=check_ff.user_access;
+    assign o_mem_user=check_ff.user_access;
     assign o_data_wb_swp=w_swp;
     assign o_data_wb_cyc=request;assign o_data_wb_stb=request;assign o_data_wb_we=w.store;
     assign o_data_wb_dat=w.store_data;assign o_data_wb_sel=w.sel;

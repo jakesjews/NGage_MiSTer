@@ -367,7 +367,6 @@ arm925t_tlb #(
         .SPAGE_TLB_WAYS         (SPAGE_TLB_WAYS),
         .SECTION_TLB_ENTRIES    (SECTION_TLB_ENTRIES),
         .FPAGE_TLB_ENTRIES      (FPAGE_TLB_ENTRIES),
-        .CPSR_MODE              (ARM925T_CPSR_MODE),
         .MMU_OFF_CACHEABLE      (1'd1)          // ARM925T: fetches with the MMU off are cacheable
 )
 u_tlb (
@@ -382,7 +381,7 @@ u_tlb (
         .i_wr_check     (i_wr_check),
         .i_rd_check     (i_rd_check),
         .i_hold         (i_stall),
-        .i_cpsr         (i_cpsr),
+        .i_user         (i_cpsr == USR),
         .i_sr           (i_sr),
         .i_dac_reg      (i_dac_reg),
         .i_baddr        (i_baddr),

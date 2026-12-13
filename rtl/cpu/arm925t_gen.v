@@ -1483,7 +1483,7 @@ module arm925t_core (
 	o_data_wb_we_check,
 	o_data_wb_re_check,
 	o_data_wb_swp,
-	o_mem_translate,
+	o_mem_user,
 	o_data_wb_align_fault,
 	o_data_wb_va,
 	o_data_wb_ldfmt,
@@ -1510,7 +1510,6 @@ module arm925t_core (
 	o_instr_wb_adr_nxt,
 	o_instr_wb_adr_check,
 	o_cpsr,
-	o_mem_cpsr,
 	o_code_stall,
 	o_data_stall,
 	i_data_fill_busy,
@@ -1606,7 +1605,7 @@ module arm925t_core (
 	output wire o_data_wb_we_check;
 	output wire o_data_wb_re_check;
 	output wire o_data_wb_swp;
-	output wire o_mem_translate;
+	output wire o_mem_user;
 	output wire o_data_wb_align_fault;
 	output wire [31:0] o_data_wb_va;
 	output wire [5:0] o_data_wb_ldfmt;
@@ -1633,7 +1632,6 @@ module arm925t_core (
 	output wire [31:0] o_instr_wb_adr_nxt;
 	output wire [31:0] o_instr_wb_adr_check;
 	output wire [CPSR_MODE:0] o_cpsr;
-	output wire [CPSR_MODE:0] o_mem_cpsr;
 	output wire o_code_stall;
 	output wire o_data_stall;
 	input wire i_data_fill_busy;
@@ -1864,7 +1862,7 @@ module arm925t_core (
 	reg [513:0] skid_next;
 	reg [513:0] next_check_record;
 	reg [3:0] memory_state_next;
-	(* dont_retime *) reg [45:0] check_ff;
+	(* dont_retime *) reg [40:0] check_ff;
 	(* dont_retime, maxfan = 32 *) reg request_live;
 	(* dont_retime *) reg late_done;
 	(* dont_retime *) reg late_err;
@@ -2128,7 +2126,7 @@ module arm925t_core (
 	assign train_hit = (w_train ? w_train_hit : a_btb_hit);
 	assign train_state = (w_train ? w_train_state : a_btb_state);
 	assign train_kind = (w_train ? w_train_kind : a_btb_kind);
-	always @(input_record or input_record or a_kind or a_data_address[0] or align_en or a_data_address[1] or a_data_address[1:0] or a_data_address[0] or align_en or a_store_data[15:0] or a_data_address[1] or a_instruction[6:5] or a_instruction[27:26] or a_kind or a_store_data[7:0] or a_data_address[1:0] or a_instruction[22] or a_kind or a_instruction[22] or a_instruction[27:26] or a_kind or a_instruction[21] or a_instruction[24] or a_kind or a_data_address[1:0] or align_en or a_data_address[1:0] or a_cpsr[6] or i_fiq or a_first or a_cpsr[7] or i_irq or a_first or a_record_pred_state or a_record_pred_hit or a_record_count or a_record_pointer or a_record_thumb or a_redirect_target or a_prediction_target or a_predicted or a_next_pc or a_spsr_tag or a_saved_psr or a_psr_source or a_original_base or a_store_data or a_data_address or o_pid[6:0] or a_data_address or a_kind or a_store or a_memory or a_dest[6+:6] or a_dest[0+:6] or input_record[499] or a_kind or input_record[513] or a_dest[0+:6] or a_condition_pass or a_instruction[20] or a_kind or a_store or a_memory or input_record[513] or a_write or a_result or a_dest or a_cpsr or a_pc_write or a_last or a_first or a_fault or a_thumb or a_condition_pass or a_kind or a_instruction or a_pc or backend_ready or a_valid or _sv2v_0) begin
+	always @(input_record or input_record or a_kind or a_data_address[0] or align_en or a_data_address[1] or a_data_address[1:0] or a_data_address[0] or align_en or a_store_data[15:0] or a_data_address[1] or a_instruction[6:5] or a_instruction[27:26] or a_kind or a_store_data[7:0] or a_data_address[1:0] or a_instruction[22] or a_kind or a_instruction[22] or a_instruction[27:26] or a_kind or a_instruction[21] or a_instruction[24] or a_kind or a_cpsr[4:0] or a_data_address[1:0] or align_en or a_data_address[1:0] or a_cpsr[6] or i_fiq or a_first or a_cpsr[7] or i_irq or a_first or a_record_pred_state or a_record_pred_hit or a_record_count or a_record_pointer or a_record_thumb or a_redirect_target or a_prediction_target or a_predicted or a_next_pc or a_spsr_tag or a_saved_psr or a_psr_source or a_original_base or a_store_data or a_data_address or o_pid[6:0] or a_data_address or a_kind or a_store or a_memory or a_dest[6+:6] or a_dest[0+:6] or input_record[499] or a_kind or input_record[513] or a_dest[0+:6] or a_condition_pass or a_instruction[20] or a_kind or a_store or a_memory or input_record[513] or a_write or a_result or a_dest or a_cpsr or a_pc_write or a_last or a_first or a_fault or a_thumb or a_condition_pass or a_kind or a_instruction or a_pc or backend_ready or a_valid or _sv2v_0) begin
 		if (_sv2v_0)
 			;
 		input_record = 1'sb0;
@@ -2173,7 +2171,7 @@ module arm925t_core (
 		input_record[19-:4] = 15;
 		input_record[25-:6] = {a_data_address[1:0], 4'b0000};
 		input_record[501] = align_en && |a_data_address[1:0];
-		input_record[500] = ((a_kind == MEM) && !a_instruction[24]) && a_instruction[21];
+		input_record[500] = (a_cpsr[4:0] == 5'h10) || (((a_kind == MEM) && !a_instruction[24]) && a_instruction[21]);
 		if ((((a_kind == MEM) && (a_instruction[27:26] == 1)) && a_instruction[22]) || ((a_kind == SWP) && a_instruction[22])) begin
 			input_record[19-:4] = 4'b0001 << a_data_address[1:0];
 			input_record[338-:32] = {4 {a_store_data[7:0]}};
@@ -2330,13 +2328,15 @@ module arm925t_core (
 		if (((!i_reset && next_check_enable) && next_check_record[513]) && next_check_record[507])
 			;
 	always @(posedge i_clk)
+		if (((!i_reset && next_check_enable) && next_check_record[513]) && next_check_record[507])
+			;
+	always @(posedge i_clk)
 		if (i_reset) begin
 			check_ff <= 1'sb0;
 			request_live <= 0;
 		end
 		else begin
-			check_ff[45-:32] <= {lookup_record[370:341], 2'b00};
-			check_ff[13-:5] <= lookup_record[403 + CPSR_MODE:403];
+			check_ff[40-:32] <= {lookup_record[370:341], 2'b00};
 			check_ff[8] <= lookup_record[500];
 			check_ff[7-:6] <= lookup_record[25-:6];
 			check_ff[1] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && !next_check_record[506];
@@ -2359,13 +2359,12 @@ module arm925t_core (
 		if (!i_reset)
 			;
 	assign o_data_wb_adr_nxt = {(lookup_address[31:25] == 0 ? o_pid[6:0] : lookup_address[31:25]), lookup_address[24:2], 2'b00};
-	assign o_data_wb_adr_check = check_ff[45-:32];
+	assign o_data_wb_adr_check = check_ff[40-:32];
 	assign o_data_wb_adr = {w[370:341], 2'b00};
 	assign o_data_wb_re_check = check_ff[1] && !wb_flush;
 	assign o_data_wb_we_check = check_ff[0] && !wb_flush;
 	assign o_data_wb_ldfmt_check = check_ff[7-:6];
-	assign o_mem_cpsr = check_ff[13-:5];
-	assign o_mem_translate = check_ff[8];
+	assign o_mem_user = check_ff[8];
 	assign o_data_wb_swp = w_swp;
 	assign o_data_wb_cyc = request;
 	assign o_data_wb_stb = request;
@@ -5179,7 +5178,7 @@ module arm925t_dcache (
 	i_line_addr,
 	i_line_way,
 	o_line_done,
-	i_cpsr,
+	i_user,
 	i_sr,
 	i_baddr,
 	i_dac_reg,
@@ -5214,7 +5213,6 @@ module arm925t_dcache (
 	parameter [31:0] CACHE_LINE = 32'd16;
 	parameter [3:0] EXT_ABORT_FS = 4'b1000;
 	parameter [31:0] WAYS = 32'd2;
-	parameter [31:0] CPSR_MODE = 32'd4;
 	input wire i_clk;
 	input wire i_reset;
 	input wire i_stall;
@@ -5274,7 +5272,7 @@ module arm925t_dcache (
 	input wire [31:0] i_line_addr;
 	input wire i_line_way;
 	output wire o_line_done;
-	input wire [CPSR_MODE:0] i_cpsr;
+	input wire i_user;
 	input wire [1:0] i_sr;
 	input wire [31:0] i_baddr;
 	input wire [31:0] i_dac_reg;
@@ -5892,7 +5890,7 @@ module arm925t_dcache (
 		.i_wr_check(i_wr_check),
 		.i_rd_check(i_rd_check),
 		.i_hold((hold || i_stall) || ((fill_busy && (i_rd || i_wr)) && !o_ack)),
-		.i_cpsr(i_cpsr),
+		.i_user(i_user),
 		.i_sr(i_sr),
 		.i_dac_reg(i_dac_reg),
 		.i_baddr(i_baddr),
@@ -10668,7 +10666,6 @@ module arm925t_icache (
 		.SPAGE_TLB_WAYS(SPAGE_TLB_WAYS),
 		.SECTION_TLB_ENTRIES(SECTION_TLB_ENTRIES),
 		.FPAGE_TLB_ENTRIES(FPAGE_TLB_ENTRIES),
-		.CPSR_MODE(ARM925T_CPSR_MODE),
 		.MMU_OFF_CACHEABLE(1'd1)
 	) u_tlb(
 		.i_clk(i_clk),
@@ -10682,7 +10679,7 @@ module arm925t_icache (
 		.i_wr_check(i_wr_check),
 		.i_rd_check(i_rd_check),
 		.i_hold(i_stall),
-		.i_cpsr(i_cpsr),
+		.i_user(i_cpsr == USR),
 		.i_sr(i_sr),
 		.i_dac_reg(i_dac_reg),
 		.i_baddr(i_baddr),
@@ -12267,7 +12264,7 @@ module arm925t_tlb_check (
 	i_va,
 	i_rd,
 	i_wr,
-	i_cpsr,
+	i_user,
 	i_sr,
 	i_se_domain,
 	i_lp_domain,
@@ -12299,7 +12296,6 @@ module arm925t_tlb_check (
 	parameter [31:0] SPAGE_TLB_ENTRIES = 32'd256;
 	parameter [31:0] SECTION_TLB_ENTRIES = 32'd64;
 	parameter [31:0] FPAGE_TLB_ENTRIES = 32'd64;
-	parameter [31:0] CPSR_MODE = 32'd4;
 	parameter [31:0] SPAGE_TLB_WAYS = 32'd2;
 	parameter [0:0] MMU_OFF_CACHEABLE = 1'd0;
 	input wire i_clk;
@@ -12308,7 +12304,7 @@ module arm925t_tlb_check (
 	input wire [31:0] i_va;
 	input wire i_rd;
 	input wire i_wr;
-	input wire [CPSR_MODE:0] i_cpsr;
+	input wire i_user;
 	input wire [1:0] i_sr;
 	input wire [15:0] i_se_domain;
 	input wire [15:0] i_lp_domain;
@@ -12527,13 +12523,12 @@ module arm925t_tlb_check (
 			default: is_apsr_ok = APSR_BAD;
 		endcase
 	endfunction
-	wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
 	wire [3:0] ap_ok;
 	genvar _gv_k_3;
 	generate
 		for (_gv_k_3 = 0; _gv_k_3 < 4; _gv_k_3 = _gv_k_3 + 1) begin : g_ap
 			localparam k = _gv_k_3;
-			assign ap_ok[k] = is_apsr_ok(user_mode, i_rd, i_wr, {k[1:0], i_sr});
+			assign ap_ok[k] = is_apsr_ok(i_user, i_rd, i_wr, {k[1:0], i_sr});
 		end
 	endgenerate
 	wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12], i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};
@@ -13182,7 +13177,7 @@ module arm925t_tlb (
 	i_rd_check,
 	i_address_nxt,
 	i_hold,
-	i_cpsr,
+	i_user,
 	i_sr,
 	i_dac_reg,
 	i_baddr,
@@ -13219,7 +13214,6 @@ module arm925t_tlb (
 	parameter [31:0] SPAGE_TLB_ENTRIES = 32'd256;
 	parameter [31:0] SECTION_TLB_ENTRIES = 32'd64;
 	parameter [31:0] FPAGE_TLB_ENTRIES = 32'd64;
-	parameter [31:0] CPSR_MODE = 32'd4;
 	parameter [31:0] SPAGE_TLB_WAYS = 32'd2;
 	parameter [0:0] CHECK_WALK = 1'b0;
 	parameter [0:0] MMU_OFF_CACHEABLE = 1'd0;
@@ -13231,7 +13225,7 @@ module arm925t_tlb (
 	input wire i_rd_check;
 	input wire [31:0] i_address_nxt;
 	input wire i_hold;
-	input wire [CPSR_MODE:0] i_cpsr;
+	input wire i_user;
 	input wire [1:0] i_sr;
 	input wire [31:0] i_dac_reg;
 	input wire [31:0] i_baddr;
@@ -13704,7 +13698,6 @@ module arm925t_tlb (
 		.SECTION_TLB_ENTRIES(SECTION_TLB_ENTRIES),
 		.FPAGE_TLB_ENTRIES(FPAGE_TLB_ENTRIES),
 		.SPAGE_TLB_WAYS(SPAGE_TLB_WAYS),
-		.CPSR_MODE(ARM925T_CPSR_MODE),
 		.MMU_OFF_CACHEABLE(MMU_OFF_CACHEABLE)
 	) u_tlb_check(
 		.i_clk(i_clk),
@@ -13713,7 +13706,7 @@ module arm925t_tlb (
 		.i_va(i_address_check),
 		.i_rd(i_rd_check),
 		.i_wr(i_wr_check),
-		.i_cpsr(i_cpsr),
+		.i_user(i_user),
 		.i_sr(i_sr),
 		.i_dac_reg(i_dac_reg),
 		.i_sp_domain(sp_domain),
@@ -14252,8 +14245,7 @@ module arm925t_top (
 	wire cpu_mmu_en;
 	wire cpu_mmu_en_d;
 	wire [ARM925T_CPSR_MODE:0] cpu_cpsr;
-	wire cpu_mem_translate;
-	wire [ARM925T_CPSR_MODE:0] cpu_mem_cpsr;
+	wire cpu_mem_user;
 	wire [31:0] cpu_daddr;
 	wire [31:0] cpu_daddr_nxt;
 	wire [31:0] cpu_daddr_check;
@@ -14440,8 +14432,7 @@ module arm925t_top (
 		.i_irq(s_irq),
 		.i_fsr({24'd0, dc_fsr}),
 		.i_far(dc_far),
-		.o_mem_translate(cpu_mem_translate),
-		.o_mem_cpsr(cpu_mem_cpsr),
+		.o_mem_user(cpu_mem_user),
 		.o_data_wb_align_fault(cpu_align_fault),
 		.o_data_wb_va(cpu_daddr_va),
 		.o_data_wb_ldfmt(cpu_dldfmt),
@@ -14609,7 +14600,7 @@ module arm925t_top (
 		.i_cache_en(cpu_dc_en),
 		.i_cache_inv_req(cpu_dc_inv),
 		.i_cache_clean_req(cpu_dc_clean),
-		.i_cpsr((cpu_mem_translate ? USR : cpu_mem_cpsr)),
+		.i_user(cpu_mem_user),
 		.i_sr(cpu_sr),
 		.i_baddr(cpu_baddr),
 		.i_dac_reg(cpu_dac_reg_d),
