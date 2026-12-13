@@ -295,6 +295,12 @@ module tb_cpu #(
 	`define TC dut.u_top.u_data_cache.u_tlb.u_tlb_check
 	localparam int DLINE_W = $clog2(CACHE_LINE);
 	localparam int DSET_W = $clog2(DCACHE_SIZE / DCACHE_WAYS / CACHE_LINE);
+	// The lock decision runs in parallel with the victim and store decisions.
+	// Check the actual clean/fill dispatch independently of that logic.
+	assert property (@(posedge clk) disable iff (reset)
+		`DC.lock_set_nxt == (`DC.o_idle && `DC.i_rd &&
+			(`DC.state_nxt[`DC.CLEAN_SINGLE] || `DC.state_nxt[`DC.FETCH_SINGLE])))
+		else $fatal(1, "Load lock disagrees with D-cache miss dispatch");
 	logic [DSET_W-1:0] dc_read_set, dc_response_set;
 	logic dc_victim_valid;
 	logic dc_installed;

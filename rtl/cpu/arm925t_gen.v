@@ -4385,7 +4385,14 @@ module arm925t_dcache_fsm (
 	reg [63:0] reg_idx;
 	reg [63:0] lock_nxt;
 	reg [63:0] lock_ff;
-	reg lock_set_nxt;
+	wire lock_set_nxt = ((((((state_ff[IDLE] && i_rd) && !i_align_fault) && !i_fault) && !i_busy) && i_cache_en) && i_cacheable) && !i_cache_hit;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		lock_nxt = lock_ff & ~o_reg_idx;
+		if (lock_set_nxt)
+			lock_nxt[i_reg_idx_bin] = 1'b1;
+	end
 	wire held_set = lock_set_nxt && (i_reg_idx_bin == i_lock_owner_hold);
 	wire advance_set = lock_set_nxt && (i_reg_idx_bin == i_lock_owner_advance);
 	(* keep *) wire owner_held_locked = (lock_ff[i_lock_owner_hold] && !o_reg_idx[i_lock_owner_hold]) || held_set;
@@ -4530,7 +4537,7 @@ module arm925t_dcache_fsm (
 			line_req_ff <= line_req_nxt;
 			adr_ctr_ff <= adr_ctr_nxt;
 			lock_ff <= lock_nxt;
-			o_lock_any <= |lock_nxt;
+			o_lock_any <= lock_set_nxt || |(lock_ff & ~o_reg_idx);
 			o_lock_owner <= (i_lock_owner_move ? owner_advance_locked : owner_held_locked);
 			o_lock_return <= owner_held_locked;
 			state_ff <= state_nxt;
@@ -4725,8 +4732,6 @@ module arm925t_dcache_fsm (
 		o_wb_adr_nxt = o_wb_adr_ff;
 		o_wb_dat_nxt = o_wb_dat_ff;
 		o_wb_cti_nxt = o_wb_cti_ff;
-		lock_nxt = lock_ff & ~o_reg_idx;
-		lock_set_nxt = 1'd0;
 		o_wb_wen_nxt = o_wb_wen_ff;
 		o_wb_sel_nxt = o_wb_sel_ff;
 		cache_clean_req_nxt = cache_clean_req_ff;
@@ -4790,38 +4795,14 @@ module arm925t_dcache_fsm (
 					else if (i_cacheable) begin
 						if (i_wr && i_post_full)
 							o_hold = 1'b1;
-						else if (post_eligible)
-							;
-						else
-							casez ({i_cache_hit, i_cache_tag_valid})
-								2'b1z:
-									;
-								2'b01: begin
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-									if (cache_dirty && victim_alias) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[CLEAN_SINGLE] = 1'd1;
-									end
-									else if (i_rd | i_wr) begin
-										adr_ctr_nxt = 0;
-										state_nxt[IDLE] = 1'd0;
-										state_nxt[FETCH_SINGLE] = 1'd1;
-									end
-								end
-								default: begin
-									adr_ctr_nxt = 0;
-									state_nxt[IDLE] = 1'd0;
-									state_nxt[FETCH_SINGLE] = 1'd1;
-									if (i_rd) begin
-										lock_nxt[i_reg_idx_bin] = 1'd1;
-										lock_set_nxt = 1'd1;
-									end
-								end
-							endcase
+						else if (!post_eligible && !i_cache_hit) begin
+							adr_ctr_nxt = 0;
+							state_nxt[IDLE] = 1'b0;
+							if ((i_cache_tag_valid && cache_dirty) && victim_alias)
+								state_nxt[CLEAN_SINGLE] = 1'b1;
+							else
+								state_nxt[FETCH_SINGLE] = 1'b1;
+						end
 					end
 					else begin
 						state_nxt[IDLE] = 1'd0;
@@ -4966,8 +4947,6 @@ module arm925t_dcache_fsm (
 				o_wb_adr_nxt = 1'sbx;
 				o_wb_dat_nxt = 1'sbx;
 				o_wb_cti_nxt = 1'sbx;
-				lock_nxt = 1'sbx;
-				lock_set_nxt = 1'sbx;
 				o_wb_wen_nxt = 1'sbx;
 				o_wb_sel_nxt = 1'sbx;
 				cache_clean_req_nxt = 1'sbx;

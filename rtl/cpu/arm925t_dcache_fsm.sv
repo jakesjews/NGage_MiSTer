@@ -273,7 +273,15 @@ logic    [63:0]                           lock_nxt, lock_ff;
 // 64-way bitmap query. Keep the two query cones physically separate.
 // LOCK_SPLIT: lock_nxt is lock_ff without o_reg_idx's clears, plus at most
 // one lock the FSM sets (lock_set_nxt, at i_reg_idx_bin).
-logic lock_set_nxt;
+// The CPU presents either a load or a store. Every permitted cacheable
+// load miss takes a lock, independent of the store queue and of whether
+// the victim must be cleaned first. Decode that before miss dispatch.
+wire lock_set_nxt = state_ff[IDLE] && i_rd && !i_align_fault && !i_fault &&
+                    !i_busy && i_cache_en && i_cacheable && !i_cache_hit;
+always_comb begin
+        lock_nxt = lock_ff & ~o_reg_idx;
+        if (lock_set_nxt) lock_nxt[i_reg_idx_bin] = 1'b1;
+end
 wire held_set = lock_set_nxt && i_reg_idx_bin == i_lock_owner_hold;
 wire advance_set = lock_set_nxt && i_reg_idx_bin == i_lock_owner_advance;
 (* keep *) wire owner_held_locked = (lock_ff[i_lock_owner_hold] && !o_reg_idx[i_lock_owner_hold]) || held_set;
@@ -474,7 +482,8 @@ begin
                 line_req_ff             <= line_req_nxt;
                 adr_ctr_ff              <= adr_ctr_nxt;
                 lock_ff                 <= lock_nxt;
-                o_lock_any <= |lock_nxt;
+                // Reduce surviving locks in parallel with the load decision.
+                o_lock_any <= lock_set_nxt || (|(lock_ff & ~o_reg_idx));
                 o_lock_owner <= i_lock_owner_move ? owner_advance_locked : owner_held_locked;
                 o_lock_return <= owner_held_locked;
 
@@ -730,10 +739,6 @@ begin:next_state_logic
         o_wb_adr_nxt            = o_wb_adr_ff;
         o_wb_dat_nxt            = o_wb_dat_ff;
         o_wb_cti_nxt            = o_wb_cti_ff;
-        // ARM925T: the registered completion mask writes and unlocks on
-        // the same edge as the former reg_wr_ff-qualified saved mask.
-        lock_nxt                = lock_ff & ~o_reg_idx;
-        lock_set_nxt            = 1'd0;
         o_wb_wen_nxt            = o_wb_wen_ff;
         o_wb_sel_nxt            = o_wb_sel_ff;
         cache_clean_req_nxt     = cache_clean_req_ff;
@@ -869,74 +874,18 @@ begin:next_state_logic
                                 // state machine (timing).
                                 //
 
-                                // ARM925T: the valid bit is the victim's: a
-                                // hit is a hit whatever it says.
                                 if (i_wr && i_post_full) begin
-                                        // A registered full predicate gates ACK, independently
-                                        // of the tag compare. Hold lookup ownership until space.
+                                        // Keep the hit and victim until the queue has space.
                                         o_hold = 1'b1;
-                                end else if (post_eligible) begin
-                                        // The queue owns this store; no line is allocated.
-                                end else casez ({i_cache_hit,i_cache_tag_valid})
-
-                                2'b1?: // Cache Hit
-                                begin
+                                end else if (!post_eligible && !i_cache_hit) begin
+                                        adr_ctr_nxt = 0;
+                                        state_nxt[IDLE] = 1'b0;
+                                        // A dirty physical synonym must drain before the fill.
+                                        if (i_cache_tag_valid && cache_dirty && victim_alias)
+                                                state_nxt[CLEAN_SINGLE] = 1'b1;
+                                        else
+                                                state_nxt[FETCH_SINGLE] = 1'b1;
                                 end
-
-                                2'b01: // Unrelated tag, possibly dirty.
-                                begin
-                                        // Acknowledge current entry. Lock the register.
-
-                                        // Lock register on load. ARM925T: upstream also
-                                        // raised o_err2 if that register was locked, but
-                                        // no register is locked in IDLE (a lock lasts
-                                        // until its background write), and the term was in the
-                                        // critical tag-compare to pipeline-stall path.
-                                        if ( i_rd )
-                                        begin
-                                                lock_nxt[i_reg_idx_bin] = 1'd1;
-                                                lock_set_nxt = 1'd1;
-                                        end
-
-                                        if ( cache_dirty && victim_alias )
-                                        begin
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // A physical synonym must clean before reading.
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[CLEAN_SINGLE] = 1'd1;
-                                        end
-                                        else if ( i_rd | i_wr )
-                                        begin
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // Fetch a single cache line
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[FETCH_SINGLE] = 1'd1;
-                                        end
-                                end
-
-                                default: // Need to generate a new tag.
-                                begin
-                                                // CPU should wait.
-
-                                                // Set up counter
-                                                adr_ctr_nxt = 0;
-
-                                                // Fetch a single cache line
-                                                state_nxt[IDLE] = 1'd0;
-                                                state_nxt[FETCH_SINGLE] = 1'd1;
-
-                                                // Lock register on load (see above).
-                                                if ( i_rd )
-                                                begin
-                                                        lock_nxt[i_reg_idx_bin] = 1'd1;
-                                                        lock_set_nxt = 1'd1;
-                                                end
-                                end
-                                endcase
                         end
                         else // Decidedly non cacheable.
                         begin
@@ -1181,8 +1130,6 @@ begin:next_state_logic
                 o_wb_adr_nxt            = 'x;
                 o_wb_dat_nxt            = 'x;
                 o_wb_cti_nxt            = 'x;
-                lock_nxt                = 'x;
-                lock_set_nxt            = 'x;
                 o_wb_wen_nxt            = 'x;
                 o_wb_sel_nxt            = 'x;
                 cache_clean_req_nxt     = 'x;
