@@ -8270,7 +8270,6 @@ module arm925t_fetch (
 	assign advance = !o_stall;
 	assign retry = (((f2[35] && i_ack) && i_retry) && !killed) && !i_redirect;
 	assign push = (((((f2[35] && i_ack) && !i_retry) && advance) && !killed) && !i_redirect) && (f2[33-:2] == epoch);
-	reg [113:0] head_select_packet;
 	reg [113:0] next_packet;
 	reg [113:0] pushed;
 	reg [113:0] head_next;
@@ -8279,18 +8278,12 @@ module arm925t_fetch (
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		head_select_packet = 114'd0;
 		next_packet = 114'd0;
 		begin : sv2v_autoblock_1
 			reg signed [31:0] q;
 			for (q = 0; q < 8; q = q + 1)
-				begin
-					head_select_packet = head_select_packet | (queue[q] & {114 {head_select[q]}});
-					next_packet = next_packet | (queue[q] & {114 {next_select[q]}});
-				end
+				next_packet = next_packet | (queue[q] & {114 {next_select[q]}});
 		end
-		if (push_v && head_select[push_tail])
-			head_select_packet = push_pkt;
 		if (push_v && next_select[push_tail])
 			next_packet = push_pkt;
 	end
@@ -8305,11 +8298,16 @@ module arm925t_fetch (
 		pushed[47] = i_fill_pending && !i_fill_done;
 		pushed[44-:45] = f2_prediction;
 	end
+	(* keep *) wire bypass_slot = (((f2[35] && (f2[33-:2] == epoch)) && !killed) && !i_redirect) && ((count == 0) || ((count == 1) && pop));
+	wire bypass_head = (bypass_slot && i_ack) && !i_retry;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		head_next = (i_redirect ? (push_v && (push_tail == 3'd0) ? push_pkt : queue[0]) : (pop ? next_packet : head_ff));
-		if ((!i_redirect && push) && (pop ? next_select[tail] : head_select[tail]))
+		if (bypass_head)
 			head_next = pushed;
 		else if (i_fill_done) begin
 			if (head_next[47])
@@ -8978,11 +8976,11 @@ module arm925t_icache_fsm (
 	input wire [31:0] i_din;
 	input wire [3:0] i_ben;
 	output wire [31:0] o_dat;
-	output reg o_ack;
+	output wire o_ack;
 	output reg o_err;
 	output reg [7:0] o_fsr;
 	output reg [31:0] o_far;
-	output reg o_err2;
+	output wire o_err2;
 	output wire o_fill_pending;
 	output wire o_fill_done;
 	output wire o_fill_fault;
@@ -9380,30 +9378,15 @@ module arm925t_icache_fsm (
 			unc_err_ff <= i_wb_err;
 	always @(posedge i_clk) o_idle <= ~(|state_nxt);
 	assign o_dat = (((state_ff == UNC_DONE) || (state_ff == FETCH_SINGLE)) || (state_ff == FILL_COMPLETE) ? response_dat_ff : (i_cache_word_sel ? i_cache_words[(WAYS > 1 ? 1 : 0) * 32+:32] : i_cache_words[0+:32]));
-	always @(*) begin : ack_comb
-		if (_sv2v_0)
-			;
-		o_ack = 1'd0;
-		case (state_ff)
-			IDLE:
-				if (i_cache_inv || i_cache_clean)
-					o_ack = 1'd0;
-				else if (!i_rd && !i_wr)
-					o_ack = 1'd1;
-				else if (i_fault || i_busy)
-					o_ack = 1'd1;
-				else if (!i_cache_en || !i_cacheable)
-					o_ack = 1'd0;
-				else if (i_cache_hit)
-					o_ack = i_rd || i_wr;
-				else
-					o_ack = 1'd0;
-			UNCACHEABLE_PREPARE, UNCACHEABLE, INVALIDATE, CLEAN: o_ack = 1'd0;
-			UNC_DONE, CLEAN_SINGLE, FILL_COMPLETE: o_ack = 1'd1;
-			FETCH_SINGLE: o_ack = (((((((((i_rd && !i_wr) && !wr) && fill_ready_ff) && !fill_fault_ff) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !i_cache_inv) && !i_cache_clean;
-			default: o_ack = 1'sbx;
-		endcase
-	end
+	wire fetching = i_rd || i_wr;
+	wire available = !i_cache_inv && !i_cache_clean;
+	wire same_fault = fill_fault_ff && (i_address[31:$clog2(CACHE_LINE)] == address[31:$clog2(CACHE_LINE)]);
+	wire fill_readable = (((((((!i_wr && !wr) && fill_ready_ff) && !fill_fault_ff) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && available;
+	wire idle_response = (state_ff == IDLE) && available;
+	(* keep *) wire ack_read = (idle_response && ((i_fault || i_busy) || ((i_cache_en && i_cacheable) && i_cache_hit))) || ((state_ff == FETCH_SINGLE) && fill_readable);
+	(* keep *) wire retry_read = (((idle_response && !i_fault) && i_busy) || (state_ff == CLEAN_SINGLE)) || (((state_ff == FILL_COMPLETE) && !same_fault) && !fill_readable);
+	assign o_ack = (((state_ff == UNC_DONE) || (state_ff == CLEAN_SINGLE)) || (state_ff == FILL_COMPLETE)) || (fetching ? ack_read : idle_response);
+	assign o_err2 = fetching && retry_read;
 	function automatic [CACHE_LINE - 1:0] ben_comp;
 		input [$clog2(CACHE_LINE) - 3:0] shift;
 		input [3:0] bv;
@@ -9455,7 +9438,6 @@ module arm925t_icache_fsm (
 		o_cache_line_ben = 0;
 		o_hold = 1'd0;
 		o_err = 0;
-		o_err2 = 0;
 		o_address = address;
 		o_cache_way = way;
 		begin : sv2v_autoblock_2
@@ -9486,7 +9468,7 @@ module arm925t_icache_fsm (
 					o_far = i_far;
 				end
 				else if (i_busy)
-					o_err2 = 1'd1;
+					;
 				else if (i_rd || i_wr) begin
 					if (i_cache_en && i_cacheable)
 						casez ({i_cache_hit, i_cache_tag_valid})
@@ -9553,7 +9535,6 @@ module arm925t_icache_fsm (
 				o_fsr[3:0] = TERMINAL_EXCEPTION;
 			end
 			CLEAN_SINGLE: begin
-				o_err2 = (i_rd || i_wr ? 1'd1 : 1'd0);
 				adr_ctr_nxt = (take ? adr_ctr_inc : adr_ctr_ff);
 				if ((take ? beat_inc_ok : beat_cur_ok)) begin
 					o_wb_cyc_nxt = 1'd1;
@@ -9614,8 +9595,7 @@ module arm925t_icache_fsm (
 				end
 			end
 			FILL_COMPLETE: begin
-				o_err = (fill_fault_ff && (i_rd || i_wr)) && (i_address[31:$clog2(CACHE_LINE)] == address[31:$clog2(CACHE_LINE)]);
-				o_err2 = (!o_err && (i_rd || i_wr)) && !((((((((((fill_ready_ff && !fill_fault_ff) && i_rd) && !i_wr) && !wr) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !i_cache_inv) && !i_cache_clean);
+				o_err = fetching && same_fault;
 				o_fsr[3:0] = TERMINAL_EXCEPTION;
 				o_far = address;
 				if (i_cache_inv || i_cache_clean)
@@ -9685,7 +9665,6 @@ module arm925t_icache_fsm (
 				o_cache_line_ben = 1'sbx;
 				o_hold = 1'sbx;
 				o_err = 1'sbx;
-				o_err2 = 1'sbx;
 				o_address = 1'sbx;
 				o_cache_way = 1'sbx;
 				begin : sv2v_autoblock_4

@@ -125,18 +125,15 @@ module arm925t_fetch #(
                   !killed && !i_redirect && f2.epoch == epoch;
     // Registered one-hot selection avoids a binary head decoder driving all
     // packet bits. Only stored queue data appears at this boundary.
-    packet_t head_select_packet, next_packet, pushed, head_next;
+    packet_t next_packet, pushed, head_next;
     (* dont_retime *) packet_t head_ff;
     wire [7:0] next_select = {head_select[6:0],head_select[7]};
     always_comb begin
-        head_select_packet=packet_t'(0);
         next_packet=packet_t'(0);
         for (int q=0;q<8;q++) begin
-            head_select_packet |= queue[q] & {$bits(packet_t){head_select[q]}};
             next_packet |= queue[q] & {$bits(packet_t){next_select[q]}};
         end
         // QUEUE_STAGED: the push of the clock before, where a read selects its entry.
-        if (push_v && head_select[push_tail]) head_select_packet = push_pkt;
         if (push_v && next_select[push_tail]) next_packet = push_pkt;
     end
     // The packet a push writes (the queue entries' own write below).
@@ -149,10 +146,21 @@ module arm925t_fetch #(
         pushed.pending = i_fill_pending && !i_fill_done;
         pushed.prediction = f2_prediction;
     end
+    // If the queue is empty or its single entry is popping, F2 is
+    // already at the next head. Neither case can see a full queue.
+    // Keep both variable-index head selects off the bypass enable.
+    (* keep *) wire bypass_slot = f2.valid && f2.epoch == epoch && !killed && !i_redirect &&
+                                  (count == 0 || (count == 1 && pop));
+    wire bypass_head = bypass_slot && i_ack && !i_retry;
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset)
+        assert (bypass_head == (push && (pop ? next_select[tail] : head_select[tail])))
+            else $fatal(1,"Wrong F2 queue bypass");
+    // synthesis translate_on
     // HEAD_FF: the entry at the head after this edge, with this edge's writes.
     always_comb begin
         head_next = i_redirect ? (push_v && push_tail == 3'd0 ? push_pkt : queue[0]) : pop ? next_packet : head_ff;
-        if (!i_redirect && push && (pop ? next_select[tail] : head_select[tail])) head_next = pushed;
+        if (bypass_head) head_next = pushed;
         else if (i_fill_done) begin
             if (head_next.pending) head_next.fault = head_next.fault || i_fill_fault;
             head_next.pending = 0;

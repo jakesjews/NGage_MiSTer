@@ -414,49 +414,26 @@ assign o_dat = (state_ff == UNC_DONE || state_ff == FETCH_SINGLE || state_ff == 
 // STATE MACHINE (Next State Logic)
 // ==========================================================
 
-// ARM925T: compute o_ack in a dedicated combinational block that never reads
-// i_stall (code_stall depends combinationally on o_ack in arm925t_core).
-always_comb
-begin : ack_comb
-        o_ack = 1'd0;
-
-        case (state_ff)
-        IDLE:
-        begin
-                if ( i_cache_inv || i_cache_clean )
-                        o_ack = 1'd0;
-                else if ( !i_rd && !i_wr )
-                        o_ack = 1'd1;
-                else if ( i_fault || i_busy )
-                        o_ack = 1'd1;
-                else if ( !i_cache_en || !i_cacheable )
-                        o_ack = 1'd0;
-                else if ( i_cache_hit )
-                        o_ack = i_rd || i_wr;
-                else
-                        o_ack = 1'd0;
-        end
-
-        UNCACHEABLE_PREPARE,
-        UNCACHEABLE,
-        INVALIDATE,
-        CLEAN:
-                o_ack = 1'd0;
-
-        UNC_DONE,
-        CLEAN_SINGLE,
-        FILL_COMPLETE:
-                o_ack = 1'd1;
-
-        FETCH_SINGLE:
-                o_ack = i_rd && !i_wr && !wr && fill_ready_ff && !fill_fault_ff &&
-                        !i_busy && !i_fault && i_cache_en && i_cacheable &&
-                        !i_cache_inv && !i_cache_clean;
-
-        default:
-                o_ack = 'x;
-        endcase
-end : ack_comb
+// ARM925T: resolve the I-cache answer before qualifying it with
+// the request. Redirects can still cancel a request on this edge.
+// A fetch with a failed fill aborts only on the affected line.
+// A different line retries. None of these paths depend on i_stall.
+wire fetching = i_rd || i_wr;
+wire available = !i_cache_inv && !i_cache_clean;
+wire same_fault = fill_fault_ff &&
+                   i_address[31:$clog2(CACHE_LINE)] == address[31:$clog2(CACHE_LINE)];
+wire fill_readable = !i_wr && !wr && fill_ready_ff && !fill_fault_ff &&
+                     !i_busy && !i_fault && i_cache_en && i_cacheable && available;
+wire idle_response = state_ff == IDLE && available;
+(* keep *) wire ack_read = (idle_response && (i_fault || i_busy ||
+                            (i_cache_en && i_cacheable && i_cache_hit))) ||
+                           (state_ff == FETCH_SINGLE && fill_readable);
+(* keep *) wire retry_read = (idle_response && !i_fault && i_busy) ||
+                             state_ff == CLEAN_SINGLE ||
+                             (state_ff == FILL_COMPLETE && !same_fault && !fill_readable);
+assign o_ack = state_ff == UNC_DONE || state_ff == CLEAN_SINGLE || state_ff == FILL_COMPLETE ||
+               (fetching ? ack_read : idle_response);
+assign o_err2 = fetching && retry_read;
 
 always_comb
 begin:blk1
@@ -499,7 +476,6 @@ begin:blk1
         o_cache_line_ben        = 0;
         o_hold                  = 1'd0;
         o_err                   = 0;
-        o_err2                  = 0;
         o_address               = address;
         o_cache_way             = way;
 
@@ -544,7 +520,6 @@ begin:blk1
                 else if ( i_busy )
                 begin
                         // Wait it out
-                        o_err2      = 1'd1;
                 end
                 else if ( i_rd || i_wr )
                 begin
@@ -664,7 +639,6 @@ begin:blk1
 
         CLEAN_SINGLE: // Clean single cache line
         begin
-                o_err2 = i_rd || i_wr ? 1'd1 : 1'd0;
 
                 // Generate address
                 adr_ctr_nxt = take ? adr_ctr_inc : adr_ctr_ff;
@@ -733,12 +707,7 @@ begin:blk1
                 // fetch PC has moved beyond this line. Redirects discard them
                 // using the normal pipeline clear priority.
                 // No provisional word available: abort the held lookup here.
-                o_err = fill_fault_ff && (i_rd || i_wr) &&
-                        i_address[31:$clog2(CACHE_LINE)] == address[31:$clog2(CACHE_LINE)];
-                o_err2 = !o_err && (i_rd || i_wr) &&
-                         !(fill_ready_ff && !fill_fault_ff && i_rd && !i_wr && !wr &&
-                           !i_busy && !i_fault && i_cache_en && i_cacheable &&
-                           !i_cache_inv && !i_cache_clean);
+                o_err = fetching && same_fault;
                 o_fsr[3:0] = TERMINAL_EXCEPTION;
                 o_far = address;
 
@@ -834,7 +803,6 @@ begin:blk1
                 o_cache_line_ben        = 'x;
                 o_hold                  = 'x;
                 o_err                   = 'x;
-                o_err2                  = 'x;
                 o_address               = 'x;
                 o_cache_way             = 'x;
 
