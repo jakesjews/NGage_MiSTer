@@ -2057,7 +2057,8 @@ module arm925t_core (
 	wire w_resume = ((memory_state == 4'd6) && !w_locked) && !w_swp;
 	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[507]) || w_resume));
 	wire w_bus = (w_cls[0] && w_run) && w[507];
-	(* keep *) wire w_on_ack = !(i_data_err_fast && w_blkwb) && (w_no_bus || (w_bus && (i_data_err_fast || w_mem_immediate)));
+	wire immediate_pc = ((((!w_swp && !w_mem_immediate) && !w_waited) && !w_locked) && i_data_short_trust) && i_data_short_hit;
+	(* keep *) wire w_on_ack = !(i_data_err_fast && w_blkwb) && (w_no_bus || (w_bus && ((i_data_err_fast || w_mem_immediate) || immediate_pc)));
 	(* keep *) wire w_on_late = !(late_err && w_blkwb) && (w_no_bus || ((w_bus && !late_err2) && (late_err || w_mem_immediate)));
 	wire w_ready = (late_done ? w_on_late : (ack_early ? w_on_ack : w_no_bus));
 	wire done_forward = !w[513] || w_ready;
@@ -2080,7 +2081,7 @@ module arm925t_core (
 			else if (memory_state == 4'd6)
 				reference_complete = !w_locked && !w_swp;
 			else if ((memory_state == 4'd0) || (memory_state == 4'd1))
-				reference_complete = !w[507] || ((request_done && !retry) && (resp_err || w_mem_immediate));
+				reference_complete = !w[507] || ((request_done && !retry) && ((resp_err || w_mem_immediate) || (!late_done && immediate_pc)));
 		end
 		if ((request_done && resp_err) && w_blkwb)
 			reference_complete = 0;
@@ -2431,7 +2432,7 @@ module arm925t_core (
 			walk_wait <= 0;
 		else if (walk_wait != 8'hff)
 			walk_wait <= walk_wait + 1'b1;
-	assign defer_load = (((request_done && !retry) && !resp_err) && !w[506]) && ((w[92+:6] == 15) || (w[8-:4] == SWP));
+	assign defer_load = (((request_done && !retry) && !resp_err) && !w[506]) && ((w[8-:4] == SWP) || ((w[92+:6] == 15) && (late_done || !immediate_pc)));
 	wire saved_word = (memory_state == 4'd6) || swap_write;
 	wire pick_reply = late_done && !saved_word;
 	wire pick_cache = !late_done && !saved_word;
@@ -2441,8 +2442,10 @@ module arm925t_core (
 		if (!i_reset && w[513])
 			;
 	always @(posedge i_clk)
-		if (((((!i_reset && wb_complete) && w[507]) && !w[506]) && (w[92+:6] == 15)) && !wb_exception)
-			;
+		if (((((!i_reset && wb_complete) && w[507]) && !w[506]) && (w[92+:6] == 15)) && !wb_exception) begin
+			if (memory_state != 4'd6)
+				;
+		end
 	(* dont_retime *) reg [5:1] rf_static_class;
 	wire [5:0] rf_class;
 	function automatic [5:1] exception_class;
@@ -2461,7 +2464,7 @@ module arm925t_core (
 			;
 	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || resp_err});
 	assign wb_restore = memory_state == 4'd9;
-	reg [2:0] target_hi_eq;
+	reg [3:0] target_hi_eq;
 	reg target_mismatch;
 	reg target_raw_bit1;
 	always @(*) begin
@@ -2470,8 +2473,10 @@ module arm925t_core (
 		target_hi_eq[0] = w[174:145] == saved_load[31:2];
 		target_hi_eq[1] = w[174:145] == w[91-:30];
 		target_hi_eq[2] = w[174:145] == w[59-:30];
+		target_hi_eq[3] = w[174:145] == i_data_short_data[31:2];
 	end
-	wire [1:0] target_source = (w[507] ? 2'd0 : (w[8-:4] == SUFFIX ? 2'd1 : 2'd2));
+	wire [31:0] pc_word = (saved_word ? saved_load : i_data_short_data);
+	wire [1:0] target_source = (w[507] ? (saved_word ? 2'd0 : 2'd3) : (w[8-:4] == SUFFIX ? 2'd1 : 2'd2));
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -2533,7 +2538,7 @@ module arm925t_core (
 			wb_flags = w[434-:32];
 		end
 		return_event = w[512] && (w[505] || ((w[507] && !w[506]) && (w[92+:6] == 15)));
-		return_target = (w[507] ? saved_load : (w[8-:4] == SUFFIX ? w[60+:32] : w[28+:32]));
+		return_target = (w[507] ? pc_word : (w[8-:4] == SUFFIX ? w[60+:32] : w[28+:32]));
 		target_raw_bit1 = return_target[1];
 		return_thumb = wb_flags[5];
 		if ((w[507] && (w[92+:6] == 15)) && !l4_enable)

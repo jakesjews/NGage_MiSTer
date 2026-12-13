@@ -620,11 +620,16 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         (w_exception&&!i_dc_lock_any)||(!w_exception&&w_cp&&cp_finished)||
         (w_cls.normal&&((w_run&&!w.memory)||w_resume));
     wire w_bus=w_cls.normal&&w_run&&w.memory;
+    // The PC has no background register write. Only a first, trusted
+    // cache hit can finish on the live ACK. A saved response, a retry
+    // or a lock still takes the registered LOAD_RETURN path.
+    wire immediate_pc=!w_swp&&!w_mem_immediate&&!w_waited&&!w_locked&&
+        i_data_short_trust&&i_data_short_hit;
     // For a live request precompute both outcomes of the cache's
     // fast ACK. A saved response always wins, including a retry.
     // A faulting block with write-back restores its base first.
     (* keep *) wire w_on_ack=!(i_data_err_fast&&w_blkwb)&&
-        (w_no_bus||(w_bus&&(i_data_err_fast||w_mem_immediate)));
+        (w_no_bus||(w_bus&&(i_data_err_fast||w_mem_immediate||immediate_pc)));
     (* keep *) wire w_on_late=!(late_err&&w_blkwb)&&
         (w_no_bus||(w_bus&&!late_err2&&(late_err||w_mem_immediate)));
     wire w_ready=late_done ? w_on_late : ack_early ? w_on_ack : w_no_bus;
@@ -648,7 +653,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             else if(w_cp)reference_complete=cp_finished;
             else if(memory_state==LOAD_RETURN)reference_complete=!w_locked&&!w_swp;
             else if(memory_state==RUN||memory_state==HOLD)
-                reference_complete=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate));
+                reference_complete=!w.memory||(request_done&&!retry&&(resp_err||w_mem_immediate||(!late_done&&immediate_pc)));
         end
         // Restore Rn on an aborting block before the exception writes ABT LR.
         if(request_done&&resp_err&&w_blkwb)reference_complete=0;
@@ -993,11 +998,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_ff @(posedge i_clk)
         if(i_reset||!back_empty||f_ahead==4'd0)walk_wait<=0;
         else if(walk_wait!=8'hFF)walk_wait<=walk_wait+1'b1;
-    // An LDR/LDM into the PC uses LOAD_RETURN for both hits and
-    // misses. Retire the registered target after the fill releases
-    // the destination. No permission or way selection feeds a PC
-    // comparison or chooses whether W can advance on the first hit.
-    assign defer_load=request_done&&!retry&&!resp_err&&!w.store&&(w.dest[0]==15||w.kind==SWP);
+    // Save a delayed target and any swap result. A first ACK can
+    // only bypass this register for a trusted PC hit in RUN.
+    assign defer_load=request_done&&!retry&&!resp_err&&!w.store&&
+        (w.kind==SWP||(w.dest[0]==15&&(late_done||!immediate_pc)));
     // Resolve the source for the second RF port while the cache picks
     // its way. A saved load covers both the deferred PC and SWP cases.
     // A registered reply takes priority over a live one.
@@ -1021,9 +1025,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     // synthesis translate_off
     always @(posedge i_clk)
-        if(!i_reset&&wb_complete&&w.memory&&!w.store&&w.dest[0]==15&&!wb_exception)
-            assert (memory_state==LOAD_RETURN&&!w_locked)
-                else $fatal(1,"Retired a PC load before its target was captured");
+        if(!i_reset&&wb_complete&&w.memory&&!w.store&&w.dest[0]==15&&!wb_exception)begin
+            assert (!w_locked) else $fatal(1,"Retired a locked PC load");
+            if(memory_state!=LOAD_RETURN)
+                assert (memory_state==RUN&&!w_waited&&!late_done&&request&&
+                        i_data_ack_fast&&!i_data_err_fast&&i_data_short_hit&&
+                        i_data_short_trust&&i_data_short_data==resp_dat)
+                    else $fatal(1,"Untrusted or stale PC bypass");
+        end
     // synthesis translate_on
     // Raw write-port class follows the W owner, independently of its
     // eventual completion. A data abort is the only late class override.
@@ -1053,15 +1062,20 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign wb_restore=memory_state==RESTORE;
     // REDIRECT_EQ: the return target's upper 30 bits against the prediction,
     // one compare per registered source, then select the matching bit.
-    logic [2:0] target_hi_eq;
+    logic [3:0] target_hi_eq;
     logic target_mismatch;
     logic target_raw_bit1;
     always_comb begin
         target_hi_eq[0]=w.pred_target[31:2]==saved_load[31:2];
         target_hi_eq[1]=w.pred_target[31:2]==w.result[1][31:2];
         target_hi_eq[2]=w.pred_target[31:2]==w.result[0][31:2];
+        target_hi_eq[3]=w.pred_target[31:2]==i_data_short_data[31:2];
     end
-    wire [1:0] target_source=w.memory ? 2'd0 : w.kind==SUFFIX ? 2'd1 : 2'd2;
+    // Data and prediction checks use the registered owner. Neither
+    // has a select path from tag match, permission or cache ACK.
+    wire [31:0] pc_word=saved_word?saved_load:i_data_short_data;
+    wire [1:0] target_source=w.memory ? (saved_word?2'd0:2'd3) :
+        w.kind==SUFFIX ? 2'd1 : 2'd2;
     always_comb begin
         wb_complete=w.valid&&!wb_flush&&w_ready;
         done=!w.valid||wb_complete;
@@ -1096,7 +1110,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         if(wb_exception)wb_flags=w.flags;
         if(wb_restore)begin wb_tag0=w.dest[1];wb_data0=w.original_base;wb_pair=0;wb_flags=w.flags;end
         return_event=w.pass&&(w.pc_write||(w.memory&&!w.store&&w.dest[0]==15));
-        return_target=w.memory?saved_load:w.kind==SUFFIX?w.result[1]:w.result[0];
+        return_target=w.memory?pc_word:w.kind==SUFFIX?w.result[1]:w.result[0];
         target_raw_bit1=return_target[1];
         return_thumb=wb_flags[5];
         if(w.memory&&w.dest[0]==15&&!l4_enable)return_thumb=return_target[0];
