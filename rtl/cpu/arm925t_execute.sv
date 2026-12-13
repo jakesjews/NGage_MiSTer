@@ -379,7 +379,12 @@ module arm925t_execute #(
     wire operands_ready=!(|a_w)&&!(|a_block);
     wire a_ready=operands_ready&&!product_phase&&!mac_phase;
     (* keep, maxfan = 32 *) wire a_space=!a_valid||(a_ready&&i_ready);
-    wire s_ready=!(|(s_w&i_early))&&!(|(s_block&i_early));
+    // Rn already receives the W word at the S/A edge. On a trusted
+    // hit it can enter the address register here. A still uses a
+    // registered base, and Rm still waits if it needs a rotation.
+    wire [3:0] early_w=s_w&i_early;
+    wire base_hit=i_load_hit&&i_load_trust;
+    wire s_ready=!(|early_w[3:1])&&(!early_w[0]||base_hit)&&!(|(s_block&i_early));
     wire can_prepare=i_admit&&!i_load_wait&&s_ready&&a_space;
     assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
@@ -546,6 +551,10 @@ module arm925t_execute #(
                 i_mw_valid[prod][lane]&&i_tag[src]==i_mw_tag[prod][lane]))
                 else $fatal(1,"S match moved without its producer");
         end
+    end
+    always @(posedge i_clk) if(!i_reset&&accept&&early_w[0]) begin
+        assert (i_load_hit&&i_load_trust&&operand[0]==i_w_load_data)
+            else $fatal(1,"W did not supply the early address base");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
         assert (address_base==left_a) else $fatal(1,"Lost the active address base");

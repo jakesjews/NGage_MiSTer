@@ -7804,7 +7804,9 @@ module arm925t_execute (
 	wire operands_ready = !(|a_w) && !(|a_block);
 	wire a_ready = (operands_ready && !product_phase) && !mac_phase;
 	(* keep, maxfan = 32 *) wire a_space = !a_valid || (a_ready && i_ready);
-	wire s_ready = !(|(s_w & i_early)) && !(|(s_block & i_early));
+	wire [3:0] early_w = s_w & i_early;
+	wire base_hit = i_load_hit && i_load_trust;
+	wire s_ready = (!(|early_w[3:1]) && (!early_w[0] || base_hit)) && !(|(s_block & i_early));
 	wire can_prepare = ((i_admit && !i_load_wait) && s_ready) && a_space;
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
@@ -8049,6 +8051,9 @@ module arm925t_execute (
 						end
 				end
 		end
+	always @(posedge i_clk)
+		if ((!i_reset && accept) && early_w[0])
+			;
 	always @(posedge i_clk)
 		if ((!i_reset && finish) && o_memory)
 			;
