@@ -90,6 +90,7 @@ module arm925t_execute #(
     input logic [2:0] i_ras_pointer,
     input logic [3:0] i_ras_count,
     input logic [1:0][1:0][31:0] i_mw_value,
+    input logic [31:0] i_w_result, i_w_word,
     input logic [1:0][1:0][5:0] i_mw_tag,
     input logic [1:0][1:0] i_mw_valid,
     input logic i_ready,
@@ -154,7 +155,7 @@ module arm925t_execute #(
         logic self_dep;
         logic byte_move;
         logic signed [7:0] wb_offset;
-        logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
+        logic [3:0][6:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
     (* dont_retime *) a_t a;
     (* dont_retime *) logic a_valid,prepared,holding;
@@ -318,16 +319,17 @@ module arm925t_execute #(
     // synthesis translate_on
     // Late data bypass: tag comparisons were captured at S/A, and are
     // refreshed each held edge. Only registered M/W words enter A.
-    // FREE_SELECT: the selects no longer depend on the hit, so they are
-    // registered one-hot beside the wait masks (a.take, refreshed on the same edges):
-    // the bypass is a two-level AND-OR of the record's operand, the four M/W
-    // words and, for a later block transfer's base, block_base.
-    function automatic logic [5:0] take_of(input logic [1:0][1:0] late,input logic block);
+    // Keep the W hit word separate from the ALU result right into
+    // the one-hot mux. When the producer pair advances, today's M
+    // identifies tomorrow's W owner. A hold keeps today's W owner.
+    function automatic logic [6:0] take_of(input logic [1:0][1:0] late,
+                                           input logic block,load);
         take_of=0;
         if(block)take_of[5]=1;
         else if(late[0][1])take_of[3]=1;   // M lane 1, the newest
         else if(late[0][0])take_of[2]=1;   // M lane 0
         else if(late[1][1])take_of[1]=1;   // W lane 1
+        else if(late[1][0]&&load)take_of[6]=1;
         else if(late[1][0])take_of[0]=1;   // W lane 0
         else take_of[4]=1;                 // the record's own operand
     endfunction
@@ -335,7 +337,8 @@ module arm925t_execute #(
     always_comb begin
         late_own={a.store_data,a.special,a.right,a.left};
         for(int src=0;src<4;src++)
-            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_mw_value[1][0])|
+            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_w_result)|
+                ({32{a.take[src][6]}}&i_w_word)|
                 ({32{a.take[src][1]}}&i_mw_value[1][1])|({32{a.take[src][2]}}&i_mw_value[0][0])|
                 ({32{a.take[src][3]}}&i_mw_value[0][1])|({32{a.take[src][5]}}&block_base);
     end
@@ -584,8 +587,8 @@ module arm925t_execute #(
     endfunction
     (* keep *) logic [1:0][3:0][2:0] hold_track;
     (* keep *) logic [2:0][3:0][2:0] enter_track;
-    (* keep *) logic [1:0][3:0][5:0] hold_pick;
-    (* keep *) logic [2:0][3:0][5:0] enter_pick;
+    (* keep *) logic [1:0][3:0][6:0] hold_pick;
+    (* keep *) logic [2:0][3:0][6:0] enter_pick;
     wire [1:0] transition=!i_next_advance ? STAY[1:0] : i_advance_live ? MOVE[1:0] : BUBBLE[1:0];
     always_comb for(int src=0;src<4;src++)begin
         logic use_s;
@@ -597,15 +600,23 @@ module arm925t_execute #(
         enter_match[BUBBLE][src]={enter_match[STAY][src][0],2'b0};
         for(int k=0;k<2;k++)begin
             hold_track[k][src]=wait_mask(hold_match[k][src]);
-            hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first);
+            hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first,
+                k==STAY?i_load_owner[1]:i_load_owner[0]);
         end
         for(int k=0;k<3;k++)begin
             enter_track[k][src]=wait_mask(enter_match[k][src]);
-            enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first);
+            enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first,
+                k==STAY?i_load_owner[1]:i_load_owner[0]);
         end
     end
     // synthesis translate_off
     always @(posedge i_clk) if(!DIRECT_PORTS&&!i_reset&&!i_flush&&!o_redirect) begin
+        if(a_valid)for(int src=0;src<4;src++)begin
+            assert ($onehot(a.take[src])) else $fatal(1,"A lost its bypass owner");
+            if(a.take[src][6]||a.take[src][0])
+                assert(a.take[src][6]==i_load_owner[1]&&late_value[src]==i_mw_value[1][0])
+                    else $fatal(1,"Held W word and ALU result disagree");
+        end
         for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)begin
             if(a_valid)assert(a.match[src][prod][lane]==(a.late_used[src]&&
                 i_mw_valid[prod][lane]&&a.tag[src]==i_mw_tag[prod][lane]))
