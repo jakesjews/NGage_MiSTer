@@ -681,6 +681,29 @@ module arm925t_decode  (
         (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1]&&i_advance_live : d2_m_wait[0]&&i_forward_load[0]);
     wire held_wait=(a_stays&&held_a_wait) ||
         (i_forward_advance ? held_m_wait[1]&&i_forward_load[1]&&i_advance_live : held_m_wait[0]&&i_forward_load[0]);
+    // Take the early operand lock into S. The previous S either
+    // becomes A or is annulled. While S is held, A can only finish
+    // or stay in place. M and W have their own forwarding grants.
+    logic early_lock;
+    assign early_used=d2.early;
+    // A producer that can finish in this cycle will forward from M.
+    // Compare both stages in parallel, before A resolves its stalls.
+    (* keep *) logic [1:0] early_match;
+    always_comb begin
+        early_match=0;
+        for(int src=0;src<4;src++)for(int pending=0;pending<4;pending++)
+            early_match[pending/2]|=early_used[src]&&i_early_valid[pending]&&
+                d2.tag[src]==i_early_tag[pending];
+    end
+    wire early_hazard=early_match[0]||(early_match[1]&&!i_a_finish);
+    wire keep_early=early_lock&&!i_a_finish&&(|i_early_valid[3:2]);
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&!o_load_wait)
+        for(int n=0;n<4;n++)for(int w=2;w<4;w++)
+            if(issued.early[n]&&i_early_valid[w])
+                assert (issued.tag[n]!=i_early_tag[w])
+                    else $fatal(1,"Unresolved A writer on early operand");
+    // synthesis translate_on
     // An independent write may enter S behind a speculative load.
     // Reserve each affected destination while its producer is in A,
     // M, the skid slot, W or a background fill. A read of that same
@@ -704,13 +727,15 @@ module arm925t_decode  (
     end
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
-            o_load_wait<=0;
+            o_load_wait<=0;early_lock<=0;
             writer_wait<=0;
         end else if(out_valid&&!i_ready)begin
-            o_load_wait<=held_wait||(|still_waiting);
+            o_load_wait<=held_wait||(|still_waiting)||keep_early;
+            early_lock<=keep_early;
             writer_wait<=still_waiting;
         end else begin
-            o_load_wait<=d2_wait||(|new_wait);
+            o_load_wait<=d2_wait||(|new_wait)||early_hazard;
+            early_lock<=early_hazard;
             writer_wait<=new_wait;
         end
     end
@@ -759,19 +784,6 @@ module arm925t_decode  (
                 else $fatal(1,"Direct branch admission lost its redirect");
     end
     // synthesis translate_on
-    // Only operands consumed before the S/A edge need the early ALU lock.
-    // Plain ALU inputs and store data can use A's precomputed late token.
-    assign early_used=d2.early;
-    // A producer that can finish in this cycle will forward from M.
-    // Compare both stages in parallel, before A resolves its stalls.
-    (* keep *) logic [1:0] early_match;
-    always_comb begin
-        early_match=0;
-        for(int src=0;src<4;src++)for(int pending=0;pending<4;pending++)
-            early_match[pending/2]|=early_used[src]&&i_early_valid[pending]&&
-                d2.tag[src]==i_early_tag[pending];
-    end
-    wire early_hazard=early_match[0]||(early_match[1]&&!i_a_finish);
     // A load in S and all non-speculative loads interlock both
     // reads and writes here. Early reads must also wait for A.
     // Independent writes behind speculative loads wait in S.
@@ -796,8 +808,7 @@ module arm925t_decode  (
             (d2.writes[1] && is_locked(d2.dest[1]));
     end
     assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&is_locked(d2.tag[0])) ||
-        (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])) ||
-        early_hazard);
+        (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])));
     assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
     // Every MCR issues under a fence and redirects at retirement, even

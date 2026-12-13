@@ -121,7 +121,7 @@ module execute_cache_tb;
         bit compare;
         if(o_shift_wait)shift_waits++;
         if(o_multiply_wait)multiply_waits++;
-        if(dut.d_hazard)hazards++;
+        if(dut.d_hazard||(dut.d_valid&&dut.d_load_wait))hazards++;
         if(o_valid)check(!o_fault&&!o_pc_write&&!o_memory,"component program stays within executed arithmetic/branch classes");
         if(o_retire_valid)begin
             retired++;compare=1;want=0;
