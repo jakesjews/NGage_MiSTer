@@ -78,7 +78,6 @@ input logic  [31:0]                      i_data_wb_dat,
 input logic [31:0] i_data_short_data,
 input logic i_data_short_hit,
 input logic i_data_ack_fast,      // arm925t_dcache_fsm o_ack_fast (REG_DONE)
-input logic i_data_err_fast,      // arm925t_dcache_fsm o_err_fast: UNC_DONE's bus error
 input logic i_data_short_trust,   // i_data_short_live && !fill_end_raw, registered in the cache FSM
 output logic [31:0]                      o_data_wb_dat,
 output logic  [3:0]                      o_data_wb_sel,
@@ -600,19 +599,13 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // strobes are still suppressed on a flush.
     wire immediate_ack=memory_state==RUN&&i_data_ack_fast;
     wire ack_early=request_live&&immediate_ack;
-    // The only fast error is the registered uncached completion.
-    // UNC_DONE acknowledges unconditionally, even if the cacheable
-    // hit logic is still settling. The request and cancellation
-    // checks remain in force and a saved reply still wins.
-    wire abort_early=request_live&&memory_state==RUN&&i_data_err_fast;
+    // An uncached response always follows a wait. Its data and
+    // abort travel together through late_done. Only a non-faulting
+    // cache access can use the live path on the first edge.
     // synthesis translate_off
-    always @(posedge i_clk)if(!i_reset)begin
-        assert (!i_data_err_fast||i_data_ack_fast)
-            else $fatal(1,"Unacknowledged fast data abort");
-        assert (resp_err==((late_done&&late_err)||
-                (request&&immediate_ack&&i_data_err_fast)))
-            else $fatal(1,"Data abort detached from its request");
-    end
+    always @(posedge i_clk)if(!i_reset&&request&&immediate_ack)
+        assert (i_data_wb_ack&&!i_data_wb_err&&!i_dcache_err2)
+            else $fatal(1,"Invalid first-edge D-cache response");
     // synthesis translate_on
     wire w_run=memory_state==RUN||memory_state==HOLD;
     wire w_resume=memory_state==LOAD_RETURN&&!w_locked&&!w_swp;
@@ -628,8 +621,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // For a live request precompute both outcomes of the cache's
     // fast ACK. A saved response always wins, including a retry.
     // A faulting block with write-back restores its base first.
-    (* keep *) wire w_on_ack=!(i_data_err_fast&&w_blkwb)&&
-        (w_no_bus||(w_bus&&(i_data_err_fast||w_mem_immediate||immediate_pc)));
+    (* keep *) wire w_on_ack=w_no_bus||(w_bus&&(w_mem_immediate||immediate_pc));
     (* keep *) wire w_on_late=!(late_err&&w_blkwb)&&
         (w_no_bus||(w_bus&&!late_err2&&(late_err||w_mem_immediate)));
     wire w_ready=late_done ? w_on_late : ack_early ? w_on_ack : w_no_bus;
@@ -955,7 +947,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     wire ack_now=request&&immediate_ack;
     assign request_done=ack_now||late_done;
-    assign resp_err=late_done?late_err:abort_early&&!wb_flush;
+    assign resp_err=late_done&&late_err;
     assign resp_err2=late_done&&late_err2;
     assign resp_dat=late_done?late_dat:i_data_wb_dat;
     assign retry=resp_err2;
@@ -1029,7 +1021,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             assert (!w_locked) else $fatal(1,"Retired a locked PC load");
             if(memory_state!=LOAD_RETURN)
                 assert (memory_state==RUN&&!w_waited&&!late_done&&request&&
-                        i_data_ack_fast&&!i_data_err_fast&&i_data_short_hit&&
+                        i_data_ack_fast&&!i_data_wb_err&&i_data_short_hit&&
                         i_data_short_trust&&i_data_short_data==resp_dat)
                     else $fatal(1,"Untrusted or stale PC bypass");
         end

@@ -1475,7 +1475,6 @@ module arm925t_core (
 	i_data_short_data,
 	i_data_short_hit,
 	i_data_ack_fast,
-	i_data_err_fast,
 	i_data_short_trust,
 	o_data_wb_dat,
 	o_data_wb_sel,
@@ -1599,7 +1598,6 @@ module arm925t_core (
 	input wire [31:0] i_data_short_data;
 	input wire i_data_short_hit;
 	input wire i_data_ack_fast;
-	input wire i_data_err_fast;
 	input wire i_data_short_trust;
 	output wire [31:0] o_data_wb_dat;
 	output wire [3:0] o_data_wb_sel;
@@ -2049,16 +2047,15 @@ module arm925t_core (
 	assign mw_value[64+:64] = {older[60+:32], (pair_load[1] ? i_data_short_data : older[28+:32])};
 	wire immediate_ack = (memory_state == 4'd0) && i_data_ack_fast;
 	wire ack_early = request_live && immediate_ack;
-	wire abort_early = (request_live && (memory_state == 4'd0)) && i_data_err_fast;
 	always @(posedge i_clk)
-		if (!i_reset)
+		if ((!i_reset && request) && immediate_ack)
 			;
 	wire w_run = (memory_state == 4'd0) || (memory_state == 4'd1);
 	wire w_resume = ((memory_state == 4'd6) && !w_locked) && !w_swp;
 	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[507]) || w_resume));
 	wire w_bus = (w_cls[0] && w_run) && w[507];
 	wire immediate_pc = ((((!w_swp && !w_mem_immediate) && !w_waited) && !w_locked) && i_data_short_trust) && i_data_short_hit;
-	(* keep *) wire w_on_ack = !(i_data_err_fast && w_blkwb) && (w_no_bus || (w_bus && ((i_data_err_fast || w_mem_immediate) || immediate_pc)));
+	(* keep *) wire w_on_ack = w_no_bus || (w_bus && (w_mem_immediate || immediate_pc));
 	(* keep *) wire w_on_late = !(late_err && w_blkwb) && (w_no_bus || ((w_bus && !late_err2) && (late_err || w_mem_immediate)));
 	wire w_ready = (late_done ? w_on_late : (ack_early ? w_on_ack : w_no_bus));
 	wire done_forward = !w[513] || w_ready;
@@ -2413,7 +2410,7 @@ module arm925t_core (
 			reference_live <= ((((w_next[513] && w_next[507]) && !(((w_next[510] || w_next[503]) || w_next[502]) || (w_next[512] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 	wire ack_now = request && immediate_ack;
 	assign request_done = ack_now || late_done;
-	assign resp_err = (late_done ? late_err : abort_early && !wb_flush);
+	assign resp_err = late_done && late_err;
 	assign resp_err2 = late_done && late_err2;
 	assign resp_dat = (late_done ? late_dat : i_data_wb_dat);
 	assign retry = resp_err2;
@@ -3985,7 +3982,6 @@ module arm925t_dcache_fsm (
 	o_lock_return,
 	o_returning,
 	o_ack_fast,
-	o_err_fast,
 	o_fill_busy_nxt,
 	o_fill_keep_nxt,
 	o_fill_kept,
@@ -4096,7 +4092,6 @@ module arm925t_dcache_fsm (
 	(* dont_retime *) output reg o_lock_return;
 	(* dont_retime *) output reg o_returning;
 	output wire o_ack_fast;
-	output wire o_err_fast;
 	output wire o_fill_busy_nxt;
 	output wire o_fill_keep_nxt;
 	(* dont_retime *) output reg o_fill_kept;
@@ -4847,12 +4842,11 @@ module arm925t_dcache_fsm (
 	assign o_err = err_flat;
 	assign o_err2 = err2_flat;
 	wire fast_slot = (state_ff[IDLE] && i_tlb_hit_ready) && !(i_store && i_post_full);
-	assign o_ack_fast = state_ff[UNC_DONE] || (((!i_align_fault && i_cache_en) && i_hit_ok) && (fast_slot || (hum_slot_ff && i_cache_hit_early)));
+	assign o_ack_fast = ((!i_align_fault && i_cache_en) && i_hit_ok) && (fast_slot || (hum_slot_ff && i_cache_hit_early));
 	assign o_hold = (state_ff[UNCACHEABLE_PREPARE] || state_ff[UNCACHEABLE]) || (state_ff[IDLE] && !ack_idle_flat);
 	always @(posedge i_clk)
 		if (!i_reset && access_now)
 			;
-	assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 	assign o_fill_busy_nxt = fill_busy_nxt;
 	assign fill_busy_nxt = (((((state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE]) || state_nxt[UNLOCK_REG]) || state_nxt[UNLOCK_WR]) || state_nxt[RELOOKUP0]) || state_nxt[RELOOKUP1]) || state_nxt[RELOOKUP2];
 	always @(posedge i_clk)
@@ -5164,7 +5158,6 @@ module arm925t_dcache (
 	o_lock_return,
 	o_returning,
 	o_ack_fast,
-	o_err_fast,
 	o_fill_busy_nxt,
 	o_fill_keep_nxt,
 	o_fill_kept,
@@ -5260,7 +5253,6 @@ module arm925t_dcache (
 	output wire o_lock_return;
 	output wire o_returning;
 	output wire o_ack_fast;
-	output wire o_err_fast;
 	output wire o_fill_busy_nxt;
 	output wire o_fill_keep_nxt;
 	output wire o_fill_kept;
@@ -5677,7 +5669,6 @@ module arm925t_dcache (
 		.o_lock_return(o_lock_return),
 		.o_returning(o_returning),
 		.o_ack_fast(o_ack_fast),
-		.o_err_fast(o_err_fast),
 		.o_fill_busy_nxt(o_fill_busy_nxt),
 		.o_fill_keep_nxt(o_fill_keep_nxt),
 		.o_fill_kept(o_fill_kept),
@@ -14328,7 +14319,6 @@ module arm925t_top (
 	wire dc_lock_return;
 	wire dc_returning;
 	wire dc_ack_fast;
-	wire dc_err_fast;
 	wire data_fill_busy_nxt;
 	wire data_fill_keep_nxt;
 	wire data_fill_kept;
@@ -14476,7 +14466,6 @@ module arm925t_top (
 		.i_dc_lock_return(dc_lock_return),
 		.i_dc_returning(dc_returning),
 		.i_data_ack_fast(dc_ack_fast),
-		.i_data_err_fast(dc_err_fast),
 		.i_data_fill_busy_nxt(data_fill_busy_nxt),
 		.i_data_fill_keep_nxt(data_fill_keep_nxt),
 		.i_data_fill_kept(data_fill_kept),
@@ -14588,7 +14577,6 @@ module arm925t_top (
 		.o_lock_return(dc_lock_return),
 		.o_returning(dc_returning),
 		.o_ack_fast(dc_ack_fast),
-		.o_err_fast(dc_err_fast),
 		.o_fill_busy_nxt(data_fill_busy_nxt),
 		.o_fill_keep_nxt(data_fill_keep_nxt),
 		.o_fill_kept(data_fill_kept),
