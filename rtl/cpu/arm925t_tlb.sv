@@ -522,6 +522,7 @@ arm925t_tlb_fsm #(
 .i_walk_go      (walk_go),
 .i_fsr          (fsr),
 .i_far          (far),
+.i_next_far     (i_hold ? far[31:10] : i_address_check[31:10]),
 .i_cacheable    (cacheable),
 .i_phy_addr     (phy_addr),
 

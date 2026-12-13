@@ -12161,6 +12161,7 @@ module arm925t_tlb_fsm (
 	i_walk_go,
 	i_fsr,
 	i_far,
+	i_next_far,
 	i_cacheable,
 	i_phy_addr,
 	o_fsr,
@@ -12210,6 +12211,7 @@ module arm925t_tlb_fsm (
 	input wire i_walk_go;
 	input wire [7:0] i_fsr;
 	input wire [31:0] i_far;
+	input wire [31:10] i_next_far;
 	input wire i_cacheable;
 	input wire [31:0] i_phy_addr;
 	output wire [7:0] o_fsr;
@@ -12474,7 +12476,16 @@ module arm925t_tlb_fsm (
 	assign walk = (((state_ff[IDLE] & i_mmu_en) & i_idle) & i_walk) & i_walk_go;
 	assign examine_fsr = (((state_ff[IDLE] || state_ff[TRANSLATION_FAULT]) & i_mmu_en) & i_idle) & ~i_walk;
 	assign o_busy = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
-	assign fault_match = (walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ? i_far[31:20] == address[31:20] : i_far[31:10] == address[31:10]);
+	(* dont_retime *) reg section_match;
+	(* dont_retime *) reg page_match;
+	always @(posedge i_clk) begin
+		section_match <= i_next_far[31:20] == address[31:20];
+		page_match <= i_next_far[31:10] == address[31:10];
+	end
+	assign fault_match = (walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ? section_match : page_match);
+	always @(posedge i_clk)
+		if (!i_reset && state_ff[TRANSLATION_FAULT])
+			;
 	assign walk_fault = ((((state_ff[TRANSLATION_FAULT] && i_mmu_en) && !i_inv) && i_idle) && i_walk) && fault_match;
 	assign o_fault = (examine_fsr & |i_fsr[3:0]) || walk_fault;
 	assign o_fsr = (walk_fault ? walk_fault_fsr : (o_fault ? i_fsr : 'd0));
@@ -13183,6 +13194,7 @@ module arm925t_tlb (
 		.i_walk_go(walk_go),
 		.i_fsr(fsr),
 		.i_far(far),
+		.i_next_far((i_hold ? far[31:10] : i_address_check[31:10])),
 		.i_cacheable(cacheable),
 		.i_phy_addr(phy_addr),
 		.i_idle(i_idle),
