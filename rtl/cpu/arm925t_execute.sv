@@ -350,14 +350,16 @@ module arm925t_execute #(
         left_a=late_value[0];right_a=late_value[1];special_a=late_value[2];store_a=late_value[3];
         if(a.rrx)right_a[31]=flags[1];
     end
-    // S rotates shifted offsets. An unshifted register offset can
-    // take a bypass in A like an arithmetic operand. The address
-    // adder takes the same forwarded Rn as write-back, including the
-    // saved block base and any correction after a miss. A post-indexed
-    // transfer or swap adds zero for the access itself.
-    (* dont_retime *) logic indexed,subtract;
-    wire [31:0] delta = {32{indexed}} & (right_a ^ {32{subtract}});
-    wire [31:0] cache_address = left_a + delta + {31'b0,subtract};
+    // Keep the first base of a block in its own register through
+    // every following transfer. S also decides whether to add, subtract
+    // or pass Rn straight through. A post-indexed operation adds zero
+    // here while its write-back goes through the normal ALU.
+    (* dont_retime *) logic [31:0] address_base;
+    (* dont_retime *) logic indexed,subtract,late_base;
+    wire [31:0] offset = {a.rrx ? flags[1] : a.right[31],a.right[30:0]};
+    wire [31:0] delta = {32{indexed}} & (offset ^ {32{subtract}});
+    wire [31:0] indexed_address = address_base + delta + {31'b0,subtract};
+    wire [31:0] cache_address = late_base ? left_a : indexed_address;
     logic [31:0] address_sum;
     arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
@@ -447,8 +449,10 @@ module arm925t_execute #(
         start_product<=a_space&&(i_kind==MUL||i_kind==MULL);
         save_product<=product_phase&&a.ins[21];
     end
-    // A missing base can wait for a return in A. The shifter and
-    // multiplier have already consumed their operands by that point.
+    // Rn can always sample W at the S/A edge. A missed base
+    // leaves a pending bit in A and gets repaired in both the ALU
+    // and address registers. The shift and multiplier inputs have
+    // no such repair in A. Check a trusted W hit before they leave S.
     wire [3:0] early_w=s_w&i_early;
     wire s_ready=!(|early_w[3:1])&&!(|(s_block&i_early));
     (* keep *) wire s_available=i_admit&&!i_load_wait&&s_ready&&available_space;
@@ -459,8 +463,14 @@ module arm925t_execute #(
     assign o_valid=a_valid&&a_ready&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
     always_ff @(posedge i_clk) if(a_space)begin
+        if(i_valid&&(i_kind==MEM||i_kind==SWP||(i_kind==BLOCK&&i_first)))
+            address_base<=operand[0];
+        late_base<=i_kind==MEM&&!i_early[0];
         indexed<=i_kind==BLOCK||(i_kind==MEM&&i_instruction[24]);
         subtract<=i_kind==MEM&&i_instruction[24]&&!i_instruction[23];
+    end else if(repair_a[0])begin
+        if(a_return_match[0][0])address_base<=i_return_data[0];
+        if(a_return_match[0][1])address_base<=i_return_data[1];
     end
     assign o_a_valid=a_valid;
     // Decode uses this only for the next owner's dependencies.
@@ -628,8 +638,13 @@ module arm925t_execute #(
             else $fatal(1,"Early zero flags disagree with the DSP product");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
+        if(late_base)
+            assert (a.kind==MEM&&(!a.ins[24]||right_a==0))
+                else $fatal(1,"An indexed transfer took the late base");
+        else
+            assert (address_base==left_a) else $fatal(1,"Lost the active address base");
         assert (o_address==((a.kind==SWP||(a.kind==MEM&&!a.ins[24])) ? left_a : address_sum))
-            else $fatal(1,"Effective address disagrees with ALU");
+            else $fatal(1,"Registered address operands disagree with ALU");
     end
     always @(posedge i_clk)
         if(!i_reset && a_valid && (a.kind==BLOCK || a.kind==MEM || a.kind==SUFFIX))

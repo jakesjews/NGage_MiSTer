@@ -153,11 +153,11 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-A single transfer can take its base and an unshifted register offset
-directly from the bypasses in A. S still rotates a shifted offset,
-including RRX and shifts by 32. The address adder uses the same
-operands as the ALU. A post-indexed access sends the old base to the
-cache while the ALU computes the new one. LDM and STM keep the first
+S captures the base and offset for indexed transfers. The address
+adder can start from these registers while the ALU resolves its
+forwarding. A plain or post-indexed transfer can still take its
+base in A. A post-indexed access sends the old base to the cache
+while the ALU computes the new one. LDM and STM keep the first
 base for the rest of the block.
 
 The D-cache formats both ways and the preceding store during M.
