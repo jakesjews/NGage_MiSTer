@@ -2319,7 +2319,21 @@ module arm925t_core (
 			check_ff[0] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && next_check_record[506];
 			request_live <= (((w_next[513] && w_next[507]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 		end
-	wire [31:2] lookup_address = (memory_state == 4'd2 ? m[402:373] : (memory_state == 4'd3 ? skid[402:373] : (((((memory_state == 4'd1) || (memory_state == 4'd4)) || (memory_state == 4'd5)) || (memory_state == 4'd7)) || (memory_state == 4'd8) ? w[402:373] : a_data_address[31:2])));
+	(* preserve, dont_retime *) reg [3:0] ram_owner;
+	always @(posedge i_clk)
+		if (i_reset)
+			ram_owner <= 4'b0001;
+		else
+			case (memory_state_next)
+				4'd2: ram_owner <= (saved_m ? 4'b1000 : 4'b0100);
+				4'd3: ram_owner <= 4'b0100;
+				4'd1, 4'd4, 4'd5, 4'd7, 4'd8: ram_owner <= 4'b0010;
+				default: ram_owner <= 4'b0001;
+			endcase
+	wire [31:2] lookup_address = ((({30 {ram_owner[0]}} & a_data_address[31:2]) | ({30 {ram_owner[1]}} & w[402:373])) | ({30 {ram_owner[2]}} & newer[402:373])) | ({30 {ram_owner[3]}} & older[402:373]);
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	assign o_data_wb_adr_nxt = {(lookup_address[31:25] == 0 ? o_pid[6:0] : lookup_address[31:25]), lookup_address[24:2], 2'b00};
 	assign o_data_wb_adr_check = check_ff[45-:32];
 	assign o_data_wb_adr = {w[370:341], 2'b00};

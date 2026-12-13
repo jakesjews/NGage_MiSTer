@@ -827,9 +827,30 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
                 !(i_data_fill_busy&&!i_data_fill_busy_nxt&&!i_data_fill_keep_nxt);
         end
     end
-    wire [31:2] lookup_address=memory_state==RELOAD0?m.address[31:2]:
-        memory_state==RELOAD1?skid.address[31:2]:
-        (memory_state==HOLD||memory_state==RETRY0||memory_state==RETRY1||memory_state==SWAP0||memory_state==SWAP1)?w.address[31:2]:a_data_address[31:2];
+    // Separate the RAM address steering from the recovery state
+    // decode. The next RAM owner is known as we enter each state.
+    // RELOAD0 reads the slot holding M. RELOAD1 takes the newer
+    // slot for the skid. W keeps the port for retries and swaps.
+    (* preserve, dont_retime *) logic [3:0] ram_owner;
+    always_ff @(posedge i_clk) begin
+        if(i_reset)ram_owner<=4'b0001;
+        else case(memory_state_next)
+            RELOAD0:ram_owner<=saved_m?4'b1000:4'b0100;
+            RELOAD1:ram_owner<=4'b0100;
+            HOLD,RETRY0,RETRY1,SWAP0,SWAP1:ram_owner<=4'b0010;
+            default:ram_owner<=4'b0001;
+        endcase
+    end
+    wire [31:2] lookup_address=({30{ram_owner[0]}}&a_data_address[31:2])|
+                               ({30{ram_owner[1]}}&w.address[31:2])|
+                               ({30{ram_owner[2]}}&newer.address[31:2])|
+                               ({30{ram_owner[3]}}&older.address[31:2]);
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset)begin
+        assert ($onehot(ram_owner)&&lookup_address==lookup_record.address[31:2])
+            else $fatal(1,"RAM index does not match the translation owner");
+    end
+    // synthesis translate_on
     assign o_data_wb_adr_nxt={lookup_address[31:25]==0?o_pid[6:0]:lookup_address[31:25],lookup_address[24:2],2'b0};
     assign o_data_wb_adr_check=check_ff.address;
     assign o_data_wb_adr={w.fcse_address[31:2],2'b0};
