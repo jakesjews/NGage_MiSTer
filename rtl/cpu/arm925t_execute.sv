@@ -151,7 +151,7 @@ module arm925t_execute  (
         logic [3:0][5:0] tag;
         logic [3:0] late_used,pending;
         logic self_dep;
-        logic byte_move,scaled;
+        logic byte_move;
         logic signed [7:0] wb_offset;
         logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
@@ -231,11 +231,8 @@ module arm925t_execute  (
     logic [4:0] shift_rot;
     logic shift_register,shift_carry,carry_preserve,rrx;
     logic [31:0] left_a,right_a,store_a,special_a,alu_result;
-    // ADD / RSB with a small constant left shift can consume a
-    // forwarded Rm on the same edge as an unshifted ADD. The separate
-    // sum keeps these shifts off the cache address and flag paths.
-    wire [31:0] scaled_rm = right_a << a.ins[9:7];
-    wire [31:0] scaled_sum = scaled_rm + (left_a ^ {32{a.op[0]}}) + {31'd0,a.op[0]};
+    // The only nonzero immediate register shifts admitted to A with
+    // Rm late are the byte moves selected in decode.
     wire [31:0] byte_shifted = a.ins[5] ?
         (right_a >> {a.ins[11:10],3'b000}) : (right_a << {a.ins[11:10],3'b000});
     logic [3:0] alu_flags,next_flags;
@@ -429,7 +426,7 @@ module arm925t_execute  (
                 o_cpsr={flags,a.cpsr_low};o_cpsr_next={next_flags,a.cpsr_low};
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
-                o_result[0]=a.byte_move?byte_shifted:a.scaled?scaled_sum:alu_result;o_result[1]=0;
+                o_result[0]=a.byte_move?byte_shifted:alu_result;o_result[1]=0;
                 o_address=alu_result;o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
@@ -570,7 +567,6 @@ module arm925t_execute  (
                 a.direct<=i_direct;a.predicted<=i_predicted;a.match_taken<=i_match_taken;
                 a.match_fallthrough<=i_match_fallthrough;a.pred_hit<=i_pred_hit;a.pred_state<=i_pred_state;a.ras_pointer<=i_ras_pointer;a.ras_count<=i_ras_count;
                 a.byte_move<=i_kind==DP&&!i_early[1]&&!i_instruction[25]&&i_instruction[11:10]!=0;
-                a.scaled<=i_kind==DP&&!i_early[1]&&!i_instruction[25]&&i_instruction[9:7]!=0;
                 a.spsr_tag<=i_tag[2];a.self_dep<=i_self_dep;a.dest<=i_dest;a.writes<=planned_writes;a.left<=operand[0];a.right<=shifted;
                 a.store_data<=operand[3];a.special<=operand[2];a.cpsr_read<=tag_psr[2];
                 a.op<=i_instruction[24:21];a.set_flags<=i_instruction[20]||(i_kind==DP&&i_instruction[24:23]==2'b10);
