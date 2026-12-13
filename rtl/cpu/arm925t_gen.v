@@ -11265,10 +11265,9 @@ module arm925t_predict (
 	(* dont_retime *) reg [31:0] held_top;
 	(* dont_retime *) reg [31:0] popped_top;
 	(* dont_retime *) reg popped;
-	wire [31:0] ras_top;
-	(* dont_retime *) reg restoring;
+	reg [31:0] ras_top;
+	(* dont_retime *) reg holding;
 	(* dont_retime *) reg [7:0] restore_slot;
-	reg [31:0] restored;
 	(* dont_retime *) reg push_r_v;
 	(* dont_retime *) reg push_a_v;
 	(* dont_retime *) reg [2:0] push_ptr_r;
@@ -11333,7 +11332,8 @@ module arm925t_predict (
 		if (!i_reset)
 			;
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
-	assign ras_top = (restoring ? restored : (popped ? popped_top : (push_a_v ? push_link_a : (push_r_v ? push_link_r : held_top))));
+	wire push_call = ((((!i_reset && !i_repair) && !i_clear) && i_accept) && o_taken) && (read_entry[1-:2] == CALL);
+	wire pop_return = (((((!i_reset && !i_repair) && !i_clear) && i_accept) && o_taken) && (read_entry[1-:2] == RETURN)) && (count != 0);
 	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
 	wire [7:0] at_current = 8'b00000001 << pointer;
 	wire repair_pop = (i_repair_action == RETURN) && (i_repair_count != 0);
@@ -11346,16 +11346,19 @@ module arm925t_predict (
 		if (_sv2v_0)
 			;
 		pop_top = 0;
-		restored = 0;
+		ras_top = (((held_top & {32 {holding}}) | (popped_top & {32 {popped}})) | (push_link_r & {32 {push_r_v}})) | (push_link_a & {32 {push_a_v}});
 		begin : sv2v_autoblock_1
 			reg signed [31:0] k;
 			for (k = 0; k < 8; k = k + 1)
 				begin
 					pop_top = pop_top | (stack[k] & {32 {pop_slot[k]}});
-					restored = restored | (stack[k] & {32 {restore_slot[k]}});
+					ras_top = ras_top | (stack[k] & {32 {restore_slot[k]}});
 				end
 		end
 	end
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	always @(posedge i_clk)
 		if (!i_reset)
 			;
@@ -11371,18 +11374,18 @@ module arm925t_predict (
 		push_ptr_a <= pointer;
 		push_link_a <= call_link;
 		push_r_v <= (!i_reset && i_repair) && (i_repair_action == CALL);
-		push_a_v <= ((((!i_reset && !i_repair) && !i_clear) && i_accept) && o_taken) && (read_entry[1-:2] == CALL);
+		push_a_v <= push_call;
 	end
 	assign o_state = (o_hit ? read_entry[3-:2] : 2'b01);
 	assign o_kind = read_entry[1-:2];
 	assign o_pointer = pointer;
 	assign o_count = count;
 	always @(posedge i_clk) begin
-		restoring <= (!i_reset && i_repair) && (i_repair_action != CALL);
-		restore_slot <= repair_slot;
+		restore_slot <= ((!i_reset && i_repair) && (i_repair_action != CALL) ? repair_slot : 8'b00000000);
+		holding <= i_reset || ((!i_repair && !push_call) && !pop_return);
 		held_top <= ras_top;
 		popped_top <= pop_top;
-		popped <= (((((!i_reset && !i_repair) && !i_clear) && i_accept) && o_taken) && (read_entry[1-:2] == RETURN)) && (count != 0);
+		popped <= pop_return;
 		if (i_reset) begin
 			pointer <= 0;
 			count <= 0;

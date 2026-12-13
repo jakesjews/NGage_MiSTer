@@ -80,9 +80,8 @@ module arm925t_predict #(
     // pending push reaches stack on that same edge. On the next
     // clock a return can read this slot directly, even during another
     // redirect. A repairing CALL already supplies its own link.
-    (* dont_retime *) logic restoring;
+    (* dont_retime *) logic holding;
     (* dont_retime *) logic [7:0] restore_slot;
-    logic [31:0] restored;
     // STACK_STAGED: the write decided in the clock before, a repair's or an accepted call's.
     (* dont_retime *) logic push_r_v, push_a_v;
     (* dont_retime *) logic [2:0] push_ptr_r, push_ptr_a;
@@ -150,13 +149,13 @@ module arm925t_predict #(
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
 
-    // Push, pop and restore are mutually exclusive. Keep the selected
-    // word for a stall or a prediction without a stack action. Consecutive
-    // calls and returns always use the newest entry.
-    assign ras_top = restoring ? restored :
-                     popped ? popped_top :
-                     push_a_v ? push_link_a :
-                     push_r_v ? push_link_r : held_top;
+    // The repair already owns a one-hot slot. Give the normal
+    // push, pop and idle cases their own bits on that same edge.
+    // A return can then select any source in a single OR tree.
+    wire push_call = !i_reset && !i_repair && !i_clear && i_accept &&
+                     o_taken && read_entry.kind == CALL;
+    wire pop_return = !i_reset && !i_repair && !i_clear && i_accept &&
+                      o_taken && read_entry.kind == RETURN && count != 0;
     // Compute the speculative pop independently of a repair. In the
     // speculative case a pending push wrote pointer - 1, so it cannot
     // affect the word two entries down. A repair can name any slot.
@@ -172,16 +171,22 @@ module arm925t_predict #(
     logic [31:0] pop_top;
     always_comb begin
         pop_top = 0;
-        restored = 0;
+        ras_top = (held_top & {32{holding}}) |
+                  (popped_top & {32{popped}}) |
+                  (push_link_r & {32{push_r_v}}) |
+                  (push_link_a & {32{push_a_v}});
         for (int k = 0; k < 8; k++) begin
             pop_top |= stack[k] & {32{pop_slot[k]}};
-            restored |= stack[k] & {32{restore_slot[k]}};
+            ras_top |= stack[k] & {32{restore_slot[k]}};
         end
     end
     // synthesis translate_off
     always @(posedge i_clk) if (!i_reset)
         assert (!(|(pop_slot & written)))
             else $fatal(1, "Pending return-stack write at the pop target");
+    always @(posedge i_clk) if (!i_reset)
+        assert ($onehot({restore_slot, holding, popped, push_r_v, push_a_v}))
+            else $fatal(1, "Invalid return-stack source");
     // synthesis translate_on
     always_ff @(posedge i_clk) begin
         for (int k = 0; k < 8; k++)
@@ -191,7 +196,7 @@ module arm925t_predict #(
         push_ptr_a  <= pointer;
         push_link_a <= call_link;
         push_r_v <= !i_reset && i_repair && i_repair_action == CALL;
-        push_a_v <= !i_reset && !i_repair && !i_clear && i_accept && o_taken && read_entry.kind == CALL;
+        push_a_v <= push_call;
     end
     assign o_state = o_hit ? read_entry.state : 2'b01;
     assign o_kind = read_entry.kind;
@@ -202,12 +207,11 @@ module arm925t_predict #(
     // restored, not contents: corruption of speculative history can only
     // cause another checked prediction miss, never an architectural write.
     always_ff @(posedge i_clk) begin
-        restoring <= !i_reset && i_repair && i_repair_action != CALL;
-        restore_slot <= repair_slot;
+        restore_slot <= !i_reset && i_repair && i_repair_action != CALL ? repair_slot : 8'b0;
+        holding <= i_reset || (!i_repair && !push_call && !pop_return);
         held_top <= ras_top;
         popped_top <= pop_top;
-        popped <= !i_reset && !i_repair && !i_clear && i_accept && o_taken &&
-                  read_entry.kind == RETURN && count != 0;
+        popped <= pop_return;
         if (i_reset) begin
             pointer <= 0;
             count <= 0;
