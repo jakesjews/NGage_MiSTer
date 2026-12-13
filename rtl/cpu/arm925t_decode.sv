@@ -939,20 +939,20 @@ module arm925t_decode  (
     (* dont_retime *) logic [3:0][1:0] tag_class_ff;
     assign o_tag_class=tag_class_ff;
     assign o_shift_pre={shift_pre_ff[18:16],shift_pre_ff[15:0]};
-    // WT_TAGS: the tag compares, from registers; the late enable joins after.
-    logic [3:0] wt_hit_a, wt_hit_b, wt_hit_c;
+    // The cache ACK can arrive late in W. Prepare the selections
+    // for a pair, port A alone (including a pending base update),
+    // and neither. The background return on C wins in all three.
+    (* keep *) logic [3:0][3:0] wt_both, wt_single, wt_none;
     logic [3:0][3:0] wt_select;
     always_comb for(int n=0;n<4;n++)begin
-        wt_hit_a[n]=i_wr_tag_a!=16&&i_wr_tag_a<40&&i_wr_tag_a==d2.tag[n];
-        wt_hit_b[n]=i_wr_pair&&i_wr_tag_b!=16&&i_wr_tag_b<40&&i_wr_tag_b==d2.tag[n];
-        wt_hit_c[n]=i_wr_tag_c[6]&&i_wr_tag_c[5:0]<40&&i_wr_tag_c[5:0]==d2.tag[n];
-        // Resolve C over B over A on the compare edge. Capture a
-        // separate enable for the unmodified RF word as well, so the
-        // S rotator has no write priority decoder on its input path.
-        wt_select[n][3]=!wt_hit_c[n]&&!(i_wen&&(wt_hit_a[n]||wt_hit_b[n]));
-        wt_select[n][2]=wt_hit_c[n];
-        wt_select[n][1]=!wt_hit_c[n]&&i_wen&&wt_hit_b[n];
-        wt_select[n][0]=!wt_hit_c[n]&&i_wen&&!wt_hit_b[n]&&wt_hit_a[n];
+        logic a,b,c;
+        a=i_wr_tag_a!=16&&i_wr_tag_a<40&&i_wr_tag_a==d2.tag[n];
+        b=i_wr_tag_b!=16&&i_wr_tag_b<40&&i_wr_tag_b==d2.tag[n];
+        c=i_wr_tag_c[6]&&i_wr_tag_c[5:0]<40&&i_wr_tag_c[5:0]==d2.tag[n];
+        wt_none[n]=c ? 4'b0100 : 4'b1000;
+        wt_single[n]=!c&&a ? 4'b0001 : wt_none[n];
+        wt_both[n]=!c&&b ? 4'b0010 : wt_single[n];
+        wt_select[n]=!i_wen ? wt_none[n] : i_wr_pair ? wt_both[n] : wt_single[n];
     end
     always_comb for(int n=0;n<4;n++)begin
         o_value[n]=(values[n]&{32{write_through_match[n][3]}}) |

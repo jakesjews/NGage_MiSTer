@@ -7208,26 +7208,29 @@ module arm925t_decode (
 	(* dont_retime *) reg [7:0] tag_class_ff;
 	assign o_tag_class = tag_class_ff;
 	assign o_shift_pre = {shift_pre_ff[18:16], shift_pre_ff[15:0]};
-	reg [3:0] wt_hit_a;
-	reg [3:0] wt_hit_b;
-	reg [3:0] wt_hit_c;
+	(* keep *) reg [15:0] wt_both;
+	(* keep *) reg [15:0] wt_single;
+	(* keep *) reg [15:0] wt_none;
 	reg [15:0] wt_select;
 	always @(*) begin : sv2v_autoblock_29
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
 		for (n = 0; n < 4; n = n + 1)
-			begin
-				wt_hit_a[n] = ((i_wr_tag_a != 16) && (i_wr_tag_a < 40)) && (i_wr_tag_a == d2[99 + (n * 6)+:6]);
-				wt_hit_b[n] = ((i_wr_pair && (i_wr_tag_b != 16)) && (i_wr_tag_b < 40)) && (i_wr_tag_b == d2[99 + (n * 6)+:6]);
-				wt_hit_c[n] = (i_wr_tag_c[6] && (i_wr_tag_c[5:0] < 40)) && (i_wr_tag_c[5:0] == d2[99 + (n * 6)+:6]);
-				wt_select[(n * 4) + 3] = !wt_hit_c[n] && !(i_wen && (wt_hit_a[n] || wt_hit_b[n]));
-				wt_select[(n * 4) + 2] = wt_hit_c[n];
-				wt_select[(n * 4) + 1] = (!wt_hit_c[n] && i_wen) && wt_hit_b[n];
-				wt_select[n * 4] = ((!wt_hit_c[n] && i_wen) && !wt_hit_b[n]) && wt_hit_a[n];
+			begin : sv2v_autoblock_30
+				reg a;
+				reg b;
+				reg c;
+				a = ((i_wr_tag_a != 16) && (i_wr_tag_a < 40)) && (i_wr_tag_a == d2[99 + (n * 6)+:6]);
+				b = ((i_wr_tag_b != 16) && (i_wr_tag_b < 40)) && (i_wr_tag_b == d2[99 + (n * 6)+:6]);
+				c = (i_wr_tag_c[6] && (i_wr_tag_c[5:0] < 40)) && (i_wr_tag_c[5:0] == d2[99 + (n * 6)+:6]);
+				wt_none[n * 4+:4] = (c ? 4'b0100 : 4'b1000);
+				wt_single[n * 4+:4] = (!c && a ? 4'b0001 : wt_none[n * 4+:4]);
+				wt_both[n * 4+:4] = (!c && b ? 4'b0010 : wt_single[n * 4+:4]);
+				wt_select[n * 4+:4] = (!i_wen ? wt_none[n * 4+:4] : (i_wr_pair ? wt_both[n * 4+:4] : wt_single[n * 4+:4]));
 			end
 	end
-	always @(*) begin : sv2v_autoblock_30
+	always @(*) begin : sv2v_autoblock_31
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7235,7 +7238,7 @@ module arm925t_decode (
 			o_value[n * 32+:32] = (((values[n * 32+:32] & {32 {write_through_match[(n * 4) + 3]}}) | (write_through_data[0+:32] & {32 {write_through_match[n * 4]}})) | (write_through_data[32+:32] & {32 {write_through_match[(n * 4) + 1]}})) | (write_through_data[64+:32] & {32 {write_through_match[(n * 4) + 2]}});
 	end
 	always @(posedge i_clk)
-		if (!i_reset && out_valid) begin : sv2v_autoblock_31
+		if (!i_reset && out_valid) begin : sv2v_autoblock_32
 			reg signed [31:0] n;
 			for (n = 0; n < 4; n = n + 1)
 				;
@@ -7260,7 +7263,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_32
+				begin : sv2v_autoblock_33
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7300,7 +7303,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_33
+				begin : sv2v_autoblock_34
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7310,7 +7313,7 @@ module arm925t_decode (
 				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
-				begin : sv2v_autoblock_34
+				begin : sv2v_autoblock_35
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						o_pending[src] <= ((d2[95 + src] && i_load_valid[4]) && !i_w_load_hit) && (d2[99 + (src * 6)+:6] == i_load_tag[24+:6]);
