@@ -90,10 +90,6 @@ localparam logic APSR_BAD = 1'd0;
 localparam logic APSR_OK  = 1'd1;
 
 logic [3:1] match;
-logic dummy;
-logic unused;
-
-assign unused = |dummy;
 
 // 0: Small Page. ARM925T: one match and one set of results per way; the
 // ways of a set never hold the same page (a page is installed only after
@@ -132,7 +128,8 @@ assign  match[3] = (i_fptlb_rdata[`ARM925T_FPAGE_TLB__TAG] == i_va[`ARM925T_VA__
 
 logic [7:0] fsr_nxt;
 logic [31:0] far_nxt, phy_addr_nxt;
-logic walk_nxt, cacheable_nxt, wt_nxt, bufferable_nxt, dummy_nxt;
+logic walk_nxt, cacheable_nxt, wt_nxt, bufferable_nxt;
+logic store_ok_nxt, hit_ok_nxt;
 
 // ARM925T: the background-hit permission is registered with the normal
 // TLB check. It remains meaningful while the walker waits for cache IDLE.
@@ -146,14 +143,11 @@ always_ff @(posedge i_clk)
                 o_cacheable <= cacheable_nxt;
                 o_wt <= wt_nxt;
                 o_bufferable <= bufferable_nxt;
-                dummy <= dummy_nxt;
                 // A buffered write-through hit can also update the data RAM.
                 // Keep its permission beside the check, under the same hold.
-                o_store_ok <= !walk_nxt && !(|fsr_nxt[3:0]) && cacheable_nxt;
-                o_hit_ok <= !walk_nxt && !(|fsr_nxt[3:0]) &&
-                            cacheable_nxt && !(i_wr && wt_nxt);
-                o_hit_ok_short <= !walk_nxt && !(|fsr_nxt[3:0]) &&
-                            cacheable_nxt && !(i_wr && wt_nxt);
+                o_store_ok <= store_ok_nxt;
+                o_hit_ok <= hit_ok_nxt;
+                o_hit_ok_short <= hit_ok_nxt;
         end
 
 // Each matched entry contributes its own base and page offset. Keep
@@ -174,114 +168,53 @@ always_comb begin : physical_address
                 phy_addr_nxt |= {i_fptlb_rdata[`ARM925T_FPAGE_TLB__BASE], i_va[9:0]};
 end
 
-always_comb
-begin : tlb_match_logic
+// ARM925T: combine the permissions in parallel with the walk decision.
+// A missing translation has no matching cacheable descriptor. The
+// cache never needs to wait for the walk and fault codes to be merged.
+// Keep all matched faults even if software left overlapping entries.
+wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
+wire [7:0] fsr_lp = get_fsr_lpage(i_va[`ARM925T_VA__LPAGE_AP_SEL],
+        user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
+wire [7:0] fsr_se = get_fsr_section(user_mode, i_rd, i_wr,
+        i_sr, i_dac_reg, i_setlb_rdata[19:0]);
+wire [7:0] fsr_fp = get_fsr_fpage(user_mode, i_rd, i_wr,
+        i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
 
-                // ============================================
-                // Default Values Section
-                // ============================================
+always_comb begin : tlb_match_logic
+        logic [7:0] faults;
+        logic cached, buffered, write_through, denied;
 
-                dummy_nxt  = 1'd0;
+        faults = ({8{match[1]}} & fsr_lp) |
+                 ({8{match[2]}} & fsr_se) |
+                 ({8{match[3]}} & fsr_fp);
+        denied = (match[1] && |fsr_lp[3:0]) ||
+                 (match[2] && |fsr_se[3:0]) ||
+                 (match[3] && |fsr_fp[3:0]);
+        cached = (match[1] && i_lptlb_rdata[3]) ||
+                 (match[2] && i_setlb_rdata[3]) ||
+                 (match[3] && i_fptlb_rdata[3]);
+        buffered = (match[1] && i_lptlb_rdata[2]) ||
+                   (match[2] && i_setlb_rdata[2]) ||
+                   (match[3] && i_fptlb_rdata[2]);
+        write_through = (match[1] && i_lptlb_rdata[3:2] == 2'b10) ||
+                        (match[2] && i_setlb_rdata[3:2] == 2'b10) ||
+                        (match[3] && i_fptlb_rdata[3:2] == 2'b10);
+        for (int unsigned w = 0; w < SPAGE_TLB_WAYS; w++) begin
+                faults |= {8{match_sp[w]}} & fsr_sp[w];
+                denied |= match_sp[w] && |fsr_sp[w][3:0];
+                cached |= match_sp[w] && cacheable_sp[w];
+                buffered |= match_sp[w] && bufferable_sp[w];
+                write_through |= match_sp[w] && wt_sp[w];
+        end
 
-                // Default values. Taken for MMU disabled esp.
-                fsr_nxt       = 0;        // No fault.
-                far_nxt       = i_va;     // Fault address.
-                walk_nxt      = 0;        // Walk disabled.
-                cacheable_nxt = MMU_OFF_CACHEABLE; // ARM925T: was 0 (uncacheable).
-                wt_nxt        = 0;
-                bufferable_nxt = 0;
-
-                // ==========================================
-                // Code Section
-                // ==========================================
-
-                if (translate) // MMU enabled and R/W operation.
-                begin
-                        if ( !(|match_sp) && !(|match) )
-                        begin
-                                // No match. Trigger TLB walk.
-                                walk_nxt = 1'd1;
-                        end
-                        else
-                        begin
-                                // ARM925T: the buffers hold different page
-                                // sizes and the small-page ways different
-                                // pages, so one source matches: its results
-                                // are selected by AND-OR, without a
-                                // priority among the sources.
-                                fsr_nxt        = '0;
-                                cacheable_nxt  = 1'b0;
-                                wt_nxt         = 1'b0;
-                                bufferable_nxt = 1'b0;
-
-                                // Entry found in a way of the small page TLB.
-                                for ( int unsigned w = 0 ; w < SPAGE_TLB_WAYS ; w++ )
-                                begin
-                                        if ( match_sp[w] )
-                                        begin
-                                                fsr_nxt        |= fsr_sp[w];
-                                                cacheable_nxt  |= cacheable_sp[w];
-                                                wt_nxt         |= wt_sp[w];
-                                                bufferable_nxt |= bufferable_sp[w];
-                                        end
-                                end
-
-                                if ( match[1] )
-                                begin
-                                        // Entry found in large page TLB.
-                                        fsr_nxt |= get_fsr_lpage
-                                        (
-                                                i_va[`ARM925T_VA__LPAGE_AP_SEL],
-                                                i_cpsr[ARM925T_CPSR_MODE:0] == USR,
-                                                i_rd,
-                                                i_wr,
-                                                i_sr,
-                                                i_dac_reg,
-                                                i_lptlb_rdata[15:0]
-                                        ) ;
-
-                                        cacheable_nxt  |= i_lptlb_rdata[3];
-                                        wt_nxt         |= i_lptlb_rdata[3:2] == 2'b10;
-                                        bufferable_nxt |= i_lptlb_rdata[2];
-                                end
-
-                                if ( match[2] )
-                                begin
-                                        // Entry found in section TLB.
-                                        fsr_nxt |= get_fsr_section
-                                        (
-                                                i_cpsr[ARM925T_CPSR_MODE:0] == USR,
-                                                i_rd,
-                                                i_wr,
-                                                i_sr,
-                                                i_dac_reg,
-                                                i_setlb_rdata[19:0]
-                                        ) ;
-
-                                        cacheable_nxt  |= i_setlb_rdata[3];
-                                        wt_nxt         |= i_setlb_rdata[3:2] == 2'b10;
-                                        bufferable_nxt |= i_setlb_rdata[2];
-                                end
-
-                                if ( match[3] )
-                                begin
-                                        // Entry found in fine page TLB.
-                                        fsr_nxt |= get_fsr_fpage
-                                        (
-                                                i_cpsr[ARM925T_CPSR_MODE:0] == USR,
-                                                i_rd,
-                                                i_wr,
-                                                i_sr,
-                                                i_dac_reg,
-                                                i_fptlb_rdata[9:0]
-                                        );
-
-                                        cacheable_nxt  |= i_fptlb_rdata[3];
-                                        wt_nxt         |= i_fptlb_rdata[3:2] == 2'b10;
-                                        bufferable_nxt |= i_fptlb_rdata[2];
-                                end
-                        end
-                end // Else MMU disabled.
+        far_nxt        = i_va;
+        fsr_nxt        = translate ? faults : '0;
+        walk_nxt       = translate && !(|match_sp) && !(|match);
+        cacheable_nxt  = use_va ? MMU_OFF_CACHEABLE : cached;
+        bufferable_nxt = translate && buffered;
+        wt_nxt         = translate && write_through;
+        store_ok_nxt   = translate ? (cached && !denied) : MMU_OFF_CACHEABLE;
+        hit_ok_nxt     = store_ok_nxt && !(i_wr && wt_nxt);
 end : tlb_match_logic
 
 ////////////////

@@ -12303,9 +12303,6 @@ module arm925t_tlb_check (
 	localparam [0:0] APSR_BAD = 1'd0;
 	localparam [0:0] APSR_OK = 1'd1;
 	wire [3:1] match;
-	reg dummy;
-	wire unused;
-	assign unused = |dummy;
 	wire [SPAGE_TLB_WAYS - 1:0] match_sp;
 	wire [(SPAGE_TLB_WAYS * 8) - 1:0] fsr_sp;
 	wire [(SPAGE_TLB_WAYS * 32) - 1:0] phy_sp;
@@ -12381,7 +12378,8 @@ module arm925t_tlb_check (
 	reg cacheable_nxt;
 	reg wt_nxt;
 	reg bufferable_nxt;
-	reg dummy_nxt;
+	reg store_ok_nxt;
+	reg hit_ok_nxt;
 	always @(posedge i_clk)
 		if (i_clkena) begin
 			o_fsr <= fsr_nxt;
@@ -12392,10 +12390,9 @@ module arm925t_tlb_check (
 			o_cacheable <= cacheable_nxt;
 			o_wt <= wt_nxt;
 			o_bufferable <= bufferable_nxt;
-			dummy <= dummy_nxt;
-			o_store_ok <= (!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt;
-			o_hit_ok <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
-			o_hit_ok_short <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
+			o_store_ok <= store_ok_nxt;
+			o_hit_ok <= hit_ok_nxt;
+			o_hit_ok_short <= hit_ok_nxt;
 		end
 	wire translate = i_mmu_en && (i_rd || i_wr);
 	wire use_va = !translate || (!(|match_sp) && !(|match));
@@ -12416,32 +12413,7 @@ module arm925t_tlb_check (
 		if (translate && match[3])
 			phy_addr_nxt = phy_addr_nxt | {i_fptlb_rdata[31:10], i_va[9:0]};
 	end
-	function automatic [7:0] get_fsr_fpage;
-		input user;
-		input rd;
-		input wr;
-		input [1:0] sr;
-		input [31:0] dac_reg;
-		input [9:0] tlb;
-		reg [3:0] apsr;
-		reg [1:0] dac;
-		reg unused;
-		begin
-			unused = |{tlb[1:0], tlb[3:2]};
-			apsr[3:2] = tlb[5:4];
-			dac[1:0] = dac_reg[tlb[9:6] * 2+:2];
-			apsr[1:0] = sr[1:0];
-			case (dac)
-				DAC_MANAGER: get_fsr_fpage = 1'sb0;
-				DAC_CLIENT:
-					if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
-						get_fsr_fpage = 1'sb0;
-					else
-						get_fsr_fpage = {tlb[9:6], FSR_PAGE_PERMISSION_FAULT};
-				default: get_fsr_fpage = {tlb[9:6], FSR_PAGE_DOMAIN_FAULT};
-			endcase
-		end
-	endfunction
+	wire user_mode = i_cpsr[ARM925T_CPSR_MODE:0] == USR;
 	function automatic [7:0] get_fsr_lpage;
 		input [1:0] ap_sel;
 		input user;
@@ -12470,6 +12442,7 @@ module arm925t_tlb_check (
 			endcase
 		end
 	endfunction
+	wire [7:0] fsr_lp = get_fsr_lpage(i_va[15:14], user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
 	function automatic [7:0] get_fsr_section;
 		input user;
 		input rd;
@@ -12501,54 +12474,66 @@ module arm925t_tlb_check (
 				endcase
 		end
 	endfunction
+	wire [7:0] fsr_se = get_fsr_section(user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_setlb_rdata[19:0]);
+	function automatic [7:0] get_fsr_fpage;
+		input user;
+		input rd;
+		input wr;
+		input [1:0] sr;
+		input [31:0] dac_reg;
+		input [9:0] tlb;
+		reg [3:0] apsr;
+		reg [1:0] dac;
+		reg unused;
+		begin
+			unused = |{tlb[1:0], tlb[3:2]};
+			apsr[3:2] = tlb[5:4];
+			dac[1:0] = dac_reg[tlb[9:6] * 2+:2];
+			apsr[1:0] = sr[1:0];
+			case (dac)
+				DAC_MANAGER: get_fsr_fpage = 1'sb0;
+				DAC_CLIENT:
+					if (is_apsr_ok(user, rd, wr, apsr) == APSR_OK)
+						get_fsr_fpage = 1'sb0;
+					else
+						get_fsr_fpage = {tlb[9:6], FSR_PAGE_PERMISSION_FAULT};
+				default: get_fsr_fpage = {tlb[9:6], FSR_PAGE_DOMAIN_FAULT};
+			endcase
+		end
+	endfunction
+	wire [7:0] fsr_fp = get_fsr_fpage(user_mode, i_rd, i_wr, i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
 	always @(*) begin : tlb_match_logic
+		reg [7:0] faults;
+		reg cached;
+		reg buffered;
+		reg write_through;
+		reg denied;
 		if (_sv2v_0)
 			;
-		dummy_nxt = 1'd0;
-		fsr_nxt = 0;
-		far_nxt = i_va;
-		walk_nxt = 0;
-		cacheable_nxt = MMU_OFF_CACHEABLE;
-		wt_nxt = 0;
-		bufferable_nxt = 0;
-		if (translate) begin
-			if (!(|match_sp) && !(|match))
-				walk_nxt = 1'd1;
-			else begin
-				fsr_nxt = 1'sb0;
-				cacheable_nxt = 1'b0;
-				wt_nxt = 1'b0;
-				bufferable_nxt = 1'b0;
-				begin : sv2v_autoblock_2
-					reg [31:0] w;
-					for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
-						if (match_sp[w]) begin
-							fsr_nxt = fsr_nxt | fsr_sp[w * 8+:8];
-							cacheable_nxt = cacheable_nxt | cacheable_sp[w];
-							wt_nxt = wt_nxt | wt_sp[w];
-							bufferable_nxt = bufferable_nxt | bufferable_sp[w];
-						end
+		faults = (({8 {match[1]}} & fsr_lp) | ({8 {match[2]}} & fsr_se)) | ({8 {match[3]}} & fsr_fp);
+		denied = ((match[1] && |fsr_lp[3:0]) || (match[2] && |fsr_se[3:0])) || (match[3] && |fsr_fp[3:0]);
+		cached = ((match[1] && i_lptlb_rdata[3]) || (match[2] && i_setlb_rdata[3])) || (match[3] && i_fptlb_rdata[3]);
+		buffered = ((match[1] && i_lptlb_rdata[2]) || (match[2] && i_setlb_rdata[2])) || (match[3] && i_fptlb_rdata[2]);
+		write_through = ((match[1] && (i_lptlb_rdata[3:2] == 2'b10)) || (match[2] && (i_setlb_rdata[3:2] == 2'b10))) || (match[3] && (i_fptlb_rdata[3:2] == 2'b10));
+		begin : sv2v_autoblock_2
+			reg [31:0] w;
+			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
+				begin
+					faults = faults | ({8 {match_sp[w]}} & fsr_sp[w * 8+:8]);
+					denied = denied | (match_sp[w] && |fsr_sp[(w * 8) + 3-:4]);
+					cached = cached | (match_sp[w] && cacheable_sp[w]);
+					buffered = buffered | (match_sp[w] && bufferable_sp[w]);
+					write_through = write_through | (match_sp[w] && wt_sp[w]);
 				end
-				if (match[1]) begin
-					fsr_nxt = fsr_nxt | get_fsr_lpage(i_va[15:14], i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
-					cacheable_nxt = cacheable_nxt | i_lptlb_rdata[3];
-					wt_nxt = wt_nxt | (i_lptlb_rdata[3:2] == 2'b10);
-					bufferable_nxt = bufferable_nxt | i_lptlb_rdata[2];
-				end
-				if (match[2]) begin
-					fsr_nxt = fsr_nxt | get_fsr_section(i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_setlb_rdata[19:0]);
-					cacheable_nxt = cacheable_nxt | i_setlb_rdata[3];
-					wt_nxt = wt_nxt | (i_setlb_rdata[3:2] == 2'b10);
-					bufferable_nxt = bufferable_nxt | i_setlb_rdata[2];
-				end
-				if (match[3]) begin
-					fsr_nxt = fsr_nxt | get_fsr_fpage(i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
-					cacheable_nxt = cacheable_nxt | i_fptlb_rdata[3];
-					wt_nxt = wt_nxt | (i_fptlb_rdata[3:2] == 2'b10);
-					bufferable_nxt = bufferable_nxt | i_fptlb_rdata[2];
-				end
-			end
 		end
+		far_nxt = i_va;
+		fsr_nxt = (translate ? faults : {8 {1'sb0}});
+		walk_nxt = (translate && !(|match_sp)) && !(|match);
+		cacheable_nxt = (use_va ? MMU_OFF_CACHEABLE : cached);
+		bufferable_nxt = translate && buffered;
+		wt_nxt = translate && write_through;
+		store_ok_nxt = (translate ? cached && !denied : MMU_OFF_CACHEABLE);
+		hit_ok_nxt = store_ok_nxt && !(i_wr && wt_nxt);
 	end
 	initial _sv2v_0 = 0;
 endmodule
