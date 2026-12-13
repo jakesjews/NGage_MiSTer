@@ -1929,7 +1929,7 @@ module arm925t_core (
 	wire [31:0] cpsr_next;
 	reg [31:0] wb_flags;
 	reg [31:0] wb_data0;
-	reg [31:0] wb_data1;
+	wire [31:0] wb_data1;
 	reg [31:0] return_target;
 	reg [31:0] psr_mask;
 	reg [5:0] wb_tag0;
@@ -2388,7 +2388,14 @@ module arm925t_core (
 		else if (walk_wait != 8'hff)
 			walk_wait <= walk_wait + 1'b1;
 	assign defer_load = (((request_done && !retry) && !resp_err) && !w[506]) && ((w[92+:6] == 15) || (w[8-:4] == SWP));
-	assign load_data = ((memory_state == 4'd6) || swap_write ? saved_load : resp_dat);
+	wire saved_word = (memory_state == 4'd6) || swap_write;
+	wire pick_reply = late_done && !saved_word;
+	wire pick_cache = !late_done && !saved_word;
+	assign load_data = (({32 {saved_word}} & saved_load) | ({32 {pick_reply}} & late_dat)) | ({32 {pick_cache}} & i_data_wb_dat);
+	assign wb_data1 = ((({32 {!w[507]}} & w[60+:32]) | ({32 {w[507] && saved_word}} & saved_load)) | ({32 {w[507] && pick_reply}} & late_dat)) | ({32 {w[507] && pick_cache}} & i_data_wb_dat);
+	always @(posedge i_clk)
+		if (!i_reset && w[513])
+			;
 	always @(posedge i_clk)
 		if (((((!i_reset && wb_complete) && w[507]) && !w[506]) && (w[92+:6] == 15)) && !wb_exception)
 			;
@@ -2440,7 +2447,6 @@ module arm925t_core (
 		wb_tag0 = (w[26] ? w[92+:6] : 6'd16);
 		wb_data0 = w[28+:32];
 		wb_tag1 = w[98+:6];
-		wb_data1 = w[60+:32];
 		wb_pair = w[27];
 		psr_mask = {{8 {w[454]}}, {8 {w[453]}}, {8 {w[452]}}, {8 {w[451]}}} & 32'hf00000ff;
 		if (!w[457]) begin
@@ -2453,7 +2459,6 @@ module arm925t_core (
 			wb_data0 = w[60+:32];
 			wb_pair = !w[506] || (w[8-:4] == SWP);
 			wb_tag1 = w[92+:6];
-			wb_data1 = load_data;
 			if ((((w[8-:4] == BLOCK) && w[457]) && w[455]) && (w[92+:6] == 15))
 				wb_flags = w[238-:32] & 32'hf00000ff;
 		end
@@ -4604,9 +4609,16 @@ module arm925t_dcache_fsm (
 		if (critical_take)
 			reg_dat_ff <= ld_transform(i_wb_dat, ldfmt);
 	end
+	reg [31:0] unc_raw;
+	always @(posedge i_clk) begin
+		if (state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err))
+			unc_raw <= i_wb_dat;
+		if (!i_reset && state_ff[UNC_DONE])
+			;
+	end
 	always @(posedge i_clk)
 		if (state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err)) begin
-			unc_dat_ff <= i_wb_dat;
+			unc_dat_ff <= ld_transform(i_wb_dat, ldfmt);
 			unc_err_ff <= i_wb_err;
 		end
 	always @(posedge i_clk)
@@ -4871,10 +4883,7 @@ module arm925t_dcache_fsm (
 		o_far = 0;
 		o_cache_inv_done = 0;
 		o_cache_clean_done = 0;
-		if (state_ff[UNC_DONE])
-			o_dat = ld_transform(unc_dat_ff, ldfmt);
-		else
-			o_dat = i_cache_word;
+		o_dat = (state_ff[UNC_DONE] ? unc_dat_ff : i_cache_word);
 		case (1'd1)
 			state_ff[IDLE]: begin
 				kill_bus_payload;
@@ -15185,7 +15194,6 @@ module arm925t_writeback (
 					rf_index1 = i_copro_reg_wr_index;
 					rf_index2 = PHY_RAZ_REGISTER;
 					rf_data1 = i_copro_reg_wr_data;
-					rf_data2 = 0;
 				end
 				if (|i_rf_class) begin
 					rf_data2 = cpsr_ff;

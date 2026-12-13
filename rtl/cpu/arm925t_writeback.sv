@@ -129,7 +129,9 @@ if (1) begin : g_rf_select
         rf_data1=i_wr_data;rf_data2=i_wr_data_1;
         if(i_copro_reg_en)begin
             rf_index1=i_copro_reg_wr_index;rf_index2=6'(PHY_RAZ_REGISTER);
-            rf_data1=i_copro_reg_wr_data;rf_data2=0;
+            // The coprocessor disables the second write with RAZ.
+            // Only an exception needs to override its data.
+            rf_data1=i_copro_reg_wr_data;
         end
         if(|i_rf_class)begin
             rf_data2=cpsr_ff;

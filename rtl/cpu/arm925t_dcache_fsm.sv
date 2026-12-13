@@ -422,11 +422,25 @@ begin
         end
 end
 
+// synthesis translate_off
+logic [31:0] unc_raw;
+always_ff @(posedge i_clk)begin
+        if(state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err))
+                unc_raw <= i_wb_dat;
+        if(!i_reset && state_ff[UNC_DONE])
+                assert (o_dat == ld_transform(unc_raw, ldfmt))
+                    else $fatal(1,"Uncached return lost its load format");
+end
+// synthesis translate_on
+
 always_ff @ ( posedge i_clk )
 begin
         if ( state_ff[UNCACHEABLE] && (i_wb_ack || i_wb_err) )
         begin
-                unc_dat_ff <= i_wb_dat;
+                // The format has been stable since IDLE. Finish the
+                // extension or unaligned rotation on the response edge
+                // so W sees a registered word on both read paths.
+                unc_dat_ff <= ld_transform(i_wb_dat, ldfmt);
                 unc_err_ff <= i_wb_err;
         end
 end
@@ -787,23 +801,8 @@ begin:next_state_logic
         // ======================================================
 
         //
-        // ARM925T: the load's data goes out formatted (rotated, sign or
-        // zero extended; ld_transform, the memory stage's transform), each
-        // way's word in parallel with the tag compares and the uncached
-        // data from its register, so that the hit chooses a finished
-        // value and the memory stage registers it as it is. The live
-        // format for a hit,
-        // the latched one for the uncached access that began in IDLE.
-        //
-        if(state_ff[UNC_DONE])
-        begin
-            o_dat = ld_transform(unc_dat_ff, ldfmt);
-        end
-        else
-        begin
-            // The tag RAM's short response is already the formatted word.
-            o_dat = i_cache_word;
-        end
+        // Both paths already hold the formatted word.
+        o_dat = state_ff[UNC_DONE] ? unc_dat_ff : i_cache_word;
 
         // ====================================================
         // FSM Code Section

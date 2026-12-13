@@ -954,7 +954,27 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // the destination. No permission or way selection feeds a PC
     // comparison or chooses whether W can advance on the first hit.
     assign defer_load=request_done&&!retry&&!resp_err&&!w.store&&(w.dest[0]==15||w.kind==SWP);
-    assign load_data=(memory_state==LOAD_RETURN||swap_write)?saved_load:resp_dat;
+    // Resolve the source for the second RF port while the cache picks
+    // its way. A saved load covers both the deferred PC and SWP cases.
+    // A registered reply takes priority over a live one.
+    wire saved_word=memory_state==LOAD_RETURN||swap_write;
+    wire pick_reply=late_done&&!saved_word;
+    wire pick_cache=!late_done&&!saved_word;
+    assign load_data=({32{saved_word}}&saved_load) |
+                     ({32{pick_reply}}&late_dat) |
+                     ({32{pick_cache}}&i_data_wb_dat);
+    assign wb_data1=({32{!w.memory}}&w.result[1]) |
+                    ({32{w.memory&&saved_word}}&saved_load) |
+                    ({32{w.memory&&pick_reply}}&late_dat) |
+                    ({32{w.memory&&pick_cache}}&i_data_wb_dat);
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&w.valid)begin
+        assert(load_data==(saved_word?saved_load:resp_dat))
+            else $fatal(1,"Inconsistent load data");
+        assert(wb_data1==(w.memory?load_data:w.result[1]))
+            else $fatal(1,"Inconsistent RF port B data");
+    end
+    // synthesis translate_on
     // synthesis translate_off
     always @(posedge i_clk)
         if(!i_reset&&wb_complete&&w.memory&&!w.store&&w.dest[0]==15&&!wb_exception)
@@ -1012,12 +1032,12 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         wb_cfail=wb_complete&&!w.pass&&!wb_exception;
         wb_last=w.last&&!wb_restore;
         wb_flags={w.nzcv,w.flags[27:0]};wb_tag0=w.writes[0]?w.dest[0]:6'd16;
-        wb_data0=w.result[0];wb_tag1=w.dest[1];wb_data1=w.result[1];wb_pair=w.writes[1];
+        wb_data0=w.result[0];wb_tag1=w.dest[1];wb_pair=w.writes[1];
         psr_mask={{8{w.ins[19]}},{8{w.ins[18]}},{8{w.ins[17]}},{8{w.ins[16]}}}&32'hf00000ff;
         if(!w.ins[22])begin psr_mask[5]=0;if(w.flags[4:0]==5'h10)psr_mask[27:0]=0;end
         if(w.memory)begin
             wb_tag0=w.writes[1]?w.dest[1]:6'd16;wb_data0=w.result[1];
-            wb_pair=!w.store||w.kind==SWP;wb_tag1=w.dest[0];wb_data1=load_data;
+            wb_pair=!w.store||w.kind==SWP;wb_tag1=w.dest[0];
             if(w.kind==BLOCK&&w.ins[22]&&w.ins[20]&&w.dest[0]==15)wb_flags=w.saved_psr&32'hf00000ff;
         end
         if(w.kind==BX&&w.pass)wb_flags[5]=w.resolved_thumb;
