@@ -9385,7 +9385,6 @@ module arm925t_icache_fsm (
 	i_fill_ok,
 	i_cacheable,
 	i_busy,
-	o_hold,
 	o_idle,
 	o_wb_cyc_ff,
 	o_wb_cyc_nxt,
@@ -9461,7 +9460,6 @@ module arm925t_icache_fsm (
 	input wire i_fill_ok;
 	input wire i_cacheable;
 	input wire i_busy;
-	output reg o_hold;
 	output reg o_idle;
 	output reg o_wb_cyc_ff;
 	output reg o_wb_cyc_nxt;
@@ -9832,6 +9830,11 @@ module arm925t_icache_fsm (
 	(* keep *) wire retry_read = (((idle_response && !i_fault) && i_busy) || (state_ff == CLEAN_SINGLE)) || (((state_ff == FILL_COMPLETE) && !same_fault) && !fill_readable);
 	assign o_ack = (((state_ff == UNC_DONE) || (state_ff == CLEAN_SINGLE)) || (state_ff == FILL_COMPLETE)) || (fetching ? ack_read : idle_response);
 	assign o_err2 = fetching && retry_read;
+	always @(posedge i_clk)
+		if (!i_reset) begin
+			if (((fetching && !o_ack) || (state_ff == UNCACHEABLE_PREPARE)) || (state_ff == UNCACHEABLE))
+				;
+		end
 	function automatic [CACHE_LINE - 1:0] ben_comp;
 		input [$clog2(CACHE_LINE) - 3:0] shift;
 		input [3:0] bv;
@@ -9881,7 +9884,6 @@ module arm925t_icache_fsm (
 		o_cache_tag_wr_en = 0;
 		o_cache_line = 0;
 		o_cache_line_ben = 0;
-		o_hold = 1'd0;
 		o_err = 0;
 		o_address = address;
 		o_cache_way = way;
@@ -9943,14 +9945,11 @@ module arm925t_icache_fsm (
 									state_nxt = FETCH_SINGLE;
 								end
 						endcase
-					else begin
+					else
 						state_nxt = UNCACHEABLE_PREPARE;
-						o_hold = 1'd1;
-					end
 				end
 			end
 			UNCACHEABLE_PREPARE: begin
-				o_hold = 1'd1;
 				state_nxt = UNCACHEABLE;
 				o_wb_stb_nxt = 1'd1;
 				o_wb_cyc_nxt = 1'd1;
@@ -9960,8 +9959,7 @@ module arm925t_icache_fsm (
 				o_wb_sel_nxt = ben;
 				o_wb_cti_nxt = CTI_EOB;
 			end
-			UNCACHEABLE: begin
-				o_hold = 1'd1;
+			UNCACHEABLE:
 				if (i_wb_ack | i_wb_err) begin
 					state_nxt = UNC_DONE;
 					o_wb_cyc_nxt = 0;
@@ -9972,9 +9970,7 @@ module arm925t_icache_fsm (
 					o_wb_sel_nxt = 0;
 					o_wb_cti_nxt = CTI_EOB;
 				end
-			end
 			UNC_DONE: begin
-				o_hold = 1'd0;
 				state_nxt = IDLE;
 				o_err = unc_err_ff;
 				o_fsr[3:0] = TERMINAL_EXCEPTION;
@@ -10108,7 +10104,6 @@ module arm925t_icache_fsm (
 				o_cache_tag_wr_en = 1'sbx;
 				o_cache_line = 1'sbx;
 				o_cache_line_ben = 1'sbx;
-				o_hold = 1'sbx;
 				o_err = 1'sbx;
 				o_address = 1'sbx;
 				o_cache_way = 1'sbx;
@@ -10482,7 +10477,6 @@ module arm925t_icache (
 	reg [2:0] state_ff;
 	reg [2:0] state_nxt;
 	wire [31:0] cache_address;
-	wire hold;
 	wire idle;
 	wire tlb_fill_ok;
 	reg [2:0] wb_err;
@@ -10548,7 +10542,6 @@ module arm925t_icache (
 		.o_dbg_icache(o_dbg_icache[1:0]),
 		.o_address(cache_address),
 		.o_wb_cyc_nxt(wb_cyc[0]),
-		.o_hold(hold),
 		.o_wb_cyc_ff(),
 		.o_wb_stb_ff(),
 		.o_wb_adr_ff(),
@@ -10607,7 +10600,7 @@ module arm925t_icache (
 		.o_cache_victim(),
 		.o_cache_way(raw_cache_way),
 		.i_cache_way(cf_cache_way),
-		.i_hold(hold || i_stall),
+		.i_hold(i_stall),
 		.i_cache_en(i_cache_en),
 		.i_cache_line(cf_cache_line),
 		.o_cache_line(raw_cache_line),
@@ -10652,7 +10645,7 @@ module arm925t_icache (
 	generate
 		if (1) begin : g_short_response
 			always @(posedge i_clk)
-				if (!hold && !i_stall) begin
+				if (!i_stall) begin
 					tr_cache_line <= raw_cache_line;
 					tr_cache_words <= raw_cache_words;
 					tr_cache_word_sel <= raw_cache_word_sel;
@@ -10683,7 +10676,7 @@ module arm925t_icache (
 		.i_access_done(((o_ack && (i_rd || i_wr)) && !o_err2) && !i_stall),
 		.i_wr_check(i_wr_check),
 		.i_rd_check(i_rd_check),
-		.i_hold(hold || i_stall),
+		.i_hold(i_stall),
 		.i_cpsr(i_cpsr),
 		.i_sr(i_sr),
 		.i_dac_reg(i_dac_reg),

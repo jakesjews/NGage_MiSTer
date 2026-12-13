@@ -111,7 +111,6 @@ input   logic    [31:0]            i_far,
 input   logic                      i_fault, i_fill_ok,
 input   logic                      i_cacheable,
 input   logic                      i_busy,
-output  logic                      o_hold,
 
 // Cache state
 output  logic                      o_idle,
@@ -435,6 +434,17 @@ assign o_ack = state_ff == UNC_DONE || state_ff == CLEAN_SINGLE || state_ff == F
                (fetching ? ack_read : idle_response);
 assign o_err2 = fetching && retry_read;
 
+// F2 holds the RAM and translation lookup until ACK, including
+// when a redirect has killed an outstanding uncached access.
+// The uncached state decode need not drive a second RAM enable.
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset) begin
+        if ((fetching && !o_ack) || state_ff == UNCACHEABLE_PREPARE ||
+            state_ff == UNCACHEABLE)
+                assert (i_stall) else $fatal(1,"F2 advanced before I-cache ACK");
+end
+// synthesis translate_on
+
 always_comb
 begin:blk1
 
@@ -474,7 +484,6 @@ begin:blk1
         o_cache_tag_wr_en       = 0;
         o_cache_line            = 0;
         o_cache_line_ben        = 0;
-        o_hold                  = 1'd0;
         o_err                   = 0;
         o_address               = address;
         o_cache_way             = way;
@@ -596,7 +605,6 @@ begin:blk1
                                 // the I-cache is off. Faults and walks have
                                 // already been handled above.
                                 state_nxt = UNCACHEABLE_PREPARE;
-                                o_hold    = 1'd1;
                         end
                 end
 
@@ -604,7 +612,6 @@ begin:blk1
 
         UNCACHEABLE_PREPARE:
         begin
-                o_hold          = 1'd1;
                 state_nxt       = UNCACHEABLE;
                 o_wb_stb_nxt    = 1'd1;
                 o_wb_cyc_nxt    = 1'd1;
@@ -618,7 +625,6 @@ begin:blk1
         UNCACHEABLE:
         // Uncacheable reads and writes definitely go through this.
         begin
-                o_hold = 1'd1;
 
                 if ( i_wb_ack | i_wb_err )
                 begin
@@ -631,7 +637,6 @@ begin:blk1
 
         UNC_DONE: // ARM925T
         begin
-                o_hold          = 1'd0;
                 state_nxt       = IDLE;
                 o_err           = unc_err_ff;
                 o_fsr[3:0]      = TERMINAL_EXCEPTION;
@@ -801,7 +806,6 @@ begin:blk1
                 o_cache_tag_wr_en       = 'x;
                 o_cache_line            = 'x;
                 o_cache_line_ben        = 'x;
-                o_hold                  = 'x;
                 o_err                   = 'x;
                 o_address               = 'x;
                 o_cache_way             = 'x;

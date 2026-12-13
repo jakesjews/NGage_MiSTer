@@ -150,7 +150,6 @@ logic                            tr_cache_inv_done, tr_cache_clean_done;
 logic [2:0]                      wb_ack;
 logic [2:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
-logic                            hold;
 logic                            idle, tlb_fill_ok;
 logic [2:0]                      wb_err;
 logic                            unused;
@@ -218,7 +217,6 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .o_dbg_icache           (o_dbg_icache[1:0]),
         .o_address              (cache_address),
         .o_wb_cyc_nxt           (wb_cyc[0]),
-        .o_hold                 (hold),
 
         /* verilator lint_off PINCONNECTEMPTY */
         .o_wb_cyc_ff            (),
@@ -284,7 +282,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         /* verilator lint_on PINCONNECTEMPTY */
         .o_cache_way            (raw_cache_way),
         .i_cache_way            (cf_cache_way),
-        .i_hold                 (hold || i_stall),
+        .i_hold                 (i_stall),
         .i_cache_en             (i_cache_en),
         .i_cache_line           (cf_cache_line),
         .o_cache_line           (raw_cache_line),
@@ -339,7 +337,7 @@ assign o_hit = idle && i_cache_en && tlb_cacheable &&
                tr_cache_hit && !tlb_busy && !tlb_fault;
 generate if (1) begin : g_short_response
     always_ff @(posedge i_clk) begin
-        if (!hold && !i_stall) begin
+        if (!i_stall) begin
             tr_cache_line <= raw_cache_line;
             tr_cache_words <= raw_cache_words;
             tr_cache_word_sel <= raw_cache_word_sel;
@@ -374,7 +372,7 @@ u_tlb (
         .i_access_done  (o_ack && (i_rd || i_wr) && !o_err2 && !i_stall),
         .i_wr_check     (i_wr_check),
         .i_rd_check     (i_rd_check),
-        .i_hold         (hold || i_stall),
+        .i_hold         (i_stall),
         .i_cpsr         (i_cpsr),
         .i_sr           (i_sr),
         .i_dac_reg      (i_dac_reg),
