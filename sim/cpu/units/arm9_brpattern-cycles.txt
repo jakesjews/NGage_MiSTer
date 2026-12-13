@@ -7,7 +7,9 @@ always 264
 alternate 328
 pairs 328
 two_of_three 488
-three_of_four 392
+# A read during BTB training sees the pre-update direction.
+# This pattern saves one cycle per iteration on both visits.
+three_of_four 328
 word 328
 random 776
 random_ref 776

@@ -45,9 +45,7 @@ module arm925t_ram_nopipe #(
 
         // Read address and data.
         input logic [$clog2(DEPTH)-1:0]      i_rd_addr,
-        output logic [WIDTH-1:0]             o_rd_data,
-        output logic [WIDTH-1:0]             o_fwd_data,
-        output logic                         o_forward
+        output logic [WIDTH-1:0]             o_rd_data
 );
 
 /////////////////////////////////
@@ -64,37 +62,10 @@ initial for (int i=0; i<DEPTH; i++) mem[i] = {WIDTH{1'b0}};
 always_ff @ (posedge i_clk) if ( i_rd_en ) mem_rd_data <= mem [ i_rd_addr ];
 always_ff @ (posedge i_clk) if ( i_wr_en ) mem [ i_wr_addr ] <= i_wr_data;
 
-/////////////////////////////////
-// Steering logic.
-/////////////////////////////////
-
-(* dont_retime *) logic [WIDTH-1:0] buffer_ff;
-(* dont_retime *) logic hazard_ff;
-logic             concurrent_access;
-
-assign concurrent_access = i_wr_en & i_rd_en;
-
-// ARM925T: the read holds while i_rd_en is low (the predictor keeps an entry
-// stable across a held fetch, including a write-first collision), and the
-// collision is a compare of registered addresses on the response side, which
-// keeps a late read address out of a compare before the edge.
-(* dont_retime *) logic [$clog2(DEPTH)-1:0] rd_addr_ff, wr_addr_ff;
-(* dont_retime *) logic concurrent_ff;
-always_ff @(posedge i_clk) begin
-        if (i_rd_en) begin
-                rd_addr_ff <= i_rd_addr;
-                wr_addr_ff <= i_wr_addr;
-                concurrent_ff <= concurrent_access;
-                buffer_ff <= i_wr_data;
-        end
-end
-assign hazard_ff = concurrent_ff && rd_addr_ff == wr_addr_ff;
-
-// Expose both candidates. The predictor can compare each tag
-// independently while the collision comparison is in progress.
+// A lookup and update of the same slot take a snapshot of the
+// previous entry. Training is visible from the next lookup. This
+// keeps the address comparison and data bypass off the RAM output.
 assign o_rd_data = mem_rd_data;
-assign o_fwd_data = buffer_ff;
-assign o_forward = hazard_ff;
 
 endmodule
 

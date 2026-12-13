@@ -50,8 +50,7 @@ module arm925t_predict #(
         logic [31:0] target; // bit 0 is target instruction state
         logic [1:0] state, kind;
     } entry_t;
-    entry_t write_entry, read_entry, stored_entry, forwarded_entry;
-    logic forward;
+    entry_t write_entry, read_entry;
     // The table starts with stamp zero everywhere. Advance once per
     // reset or clear. Before reusing a stamp, clear one entry per clock.
     // During that sweep fetch can still run, with every lookup a miss.
@@ -104,7 +103,7 @@ module arm925t_predict #(
     arm925t_ram_nopipe #(.WIDTH($bits(entry_t)), .DEPTH(ENTRIES)) u_entries (
         .i_clk(i_clk), .i_wr_en(sweeping || write_enable), .i_rd_en(i_lookup),
         .i_wr_data(sweeping ? {$bits(entry_t){1'b0}} : write_entry), .i_wr_addr(sweeping ? cursor : wr_index), .i_rd_addr(rd_index),
-        .o_rd_data(stored_entry), .o_fwd_data(forwarded_entry), .o_forward(forward)
+        .o_rd_data(read_entry)
     );
     logic read_valid;
     always_ff @(posedge i_clk) begin
@@ -115,16 +114,11 @@ module arm925t_predict #(
         if (i_reset || i_clear) read_valid <= 0;
         else if (i_lookup) read_valid <= !sweeping;
     end
-    // Check the stored and forwarded tags in parallel. A same-edge
-    // write replaces the stored entry even when its tag does not match.
-    (* keep *) wire stored_hit = read_valid && stored_entry.stamp == stamp &&
-        stored_entry.tag == read_pc[31:INDEX_W+1] && stored_entry.thumb == read_thumb;
-    (* keep *) wire forwarded_hit = read_valid && forwarded_entry.stamp == stamp &&
-        forwarded_entry.tag == read_pc[31:INDEX_W+1] && forwarded_entry.thumb == read_thumb;
-    assign read_entry = forward ? forwarded_entry : stored_entry;
-    assign o_hit = forward ? forwarded_hit : stored_hit;
-    assign o_taken = forward ? forwarded_hit && forwarded_entry.state[1] :
-                              stored_hit && stored_entry.state[1];
+    // Read before training. A collision may cost a prediction but
+    // the tag, direction, kind and target always come from one entry.
+    assign o_hit = read_valid && read_entry.stamp == stamp &&
+        read_entry.tag == read_pc[31:INDEX_W+1] && read_entry.thumb == read_thumb;
+    assign o_taken = o_hit && read_entry.state[1];
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
     // Compute the speculative pop independently of a repair. In the

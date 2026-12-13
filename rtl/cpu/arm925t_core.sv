@@ -467,6 +467,17 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic w_exception,w_serial,request,request_done,retry,defer_load,done;
     /* verilator lint_off UNUSEDSIGNAL */
     /* verilator lint_on UNUSEDSIGNAL */
+    // ARMv4 indirect call: MOV LR, PC followed by LDR PC, [...].
+    // The MOV contributes PC+8, the address after the load. Remember
+    // it across stalls so the load's BTB entry pushes the same address
+    // that a direct call would. This hint never chooses a retired PC.
+    logic link_written;
+    wire load_call = link_written && w.kind==MEM && w.memory && !w.store &&
+                     w.dest[0]==15 && !w.thumb;
+    always_ff @(posedge i_clk) begin
+        if (i_reset || wb_flush) link_written <= 0;
+        else if (wb_complete) link_written <= !w.thumb && w.pass && w.ins[27:0]==28'h1a0e00f;
+    end
     logic backend_ready,wb_restore,return_event,return_thumb,return_kind;
     logic fill_was_busy;
     // A fill's end leaves W's response from before the installation, and W
@@ -919,7 +930,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             wb_repair_pointer<=w.ras_pointer;wb_repair_count<=w.ras_count;
             wb_repair_link<={w.next_pc[31:1],w.thumb};
             wb_repair_action<=wb_exception||!w.pass?2'd0:
-                (w.kind==BR&&w.ins[24])||w.kind==SUFFIX?2'd1:
+                (w.kind==BR&&w.ins[24])||w.kind==SUFFIX||load_call?2'd1:
                 return_event&&return_kind?2'd2:2'd0;
             wb_thumb<=wb_exception?1'b0:cpsr_next[5];
             wb_target<=wb_dabt?vector_base+16:wb_fiq?vector_base+28:wb_irq?vector_base+24:
@@ -930,7 +941,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             w_train<=wb_complete&&return_event&&!wb_exception&&(!return_kind||w.ras_count!=0);
             w_train_pc<=w.pc;w_train_target<={return_target[31:1],return_thumb};
             w_train_thumb<=w.thumb;w_train_hit<=w.pred_hit;w_train_state<=w.pred_state;
-            w_train_kind<=return_kind?2'd2:2'd0;
+            w_train_kind<=load_call?2'd1:return_kind?2'd2:2'd0;
             if(cp_request&&!cp_seen)begin cp_seen<=1;cp_flags<=w.flags[31:28];end
             if(cp_request&&copro_reg_en&&copro_reg_wr_index==15)cp_flags<=copro_reg_wr_data[31:28];
             if(cp_request&&copro_done)cp_finished<=1;

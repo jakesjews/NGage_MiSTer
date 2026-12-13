@@ -169,8 +169,17 @@ queue between F2 and D1. The index XORs PC[12:1] with PC[24:13].
 A hit checks the rest of the PC, the ARM or Thumb state and an eight-bit
 generation. Clearing the predictor advances the generation. When it
 wraps, the predictor misses while it clears the table one entry per
-clock. A correctly predicted branch loses no fetch slot. CP15 operations
-run in order while the pipeline waits.
+clock. When training and lookup address the same entry, the read sees
+the old entry. The next lookup sees the update. A correctly predicted
+branch loses no fetch slot.
+
+The ARM sequence `MOV LR, PC` followed by `LDR PC, [...]` calls through
+a table. The predictor learns to push the address after the load,
+which is the PC + 8 written by the MOV. A nested call can then return
+without consuming the outer caller's link. The load result still decides
+the actual target. See `arm9_indirect.S` for a nested dispatch loop.
+
+CP15 operations run in order while the pipeline waits.
 
 A conditional LDM or STM still issues its first transfer for the normal
 condition, fault and interrupt checks. Decode can stop walking the list

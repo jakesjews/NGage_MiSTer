@@ -1968,6 +1968,13 @@ module arm925t_core (
 	wire request_done;
 	wire retry;
 	wire defer_load;
+	reg link_written;
+	wire load_call = ((((link_written && (w[8-:4] == MEM)) && w[535]) && !w[534]) && (w[92+:6] == 15)) && !w[539];
+	always @(posedge i_clk)
+		if (i_reset || wb_flush)
+			link_written <= 0;
+		else if (wb_complete)
+			link_written <= (!w[539] && w[540]) && (w[490:463] == 28'h1a0e00f);
 	wire backend_ready;
 	wire wb_restore;
 	reg return_event;
@@ -2507,7 +2514,7 @@ module arm925t_core (
 			wb_repair_pointer <= w[15-:3];
 			wb_repair_count <= w[12-:4];
 			wb_repair_link <= {w[206:176], w[539]};
-			wb_repair_action <= (wb_exception || !w[540] ? 2'd0 : (((w[8-:4] == BR) && w[487]) || (w[8-:4] == SUFFIX) ? 2'd1 : (return_event && return_kind ? 2'd2 : 2'd0)));
+			wb_repair_action <= (wb_exception || !w[540] ? 2'd0 : ((((w[8-:4] == BR) && w[487]) || (w[8-:4] == SUFFIX)) || load_call ? 2'd1 : (return_event && return_kind ? 2'd2 : 2'd0)));
 			wb_thumb <= (wb_exception ? 1'b0 : cpsr_next[5]);
 			wb_target <= (wb_dabt ? vector_base + 16 : (wb_fiq ? vector_base + 28 : (wb_irq ? vector_base + 24 : (wb_pabt ? vector_base + 12 : (wb_swi ? vector_base + 8 : (wb_und ? vector_base + 4 : (return_event ? return_target : w[206-:32])))))));
 			w_train <= ((wb_complete && return_event) && !wb_exception) && (!return_kind || (w[12-:4] != 0));
@@ -2516,7 +2523,7 @@ module arm925t_core (
 			w_train_thumb <= w[539];
 			w_train_hit <= w[4];
 			w_train_state <= w[3-:2];
-			w_train_kind <= (return_kind ? 2'd2 : 2'd0);
+			w_train_kind <= (load_call ? 2'd1 : (return_kind ? 2'd2 : 2'd0));
 			if (cp_request && !cp_seen) begin
 				cp_seen <= 1;
 				cp_flags <= w[462:459];
@@ -10928,9 +10935,6 @@ module arm925t_predict (
 	localparam [1:0] RETURN = 2;
 	reg [(8 + TAG_W) + 36:0] write_entry;
 	wire [(8 + TAG_W) + 36:0] read_entry;
-	wire [(8 + TAG_W) + 36:0] stored_entry;
-	wire [(8 + TAG_W) + 36:0] forwarded_entry;
-	wire forward;
 	reg [7:0] stamp;
 	reg resetting;
 	reg [INDEX_W - 1:0] cursor;
@@ -10990,9 +10994,7 @@ module arm925t_predict (
 		.i_wr_data((sweeping ? {(((8 + TAG_W) + 36) >= 0 ? (8 + TAG_W) + 37 : 1 - ((8 + TAG_W) + 36)) {1'b0}} : write_entry)),
 		.i_wr_addr((sweeping ? cursor : wr_index)),
 		.i_rd_addr(rd_index),
-		.o_rd_data(stored_entry),
-		.o_fwd_data(forwarded_entry),
-		.o_forward(forward)
+		.o_rd_data(read_entry)
 	);
 	reg read_valid;
 	always @(posedge i_clk) begin
@@ -11005,11 +11007,8 @@ module arm925t_predict (
 		else if (i_lookup)
 			read_valid <= !sweeping;
 	end
-	(* keep *) wire stored_hit = ((read_valid && (stored_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (stored_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (stored_entry[36] == read_thumb);
-	(* keep *) wire forwarded_hit = ((read_valid && (forwarded_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (forwarded_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (forwarded_entry[36] == read_thumb);
-	assign read_entry = (forward ? forwarded_entry : stored_entry);
-	assign o_hit = (forward ? forwarded_hit : stored_hit);
-	assign o_taken = (forward ? forwarded_hit && forwarded_entry[3] : stored_hit && stored_entry[3]);
+	assign o_hit = ((read_valid && (read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
+	assign o_taken = o_hit && read_entry[3];
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
 	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
 	wire [7:0] at_current = 8'b00000001 << pointer;
@@ -11113,9 +11112,7 @@ module arm925t_ram_nopipe (
 	i_wr_data,
 	i_wr_addr,
 	i_rd_addr,
-	o_rd_data,
-	o_fwd_data,
-	o_forward
+	o_rd_data
 );
 	parameter [31:0] WIDTH = 32'd60;
 	parameter [31:0] DEPTH = 32'd256;
@@ -11126,8 +11123,6 @@ module arm925t_ram_nopipe (
 	input wire [$clog2(DEPTH) - 1:0] i_wr_addr;
 	input wire [$clog2(DEPTH) - 1:0] i_rd_addr;
 	output wire [WIDTH - 1:0] o_rd_data;
-	output wire [WIDTH - 1:0] o_fwd_data;
-	output wire o_forward;
 	reg [WIDTH - 1:0] mem [DEPTH - 1:0];
 	initial begin : sv2v_autoblock_1
 		reg signed [31:0] i;
@@ -11141,24 +11136,7 @@ module arm925t_ram_nopipe (
 	always @(posedge i_clk)
 		if (i_wr_en)
 			mem[i_wr_addr] <= i_wr_data;
-	(* dont_retime *) reg [WIDTH - 1:0] buffer_ff;
-	(* dont_retime *) wire hazard_ff;
-	wire concurrent_access;
-	assign concurrent_access = i_wr_en & i_rd_en;
-	(* dont_retime *) reg [$clog2(DEPTH) - 1:0] rd_addr_ff;
-	(* dont_retime *) reg [$clog2(DEPTH) - 1:0] wr_addr_ff;
-	(* dont_retime *) reg concurrent_ff;
-	always @(posedge i_clk)
-		if (i_rd_en) begin
-			rd_addr_ff <= i_rd_addr;
-			wr_addr_ff <= i_wr_addr;
-			concurrent_ff <= concurrent_access;
-			buffer_ff <= i_wr_data;
-		end
-	assign hazard_ff = concurrent_ff && (rd_addr_ff == wr_addr_ff);
 	assign o_rd_data = mem_rd_data;
-	assign o_fwd_data = buffer_ff;
-	assign o_forward = hazard_ff;
 endmodule
 module arm925t_ram (
 	i_clk,

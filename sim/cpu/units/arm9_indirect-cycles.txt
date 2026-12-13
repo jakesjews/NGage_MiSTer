@@ -1,0 +1,2 @@
+# 64 table calls and both returns, after warm-up.
+indirect 840

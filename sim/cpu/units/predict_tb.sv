@@ -58,12 +58,14 @@ module predict_tb;
         lookup(32'h100); check(o_hit && o_taken && o_target==32'h180 && o_state==2,"one-edge lookup");
         lookup(32'h4104); check(!o_hit,"full source tag rejects index alias");
         lookup(32'h100,1); check(!o_hit,"source instruction state is tagged");
-        // Same-edge write-first read must survive a disabled read clock.
+        // A collision reads the old target. A held read keeps that snapshot.
         i_pc=32'h100; i_thumb=0; i_lookup=1;
         i_update=1; i_update_pc=32'h100; i_update_target=32'h1c0;
         tick(); i_lookup=0; i_update=0;
-        check(o_taken && o_target==32'h1c0,"same-edge write-first");
-        repeat(5) begin tick(); check(o_taken && o_target==32'h1c0,"collision output holds"); end
+        check(o_taken && o_target==32'h180,"same-edge read before update");
+        repeat(5) begin tick(); check(o_taken && o_target==32'h180,"collision output holds"); end
+        lookup(32'h100);
+        check(o_taken && o_target==32'h1c0,"next lookup sees training");
         train(32'h4104,32'h400);
         check(o_taken && o_target==32'h1c0,"held output unaffected by later alias write");
         lookup(32'h100); check(!o_hit,"replacement observed on next lookup");
