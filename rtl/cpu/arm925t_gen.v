@@ -2218,7 +2218,7 @@ module arm925t_core (
 		if (_sv2v_0)
 			;
 		next_check_record = (((memory_state_next == 4'd1) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8) ? w_next : m_next);
-		next_check_enable = ((((memory_state_next == 4'd0) || (memory_state_next == 4'd1)) || (memory_state_next == 4'd3)) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8);
+		next_check_enable = ((((memory_state_next == 4'd0) || ((memory_state_next == 4'd1) && (memory_state != 4'd0))) || (memory_state_next == 4'd3)) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8);
 	end
 	always @(posedge i_clk)
 		if (i_reset) begin

@@ -150,6 +150,16 @@ module tb_cpu #(
 	// it was decided on the check address registered with o_walk.
 	`define TLBD dut.u_top.u_data_cache.u_tlb
 	`define TLBI dut.u_top.u_code_cache.u_tlb
+	// The D-TLB reads through a hold. Every enabled check must
+	// have launched its own index on the preceding edge, including
+	// the first stall, refill replay and a pending late response.
+	logic [31:0] d_lookup_va;
+	always @(posedge clk) begin
+		d_lookup_va <= `TLBD.i_address_nxt;
+		if (!reset && (`TLBD.i_rd_check || `TLBD.i_wr_check))
+			assert (d_lookup_va == `TLBD.i_address_check)
+				else $fatal(1,"D-TLB check and RAM lookup disagree");
+	end
 	logic [31:0] dwalk_miss_va = 0, iwalk_miss_va = 0;
 	always @(posedge clk) begin
 		if (`TLBD.u_tlb_check.i_clkena) dwalk_miss_va <= `TLBD.u_tlb_check.i_va;

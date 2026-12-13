@@ -715,7 +715,13 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // lookup ownership transitions. FCSE was applied when A entered M.
     always_comb begin
         next_check_record=(memory_state_next==HOLD||memory_state_next==RETRY1||memory_state_next==SWAP1)?w_next:m_next;
-        next_check_enable=memory_state_next==RUN||memory_state_next==HOLD||memory_state_next==RELOAD1||memory_state_next==RETRY1||memory_state_next==SWAP1;
+        // RUN has already sent A's index to the synchronous RAMs.
+        // On a stall the next check record is W instead. Its original
+        // response is still live or has been saved. Checking W again
+        // against A's row can start a spurious data translation walk.
+        next_check_enable=memory_state_next==RUN||
+            (memory_state_next==HOLD&&memory_state!=RUN)||
+            memory_state_next==RELOAD1||memory_state_next==RETRY1||memory_state_next==SWAP1;
     end
     always_ff @(posedge i_clk) begin
         if(i_reset)begin check_ff<='0;request_live<=0;end
