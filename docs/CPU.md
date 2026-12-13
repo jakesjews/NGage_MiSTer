@@ -111,7 +111,9 @@ Ports:
 - `irq`, `fiq`: level-sensitive, active high (the inverse of nIRQ/nFIQ).
   They pass a two-flop synchroniser (`arm925t_sync2`).
 - `bus_req`, `bus_we`, `bus_addr[31:0]`, `bus_be[3:0]`, `bus_wdata[31:0]`,
-  `bus_burst`: the request, straight from flip-flops.
+  `bus_burst`, `bus_bte[1:0]`. The arbiter registers the address and control
+  and selects registered write data. It takes a clock to launch a new
+  cache request. The arbiter advances a burst locally on each response.
 - `bus_rdata[31:0]`, `bus_ack`, `bus_err`: the response.
 
 Bus protocol:
@@ -123,14 +125,17 @@ Bus protocol:
 - `bus_addr` is a byte address with bits 1:0 zero. `bus_be` selects the
   bytes (`bus_be[0]` = bits 7:0) for writes and for uncached reads; reads
   return the whole word.
-- `bus_burst = 1` marks a beat of a cache-line burst that is followed by
-  the next word. Line fills and write-backs are `CACHE_LINE / 4` beats from
-  the line's first word, with `bus_burst` high on all but the last. Uncached
-  accesses, table walks and fetches with the I-cache off are single beats.
-- `bus_err` ends the request with an external abort: a data abort for a
-  data access or a table walk, a prefetch abort for a fetch.
-- On the core's Wishbone port (the memory system): `wb_cyc = wb_stb =
-  bus_req`, `wb_cti = bus_burst ? 3'b010 : 3'b111`, `wb_bte = 2'b00`.
+- `bus_burst = 1` promises another beat of the same cache line.
+  A burst transfers `CACHE_LINE / 4` words. A 16-byte I-cache or D-cache
+  fill can start with the requested word and wrap within the line
+  (`bus_bte = 01`). Linear transfers (`bus_bte = 00`) include write-backs
+  starting at word zero. Uncached accesses, table walks and fetches with
+  the I-cache off use single beats.
+- `bus_err` completes the beat. Uncached data accesses and table walks
+  can raise a data abort and fetches can raise a prefetch abort. A
+  cacheable D-cache fill takes the data without a data abort.
+- On Wishbone, `wb_cyc = wb_stb = bus_req`,
+  `wb_cti = bus_burst ? 3'b010 : 3'b111` and `wb_bte = bus_bte`.
 
 ## In the core
 
