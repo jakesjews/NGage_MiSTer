@@ -111,10 +111,11 @@ def table(folder, artifacts=None, run_url=''):
     if timed:
         worse = {r['seed']: min(r['setup_s100'], r['setup_sm40']) for r in timed}
         best = max(worse, key=worse.get)
-        met = sum(worse[r['seed']] >= 0 and r.get('hold', 0) >= 0 for r in timed)
+        checks = ('setup_s100', 'setup_sm40', 'setup_f100', 'setup_fm40', 'hold', 'recovery', 'removal')
+        met = sum(all(r.get(key, -1) >= 0 for key in checks) for r in timed)
         print(f'Worse slow corner: {statistics.mean(worse.values()):.3f} ns on average, '
               f'best {worse[best]:.3f} ns (seed {best}). '
-              f'104 MHz met by {met} of {len(rows)} builds.')
+              f'All timing checks passed in {met} of {len(rows)} builds.')
         print()
     print('Slack in ns; failing endpoints and total negative slack at slow 100C. '
           "A seed's figures hold for one version date (rtl/version.vh): builds with the same date compare, whatever day they ran. "

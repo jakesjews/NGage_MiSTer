@@ -150,8 +150,8 @@ $(BUILD)/intc/Vupp_intc: $(ROOT)/rtl/upp/upp_intc.sv $(ROOT)/sim/harness/intc_ma
 intc: $(BUILD)/intc/Vupp_intc
 	$< $(RUNFLAGS) --seed $(SEED)
 
-$(BUILD)/timers/Vupp_timers: $(ROOT)/rtl/upp/upp_timers.sv $(ROOT)/sim/harness/timers_main.cpp $(ROOT)/sim/harness/common.h
-	mkdir -p $(BUILD)/timers && $(VERILATOR) $(VFLAGS) --top-module upp_timers --Mdir $(BUILD)/timers -o Vupp_timers \
+$(BUILD)/timers/Vupp_timers: Makefile $(ROOT)/rtl/upp/upp_timers.sv $(ROOT)/sim/harness/timers_main.cpp $(ROOT)/sim/harness/common.h
+	mkdir -p $(BUILD)/timers && $(VERILATOR) $(VFLAGS) -GSYS_DIV=14 --top-module upp_timers --Mdir $(BUILD)/timers -o Vupp_timers \
 		$(ROOT)/rtl/upp/upp_timers.sv $(ROOT)/sim/harness/timers_main.cpp
 timers: $(BUILD)/timers/Vupp_timers
 	$< $(RUNFLAGS) --seed $(SEED)

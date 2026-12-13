@@ -61,7 +61,7 @@ struct Bench {
 	uint8_t *ddr;                    // the flash windows in dm
 	uint64_t ddr_writes = 0;
 	bool ddr_stray = false;
-	SdramChip chip{9};
+	SdramChip chip{9, SdramTiming{1.e9 / sim::core_hz}};
 	// OSD info messages
 	std::vector<int> infos;
 	bool info_prev = false;

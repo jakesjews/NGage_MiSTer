@@ -38,15 +38,15 @@ and is never in the repository.
 The project is an ordinary MiSTer one. Open `NGage.qpf` in Quartus Prime
 17.0.2 (the Lite edition is enough) and compile it, or run
 `quartus_sh --flow compile NGage` in the repository root. The core is
-`output_files/NGage.rbf`. Nothing else is needed: a fresh clone compiled this
-way gives the released file bit for bit, on any day (see below).
+`output_files/NGage.rbf`. The system PLL on this branch runs at
+91 MHz. The video pixel clock remains 6.5 MHz. The QD timers run at
+104/3 MHz and the original N-Gage timers at 26 MHz.
 
-- **The core does not meet its 104 MHz constraint yet.** Quartus finishes the
-  compile without errors and with the critical warning "Timing requirements
-  not met". The released build of 2026-12-08 has a worst setup slack of
-  -1.22 ns with the fitter seed in `NGage.qsf` (`SEED`), the best of a
-  pull request's ten seeds, which gave -1.2 to -2.2 ns. The released core
-  runs on the board.
+- Check every corner in `build/timing-corners.tsv` with
+  `quartus_sta -t tools/report_timing.tcl`. A release candidate needs
+  nonnegative setup, hold, recovery and removal slack at all four corners.
+  The December 8 release ran at 104 MHz and missed setup by 1.22 ns with
+  seed 50. Use the release revision to reproduce that file.
 - A build is reproducible: the same source and seed give the same RBF on
   any day. The menu's version string is the release's date in
   `rtl/version.vh`, set by hand when a release's seeds are swept, and not
@@ -70,8 +70,8 @@ way gives the released file bit for bit, on any day (see below).
   as `7,13,50` in the `seed` field. Each seed gets its own build and artifacts.
   Leaving the field blank runs one build using the seed in the selected
   branch's `NGage.qsf`.
-  A negative setup slack is a warning on the run's page, not a failed job,
-  while the core does not meet 104 MHz. Negative hold, recovery or removal
+  A negative setup slack gets a warning and a `timing-not-met` label
+  on the artifact. Negative hold, recovery or removal
   slack at any analyzed corner fails the job, as a build error does. The
   RBF and available Quartus outputs and reports are uploaded either way.
 - A pull request that changes the design, the timing scripts or the

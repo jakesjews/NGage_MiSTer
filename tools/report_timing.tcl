@@ -10,8 +10,7 @@ report_ucp -file build/unconstrained-paths.rpt
 set summary [open build/timing-corners.tsv w]
 puts $summary "corner\tcheck\tworst_slack_ns"
 set failed 0
-# The core does not meet its 104 MHz constraint yet and is released with a
-# setup slack of about -1.5 ns (docs/BUILDING.md). NGAGE_SETUP_FLOOR, when
+# The December 8 release missed setup at 104 MHz. NGAGE_SETUP_FLOOR, when
 # set (a negative number of ns), is the setup slack down to which this
 # script still ends without an error, so that a build server can tell the
 # usual state from a real loss. Hold, recovery and removal must not be
