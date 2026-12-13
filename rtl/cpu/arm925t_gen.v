@@ -6141,16 +6141,30 @@ module arm925t_decode (
 	(* dont_retime *) reg [372:0] d2_q;
 	(* dont_retime *) reg [372:0] issued;
 	reg [372:0] d2;
-	(* dont_retime *) reg [240:0] d2_bank [0:1];
+	(* dont_retime *) reg [293:0] d2_bank [0:1];
 	(* dont_retime, maxfan = 32 *) reg d2_owner;
+	wire [293:0] fields;
+	assign fields = d2_bank[d2_owner];
+	wire [372:0] admitted;
+	always @(posedge i_clk) d2_bank[!d2_owner] <= {admitted[372-:241], admitted[77-:32], admitted[127-:4], admitted[44], $signed(admitted[15-:8]), $signed(admitted[7-:8])};
+	reg [15:0] block_remaining;
+	reg [4:0] block_left;
+	reg [3:0] block_reg;
+	reg signed [7:0] block_offset;
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		d2 = d2_q;
-		d2[372-:241] = d2_bank[d2_owner];
+		d2[372-:241] = fields[293-:241];
+		d2[77-:32] = fields[52-:32];
+		d2[127-:4] = fields[20-:4];
+		d2[44] = fields[16];
+		d2[7-:8] = $signed(fields[7-:8]);
+		d2[15-:8] = (d2_q[43] ? $signed(fields[15-:8]) : block_offset);
+		d2[40-:5] = (d2_q[43] ? fields[80-:5] : block_left);
+		d2[35-:16] = (d2_q[43] ? fields[101-:16] : block_remaining);
+		d2[19-:4] = (d2_q[43] ? fields[75-:4] : block_reg);
 	end
-	wire [372:0] admitted;
-	always @(posedge i_clk) d2_bank[!d2_owner] <= admitted[372-:241];
 	(* dont_retime *) reg [127:0] values;
 	(* dont_retime *) reg [11:0] write_through_match;
 	(* dont_retime *) reg [95:0] write_through_data;
@@ -7088,12 +7102,12 @@ module arm925t_decode (
 					d2_valid <= 0;
 				else begin
 					d2_q[43] <= 0;
-					d2_q[40-:5] <= d2[40-:5] - 1'b1;
+					block_left <= d2[40-:5] - 1'b1;
 					d2_q[42] <= (d2[40-:5] == 2) || end_next;
 					d2_q[79] <= ((d2[40-:5] == 2) && d2[330]) && !(d2[329] && d2[181 + d2[328:325]]);
-					d2_q[35-:16] <= next_remaining;
-					d2_q[19-:4] <= next_register;
-					d2_q[15-:8] <= $signed(d2[15-:8]) + 8'sd4;
+					block_remaining <= next_remaining;
+					block_reg <= next_register;
+					block_offset <= $signed(d2[15-:8]) + 8'sd4;
 					d2_q[80+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
 					d2_q[92] <= 0;
 					d2_q[96] <= 0;

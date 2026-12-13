@@ -28,11 +28,9 @@
 // them on their usual enables instead, so each enable is the load
 // condition alone rather than load-or-reset. Their valid bits still reset,
 // and nothing reads a payload while its valid bit is clear.
-// D2_BANKS: D2's packet (the fields a block step never changes) is held in
-// two banks: the bank D2 does not own captures the admitted packet on every
-// edge and D2's load flips a one-bit owner, so the hazard-dependent load
-// drives one flop instead of the packet's enables. The record's other
-// fields (tags, masks, block counters) stay single.
+// D2_BANKS: the inactive bank captures the packet, target and offsets
+// on every edge. A load flips the owner. The dependency tags and masks
+// stay in one bank. Block stepping uses a separate set of registers.
 module arm925t_decode  (
     input logic i_clk, i_reset, i_flush,
     input logic i_serial_continue,
@@ -164,14 +162,41 @@ module arm925t_decode  (
     (* dont_retime *) logic [1:0] count;
     (* dont_retime *) logic d2_valid, out_valid;
     (* dont_retime *) decoded_t d2_q, issued;
-    decoded_t d2;   // D2's record: d2_q, with its packet from the owned bank (D2_BANKS)
-    (* dont_retime *) packet_t d2_bank [0:1];
+    decoded_t d2;
+    typedef struct packed {
+        packet_t p;
+        logic [31:0] target;
+        logic [3:0] condition;
+        logic reg_shift;
+        logic signed [7:0] offset, wb_offset;
+    } fields_t;
+    (* dont_retime *) fields_t d2_bank [0:1];
     (* dont_retime, maxfan = 32 *) logic d2_owner;
+    fields_t fields;
+    assign fields=d2_bank[d2_owner];
+    always_ff @(posedge i_clk) begin
+        d2_bank[!d2_owner]<={admitted.p,admitted.target,admitted.condition,
+            admitted.reg_shift,admitted.offset,admitted.wb_offset};
+    end
+    // The packet already carries the first word's count and list.
+    // Only a block step writes the later words' counters. A stall
+    // needs to retain just the same owner's packet and counters.
+    logic [15:0] block_remaining;
+    logic [4:0] block_left;
+    logic [3:0] block_reg;
+    logic signed [7:0] block_offset;
     always_comb begin
         d2=d2_q;
-        d2.p=d2_bank[d2_owner];
+        d2.p=fields.p;
+        d2.target=fields.target;
+        d2.condition=fields.condition;
+        d2.reg_shift=fields.reg_shift;
+        d2.wb_offset=fields.wb_offset;
+        d2.offset=d2_q.first ? fields.offset : block_offset;
+        d2.left=d2_q.first ? fields.p.nregs : block_left;
+        d2.remaining=d2_q.first ? fields.p.rest : block_remaining;
+        d2.transfer_reg=d2_q.first ? fields.p.first : block_reg;
     end
-    always_ff @(posedge i_clk) d2_bank[!d2_owner]<=admitted.p;
     (* dont_retime *) logic [3:0][31:0] values;
     (* dont_retime *) logic [3:0][2:0] write_through_match;
     (* dont_retime *) logic [2:0][31:0] write_through_data;
@@ -873,10 +898,10 @@ module arm925t_decode  (
                 else prefix_valid<=0;
                 if(d2.last)d2_valid<=0;
                 else begin
-                    d2_q.first<=0;d2_q.left<=d2.left-1'b1;d2_q.last<=d2.left==2||end_next;
+                    d2_q.first<=0;block_left<=d2.left-1'b1;d2_q.last<=d2.left==2||end_next;
                     d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
-                    d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;
+                    block_remaining<=next_remaining;block_reg<=next_register;block_offset<=d2.offset+8'sd4;
                     d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
                     d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
