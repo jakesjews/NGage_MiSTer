@@ -13152,10 +13152,12 @@ evaluating a CPU change.
 
 ### Application code in simulation
 
-The [CPU payload bench](../sim/cpu/payload-bench/README.md) ran all 15
-workloads on the generated CPU. Columns give median clocks per measured
-window with the indicated extra instruction and data waits. Each run
-repeated identically and each deliberately wrong output was rejected.
+The [CPU payload bench](../sim/cpu/payload-bench/README.md#cache-effects) ran all 15
+workloads with the release's 32 KiB instruction and data caches. Only
+`fill16_frame` and `sega-scan` recorded line fills in the measured windows.
+Columns give median clocks per window with the indicated extra instruction
+and data waits. Each run repeated identically and rejected the deliberately
+wrong output.
 Keep the local `result.json` for the runner's `--baseline` check of the
 inputs, testbench and reference outputs.
 
@@ -13203,3 +13205,10 @@ fell and four tied. The largest gain was 10.50% on `sega-scan` at 0:0.
 Two gains on `fill16_frame` were only one clock apiece. Each comparison
 used the same workload bytes, oracles and memory waits. Game workloads
 measure specific routines and cannot establish a change in frame rate.
+
+Cache size affects the measured gain. At `2:9`, the combined change
+improved `matrix4` throughput by 5.96% with the release caches (18,212
+to 17,188 clocks). Repeating both simulations with 16 KiB of instruction
+cache and 8 KiB of data cache gave 1.91% (35,875 to 35,203 clocks).
+The smaller caches match the QD's capacities. The memory waits are
+still synthetic.

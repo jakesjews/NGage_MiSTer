@@ -15,6 +15,22 @@ data waits and reports cycles per unit of work.
 | Asphalt Urban GT | Table, double lookup, and single lookup loops |
 | JPEG | Original Thumb 8×8 error diffusion block |
 
+## Cache effects
+
+The bench runs the core's cache RTL and checks that the MMU and both
+caches are enabled. It uses synthetic memory waits. The release defaults
+are 32 KiB for instructions and 32 KiB for data, even though CP15 reports
+the phone's 16 KiB and 8 KiB. Changing `--profile` only changes waits.
+
+In the [December 12 baseline](../../../docs/PROGRESS-LOG.md#application-code-in-simulation),
+13 of 15 workloads had zero line fills in all five measured windows at
+both wait settings. Check `rows[].windows[].lines` after the two warmups.
+At `2:9`, `matrix4` took 18,212 clocks with zero fills. Changing only the
+`arm925t` instance in `tb.v` to `.ICACHE_SIZE(16384)` and `.DCACHE_SIZE(8192)`
+raised that to 35,875 clocks and 694 fills per window. Both are simulations.
+Use matching cache sizes for CPU comparisons and board runs for claims
+about game speed or performance relative to the phone.
+
 ## Run
 
 Use Python 3 with Unicorn and Pillow 12.1 or later, the GNU ARM cross toolchain
@@ -45,8 +61,7 @@ python3 sim/cpu/payload-bench/run.py --name baseline \
 ```
 
 The default is all 15 workloads at `0:0` and `2:9` code:data extra waits.
-The CPU has one cache size, 32 KiB each for code and data. Use repeatable
-`--case` and `--profile` options for a smaller run. For example, use
+Repeat `--case` and `--profile` to select a subset. For example, use
 `--case fill16_tail --profile 0:0` with the ROM and SPMark directory.
 
 Before measuring an SV change, update the generated CPU with
