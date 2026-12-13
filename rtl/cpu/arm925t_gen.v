@@ -2661,7 +2661,6 @@ module arm925t_core (
 		.i_forward_advance(backend_ready),
 		.i_forward_load({a_reads_memory, pair_load[0]}),
 		.i_advance_live(advance_offer),
-		.i_forward_drop(1'b0),
 		.i_forward_new(possible_write),
 		.o_forward_grant(d_forward_grant),
 		.i_forward_write(mw_write),
@@ -2790,13 +2789,10 @@ module arm925t_core (
 		.i_next_tag(mw_tag),
 		.i_next_advance(backend_ready),
 		.i_advance_a_tag(input_record[103-:12]),
-		.i_advance_skid_tag(skid[103-:12]),
-		.i_advance_skid(1'b0),
 		.i_next_write(mw_write),
 		.i_next_write_hold(mw_write),
 		.i_adv_write(possible_write),
 		.i_advance_live(advance_offer),
-		.i_drop_w(1'b0),
 		.i_early(d_early),
 		.o_btb_pc(a_btb_pc),
 		.o_btb_thumb(a_btb_thumb),
@@ -6073,7 +6069,6 @@ module arm925t_decode (
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
-	i_forward_drop,
 	i_forward_new,
 	i_advance_live,
 	i_forward_write,
@@ -6178,7 +6173,6 @@ module arm925t_decode (
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
-	input wire i_forward_drop;
 	input wire [1:0] i_forward_new;
 	input wire i_advance_live;
 	input wire [3:0] i_forward_write;
@@ -6830,12 +6824,11 @@ module arm925t_decode (
 			grant = 5'b10000;
 	endfunction
 	localparam integer KEEP_BOTH = 0;
-	localparam integer DROP_W = 1;
-	localparam integer ADVANCE = 2;
-	localparam integer BUBBLE = 3;
-	reg [127:0] matches_next;
-	(* keep *) reg [159:0] grant_next;
-	wire [1:0] transition = (i_forward_advance ? (i_advance_live ? 2'd2 : 2'd3) : (i_forward_drop ? 2'd1 : 2'd0));
+	localparam integer ADVANCE = 1;
+	localparam integer BUBBLE = 2;
+	reg [95:0] matches_next;
+	(* keep *) reg [119:0] grant_next;
+	wire [1:0] transition = (!i_forward_advance ? KEEP_BOTH[1:0] : (i_advance_live ? ADVANCE[1:0] : BUBBLE[1:0]));
 	always @(*) begin : sv2v_autoblock_8
 		reg signed [31:0] h;
 		if (_sv2v_0)
@@ -6847,14 +6840,13 @@ module arm925t_decode (
 					begin : sv2v_autoblock_10
 						reg [3:0] used;
 						used = {4 {(h == 0 ? d2[95 + src] : issued[95 + src])}};
-						matches_next[2 * (((((h * 4) + KEEP_BOTH) * 4) + src) * 2)+:4] = (used & i_forward_write) & (h == 0 ? d2_candidate_match[2 * ((0 + src) * 2)+:4] : held_candidate_match[2 * ((0 + src) * 2)+:4]);
-						matches_next[2 * (((((h * 4) + DROP_W) * 4) + src) * 2)+:4] = matches_next[2 * (((((h * 4) + KEEP_BOTH) * 4) + src) * 2)+:4] & 4'b0011;
-						matches_next[2 * (((((h * 4) + ADVANCE) * 4) + src) * 2)+:4] = (used & {i_forward_write[0+:2], i_forward_new}) & (h == 0 ? d2_candidate_match[2 * ((4 + src) * 2)+:4] : held_candidate_match[2 * ((4 + src) * 2)+:4]);
-						matches_next[2 * (((((h * 4) + BUBBLE) * 4) + src) * 2)+:4] = matches_next[2 * (((((h * 4) + ADVANCE) * 4) + src) * 2)+:4] & 4'b1100;
+						matches_next[2 * (((((h * 3) + KEEP_BOTH) * 4) + src) * 2)+:4] = (used & i_forward_write) & (h == 0 ? d2_candidate_match[2 * ((0 + src) * 2)+:4] : held_candidate_match[2 * ((0 + src) * 2)+:4]);
+						matches_next[2 * (((((h * 3) + ADVANCE) * 4) + src) * 2)+:4] = (used & {i_forward_write[0+:2], i_forward_new}) & (h == 0 ? d2_candidate_match[2 * ((4 + src) * 2)+:4] : held_candidate_match[2 * ((4 + src) * 2)+:4]);
+						matches_next[2 * (((((h * 3) + BUBBLE) * 4) + src) * 2)+:4] = matches_next[2 * (((((h * 3) + ADVANCE) * 4) + src) * 2)+:4] & 4'b1100;
 						begin : sv2v_autoblock_11
 							reg signed [31:0] k;
-							for (k = 0; k < 4; k = k + 1)
-								grant_next[((((h * 4) + k) * 4) + src) * 5+:5] = grant(matches_next[2 * (((((h * 4) + k) * 4) + src) * 2)+:4], i_forward_load[k == ADVANCE]);
+							for (k = 0; k < 3; k = k + 1)
+								grant_next[((((h * 3) + k) * 4) + src) * 5+:5] = grant(matches_next[2 * (((((h * 3) + k) * 4) + src) * 2)+:4], i_forward_load[k == ADVANCE]);
 						end
 					end
 			end
@@ -6869,8 +6861,8 @@ module arm925t_decode (
 			end
 		end
 		else if (out_valid && !i_ready) begin
-			o_forward_match <= matches_next[2 * (2 * ((4 + transition) * 4))+:16];
-			o_forward_grant <= grant_next[5 * ((4 + transition) * 4)+:20];
+			o_forward_match <= matches_next[2 * (2 * ((3 + transition) * 4))+:16];
+			o_forward_grant <= grant_next[5 * ((3 + transition) * 4)+:20];
 		end
 		else begin
 			o_forward_match <= matches_next[2 * (2 * ((0 + transition) * 4))+:16];
@@ -7370,12 +7362,9 @@ module arm925t_execute (
 	i_forward_grant,
 	i_next_tag,
 	i_next_advance,
-	i_drop_w,
 	i_adv_write,
 	i_advance_live,
 	i_advance_a_tag,
-	i_advance_skid_tag,
-	i_advance_skid,
 	i_next_write,
 	i_next_write_hold,
 	i_value,
@@ -7501,12 +7490,9 @@ module arm925t_execute (
 	input wire [19:0] i_forward_grant;
 	input wire [23:0] i_next_tag;
 	input wire i_next_advance;
-	input wire i_drop_w;
 	input wire [1:0] i_adv_write;
 	input wire i_advance_live;
 	input wire [11:0] i_advance_a_tag;
-	input wire [11:0] i_advance_skid_tag;
-	input wire i_advance_skid;
 	input wire [3:0] i_next_write;
 	input wire [3:0] i_next_write_hold;
 	input wire [127:0] i_value;
@@ -8054,8 +8040,6 @@ module arm925t_execute (
 	reg [15:0] s_current;
 	reg [15:0] a_current;
 	(* keep *) reg [7:0] s_from_a;
-	(* keep *) reg [7:0] s_from_skid;
-	(* keep *) reg [7:0] a_from_skid;
 	always @(*) begin : sv2v_autoblock_10
 		reg signed [31:0] src;
 		if (_sv2v_0)
@@ -8066,8 +8050,6 @@ module arm925t_execute (
 				for (lane = 0; lane < 2; lane = lane + 1)
 					begin
 						s_from_a[(src * 2) + lane] = i_tag[src * 6+:6] == i_advance_a_tag[lane * 6+:6];
-						s_from_skid[(src * 2) + lane] = i_tag[src * 6+:6] == i_advance_skid_tag[lane * 6+:6];
-						a_from_skid[(src * 2) + lane] = a[58 + (src * 6)+:6] == i_advance_skid_tag[lane * 6+:6];
 						begin : sv2v_autoblock_12
 							reg signed [31:0] prod;
 							for (prod = 0; prod < 2; prod = prod + 1)
@@ -8080,20 +8062,19 @@ module arm925t_execute (
 			end
 	end
 	localparam integer STAY = 0;
-	localparam integer RETIRE = 1;
-	localparam integer MOVE = 2;
-	localparam integer BUBBLE = 3;
-	reg [63:0] hold_match;
-	reg [63:0] enter_match;
+	localparam integer MOVE = 1;
+	localparam integer BUBBLE = 2;
+	reg [31:0] hold_match;
+	reg [47:0] enter_match;
 	function automatic [2:0] wait_mask;
 		input reg [3:0] m;
 		wait_mask = {m[0], !(|m[0+:2]) && m[2], !(|m)};
 	endfunction
-	(* keep *) reg [47:0] hold_track;
-	(* keep *) reg [47:0] enter_track;
-	(* keep *) reg [95:0] hold_pick;
-	(* keep *) reg [95:0] enter_pick;
-	wire [1:0] transition = (i_next_advance ? (i_advance_live ? 2'd2 : 2'd3) : (i_drop_w ? 2'd1 : 2'd0));
+	(* keep *) reg [23:0] hold_track;
+	(* keep *) reg [35:0] enter_track;
+	(* keep *) reg [47:0] hold_pick;
+	(* keep *) reg [71:0] enter_pick;
+	wire [1:0] transition = (!i_next_advance ? STAY[1:0] : (i_advance_live ? MOVE[1:0] : BUBBLE[1:0]));
 	always @(*) begin : sv2v_autoblock_13
 		reg signed [31:0] src;
 		if (_sv2v_0)
@@ -8104,32 +8085,35 @@ module arm925t_execute (
 				use_s = ((i_used[src] && !i_early[src]) && !tag_pc[src]) && !tag_psr[src];
 				hold_match[2 * (((STAY * 4) + src) * 2)+:4] = {4 {a[54 + src]}} & a_current[2 * (src * 2)+:4];
 				enter_match[2 * (((STAY * 4) + src) * 2)+:4] = {4 {use_s}} & s_current[2 * (src * 2)+:4];
-				hold_match[2 * (((RETIRE * 4) + src) * 2)+:4] = {2'b00, hold_match[(((STAY * 4) + src) * 2) * 2+:2]};
-				enter_match[2 * (((RETIRE * 4) + src) * 2)+:4] = {2'b00, enter_match[(((STAY * 4) + src) * 2) * 2+:2]};
-				hold_match[2 * (((MOVE * 4) + src) * 2)+:4] = {hold_match[(((STAY * 4) + src) * 2) * 2+:2], (a_from_skid[src * 2+:2] & i_adv_write) & {2 {i_advance_skid && a[54 + src]}}};
-				enter_match[2 * (((MOVE * 4) + src) * 2)+:4] = {enter_match[(((STAY * 4) + src) * 2) * 2+:2], ((i_advance_skid ? s_from_skid[src * 2+:2] : s_from_a[src * 2+:2]) & i_adv_write) & {2 {use_s}}};
-				hold_match[2 * (((BUBBLE * 4) + src) * 2)+:4] = {hold_match[((((MOVE * 4) + src) * 2) + 1) * 2+:2], 2'b00};
-				enter_match[2 * (((BUBBLE * 4) + src) * 2)+:4] = {enter_match[((((MOVE * 4) + src) * 2) + 1) * 2+:2], 2'b00};
+				hold_match[2 * (((MOVE * 4) + src) * 2)+:4] = {hold_match[(((STAY * 4) + src) * 2) * 2+:2], 2'b00};
+				enter_match[2 * (((MOVE * 4) + src) * 2)+:4] = {enter_match[(((STAY * 4) + src) * 2) * 2+:2], (s_from_a[src * 2+:2] & i_adv_write) & {2 {use_s}}};
+				enter_match[2 * (((BUBBLE * 4) + src) * 2)+:4] = {enter_match[(((STAY * 4) + src) * 2) * 2+:2], 2'b00};
 				begin : sv2v_autoblock_15
 					reg signed [31:0] k;
-					for (k = 0; k < 4; k = k + 1)
+					for (k = 0; k < 2; k = k + 1)
 						begin
 							hold_track[((k * 4) + src) * 3+:3] = wait_mask(hold_match[2 * (((k * 4) + src) * 2)+:4]);
-							enter_track[((k * 4) + src) * 3+:3] = wait_mask(enter_match[2 * (((k * 4) + src) * 2)+:4]);
 							hold_pick[((k * 4) + src) * 6+:6] = take_of(hold_match[2 * (((k * 4) + src) * 2)+:4], ((src == 0) && (a[277-:4] == BLOCK)) && !a[266]);
+						end
+				end
+				begin : sv2v_autoblock_16
+					reg signed [31:0] k;
+					for (k = 0; k < 3; k = k + 1)
+						begin
+							enter_track[((k * 4) + src) * 3+:3] = wait_mask(enter_match[2 * (((k * 4) + src) * 2)+:4]);
 							enter_pick[((k * 4) + src) * 6+:6] = take_of(enter_match[2 * (((k * 4) + src) * 2)+:4], ((src == 0) && (i_kind == BLOCK)) && !i_first);
 						end
 				end
 			end
 	end
 	always @(posedge i_clk)
-		if (((!DIRECT_PORTS && !i_reset) && !i_flush) && !o_redirect) begin : sv2v_autoblock_16
+		if (((!DIRECT_PORTS && !i_reset) && !i_flush) && !o_redirect) begin : sv2v_autoblock_17
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				begin : sv2v_autoblock_17
+				begin : sv2v_autoblock_18
 					reg signed [31:0] prod;
 					for (prod = 0; prod < 2; prod = prod + 1)
-						begin : sv2v_autoblock_18
+						begin : sv2v_autoblock_19
 							reg signed [31:0] lane;
 							for (lane = 0; lane < 2; lane = lane + 1)
 								begin
@@ -8196,10 +8180,10 @@ module arm925t_execute (
 				flags <= i_cpsr[31:28];
 			if (i_valid) begin
 				held <= operand;
-				begin : sv2v_autoblock_19
+				begin : sv2v_autoblock_20
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_20
+						begin : sv2v_autoblock_21
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_s[src] && s_return_match[(src * 2) + port])
@@ -8210,10 +8194,10 @@ module arm925t_execute (
 			if (i_valid && !accept) begin
 				holding <= 1;
 				s_pending <= s_wait;
-				begin : sv2v_autoblock_21
+				begin : sv2v_autoblock_22
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_22
+						begin : sv2v_autoblock_23
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_s[src] && s_return_match[(src * 2) + port])
@@ -8235,10 +8219,10 @@ module arm925t_execute (
 				a[134-:32] <= (a[12] && i_load_owner[1] ? i_w_load_data : special_a);
 				a[166-:32] <= (a[18] && i_load_owner[1] ? i_w_load_data : store_a);
 				a[53-:4] <= a_wait;
-				begin : sv2v_autoblock_23
+				begin : sv2v_autoblock_24
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_24
+						begin : sv2v_autoblock_25
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_a[src] && a_return_match[(src * 2) + port]) begin
@@ -8252,13 +8236,13 @@ module arm925t_execute (
 								end
 						end
 				end
-				begin : sv2v_autoblock_25
+				begin : sv2v_autoblock_26
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
-							{a[90 + src], a[86 + src], a[82 + src]} <= hold_track[((transition * 4) + src) * 3+:3];
-							a[0 + (src * 6)+:6] <= hold_pick[((transition * 4) + src) * 6+:6];
-							a[34 + (2 * (src * 2))+:4] <= hold_match[2 * (((transition * 4) + src) * 2)+:4];
+							{a[90 + src], a[86 + src], a[82 + src]} <= hold_track[((i_next_advance * 4) + src) * 3+:3];
+							a[0 + (src * 6)+:6] <= hold_pick[((i_next_advance * 4) + src) * 6+:6];
+							a[34 + (2 * (src * 2))+:4] <= hold_match[2 * (((i_next_advance * 4) + src) * 2)+:4];
 						end
 				end
 			end
@@ -8333,7 +8317,7 @@ module arm925t_execute (
 				a[95] <= rrx;
 				a[31-:8] <= i_writeback_offset;
 				a[81-:24] <= i_tag;
-				begin : sv2v_autoblock_26
+				begin : sv2v_autoblock_27
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
@@ -8371,10 +8355,10 @@ module arm925t_execute (
 					a[198-:32] <= {20'd0, i_instruction[10:0], 1'b0};
 					a[95] <= 0;
 				end
-				begin : sv2v_autoblock_27
+				begin : sv2v_autoblock_28
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_28
+						begin : sv2v_autoblock_29
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (((i_used[src] && !i_early[src]) && repair_s[src]) && s_return_match[(src * 2) + port]) begin
@@ -8801,7 +8785,6 @@ module arm925t_front_decode (
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
-	i_forward_drop,
 	i_forward_new,
 	i_advance_live,
 	i_forward_write,
@@ -8922,7 +8905,6 @@ module arm925t_front_decode (
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
-	input wire i_forward_drop;
 	input wire [1:0] i_forward_new;
 	input wire i_advance_live;
 	input wire [3:0] i_forward_write;
@@ -9116,7 +9098,6 @@ module arm925t_front_decode (
 		.i_forward_tag(i_forward_tag),
 		.i_advance_tag(i_advance_tag),
 		.i_forward_advance(i_forward_advance),
-		.i_forward_drop(i_forward_drop),
 		.i_forward_new(i_forward_new),
 		.i_advance_live(i_advance_live),
 		.i_forward_write(i_forward_write),

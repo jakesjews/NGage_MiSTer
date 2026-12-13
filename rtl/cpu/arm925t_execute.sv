@@ -75,11 +75,10 @@ module arm925t_execute #(
     input logic [3:0][1:0][1:0] i_forward_match,
     input logic [3:0][4:0] i_forward_grant,
     input logic [1:0][1:0][5:0] i_next_tag,
-    input logic i_next_advance, i_drop_w,
+    input logic i_next_advance,
     input logic [1:0] i_adv_write,
     input logic i_advance_live,
-    input logic [1:0][5:0] i_advance_a_tag,i_advance_skid_tag,
-    input logic i_advance_skid,
+    input logic [1:0][5:0] i_advance_a_tag,
     input logic [1:0][1:0] i_next_write,
     input logic [1:0][1:0] i_next_write_hold,   // LATE_HOLD_STATIC: i_next_write if A stays
     input logic [3:0][31:0] i_value,
@@ -515,15 +514,12 @@ module arm925t_execute #(
                 o_record_pred_hit=a.pred_hit;o_record_pred_state=a.pred_state;
                 o_record_thumb=a.kind==BX?right_a[0]:a.thumb;
     end
-    // Each source already knows both M and W producers. Keep those
-    // matches on a stall and shift M to W on advance. S can see a new
-    // producer from A or a saved record. A held A can see only the latter.
+    // When the bypass pair advances, only S can gain a new
+    // producer from A. An instruction held in A just shifts M to W.
     logic [3:0][1:0][1:0] s_current,a_current;
-    (* keep *) logic [3:0][1:0] s_from_a,s_from_skid,a_from_skid;
+    (* keep *) logic [3:0][1:0] s_from_a;
     always_comb for(int src=0;src<4;src++)for(int lane=0;lane<2;lane++)begin
         s_from_a[src][lane]=i_tag[src]==i_advance_a_tag[lane];
-        s_from_skid[src][lane]=i_tag[src]==i_advance_skid_tag[lane];
-        a_from_skid[src][lane]=a.tag[src]==i_advance_skid_tag[lane];
         for(int prod=0;prod<2;prod++)begin
             s_current[src][prod][lane]=DIRECT_PORTS ?
                 i_next_write[prod][lane]&&i_tag[src]==i_next_tag[prod][lane] :
@@ -533,36 +529,33 @@ module arm925t_execute #(
                 a.match[src][prod][lane];
         end
     end
-    // Resolve the priority for each possible M/W transition while W
-    // waits for the cache. On an advance M becomes W and A (or skid)
-    // enters M. A held A record cannot also be a new M producer.
-    localparam integer STAY=0, RETIRE=1, MOVE=2, BUBBLE=3;
-    logic [3:0][3:0][1:0][1:0] hold_match,enter_match;
+    localparam integer STAY=0, MOVE=1, BUBBLE=2;
+    logic [1:0][3:0][1:0][1:0] hold_match;
+    logic [2:0][3:0][1:0][1:0] enter_match;
     // Save the stage that can block each operand. M shadows W even
     // on an ALU write. A saved wait only matters with no live match.
     function automatic logic [2:0] wait_mask(input logic [1:0][1:0] m);
         return {m[0][0],!(|m[0])&&m[1][0],!(|m)};
     endfunction
-    (* keep *) logic [3:0][3:0][2:0] hold_track,enter_track;
-    (* keep *) logic [3:0][3:0][5:0] hold_pick,enter_pick;
-    wire [1:0] transition=i_next_advance ? (i_advance_live ? 2'd2 : 2'd3) : i_drop_w ? 2'd1 : 2'd0;
+    (* keep *) logic [1:0][3:0][2:0] hold_track;
+    (* keep *) logic [2:0][3:0][2:0] enter_track;
+    (* keep *) logic [1:0][3:0][5:0] hold_pick;
+    (* keep *) logic [2:0][3:0][5:0] enter_pick;
+    wire [1:0] transition=!i_next_advance ? STAY[1:0] : i_advance_live ? MOVE[1:0] : BUBBLE[1:0];
     always_comb for(int src=0;src<4;src++)begin
         logic use_s;
         use_s=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
         hold_match[STAY][src]={4{a.late_used[src]}}&a_current[src];
         enter_match[STAY][src]={4{use_s}}&s_current[src];
-        hold_match[RETIRE][src]={2'b0,hold_match[STAY][src][0]};
-        enter_match[RETIRE][src]={2'b0,enter_match[STAY][src][0]};
-        hold_match[MOVE][src]={hold_match[STAY][src][0],
-            a_from_skid[src]&i_adv_write&{2{i_advance_skid&&a.late_used[src]}}};
-        enter_match[MOVE][src]={enter_match[STAY][src][0],
-            (i_advance_skid?s_from_skid[src]:s_from_a[src])&i_adv_write&{2{use_s}}};
-        hold_match[BUBBLE][src]={hold_match[MOVE][src][1],2'b0};
-        enter_match[BUBBLE][src]={enter_match[MOVE][src][1],2'b0};
-        for(int k=0;k<4;k++)begin
+        hold_match[MOVE][src]={hold_match[STAY][src][0],2'b0};
+        enter_match[MOVE][src]={enter_match[STAY][src][0],s_from_a[src]&i_adv_write&{2{use_s}}};
+        enter_match[BUBBLE][src]={enter_match[STAY][src][0],2'b0};
+        for(int k=0;k<2;k++)begin
             hold_track[k][src]=wait_mask(hold_match[k][src]);
-            enter_track[k][src]=wait_mask(enter_match[k][src]);
             hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first);
+        end
+        for(int k=0;k<3;k++)begin
+            enter_track[k][src]=wait_mask(enter_match[k][src]);
             enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first);
         end
     end
@@ -653,9 +646,9 @@ module arm925t_execute #(
                         a.pending[src]<=0;
                     end
                 for(int src=0;src<4;src++)begin
-                    {a.track_m[src],a.track_w[src],a.track_pending[src]}<=hold_track[transition][src];
-                    a.take[src]<=hold_pick[transition][src];
-                    a.match[src]<=hold_match[transition][src];
+                    {a.track_m[src],a.track_w[src],a.track_pending[src]}<=hold_track[i_next_advance][src];
+                    a.take[src]<=hold_pick[i_next_advance][src];
+                    a.match[src]<=hold_match[i_next_advance][src];
                 end
             end
             // BTB_FREE: what a finishing branch trains the predictor with.

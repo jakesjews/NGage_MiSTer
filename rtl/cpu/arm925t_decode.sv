@@ -71,7 +71,7 @@ module arm925t_decode  (
     output logic o_load_wait,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
-    input logic i_forward_advance, i_forward_drop,
+    input logic i_forward_advance,
     input logic [1:0] i_forward_new,
     input logic i_advance_live,
     input logic [1:0][1:0] i_forward_write,
@@ -620,7 +620,8 @@ module arm925t_decode  (
         held_candidate_match[0][src][prod][lane]=issued.tag[src]==i_forward_tag[prod][lane];
         held_candidate_match[1][src][prod][lane]=issued.tag[src]==i_advance_tag[prod][lane];
     end
-    // W's response selects an already resolved match and data grant.
+    // The bypass pair holds or advances. A failed condition shifts
+    // M to W without introducing a new producer.
     // A missing M load still owns its match but cannot supply data.
     // W may supply a load value, with S interlocked until a hit.
     function automatic logic [4:0] grant(input logic [1:0][1:0] hits,input logic m_load);
@@ -630,20 +631,19 @@ module arm925t_decode  (
         else if(hits[1][0])grant=5'b01000;
         else grant=5'b10000;
     endfunction
-    localparam integer KEEP_BOTH=0, DROP_W=1, ADVANCE=2, BUBBLE=3;
-    logic [1:0][3:0][3:0][1:0][1:0] matches_next;
-    (* keep *) logic [1:0][3:0][3:0][4:0] grant_next;
-    wire [1:0] transition=i_forward_advance ? (i_advance_live ? 2'd2 : 2'd3) : i_forward_drop ? 2'd1 : 2'd0;
+    localparam integer KEEP_BOTH=0, ADVANCE=1, BUBBLE=2;
+    logic [1:0][2:0][3:0][1:0][1:0] matches_next;
+    (* keep *) logic [1:0][2:0][3:0][4:0] grant_next;
+    wire [1:0] transition=!i_forward_advance ? KEEP_BOTH[1:0] : i_advance_live ? ADVANCE[1:0] : BUBBLE[1:0];
     always_comb for(int h=0;h<2;h++)for(int src=0;src<4;src++)begin
         logic [3:0] used;
         used={4{h==0?d2.used[src]:issued.used[src]}};
         matches_next[h][KEEP_BOTH][src]=used&i_forward_write&
             (h==0?d2_candidate_match[0][src]:held_candidate_match[0][src]);
-        matches_next[h][DROP_W][src]=matches_next[h][KEEP_BOTH][src]&4'b0011;
         matches_next[h][ADVANCE][src]=used&{i_forward_write[0],i_forward_new}&
             (h==0?d2_candidate_match[1][src]:held_candidate_match[1][src]);
         matches_next[h][BUBBLE][src]=matches_next[h][ADVANCE][src]&4'b1100;
-        for(int k=0;k<4;k++)
+        for(int k=0;k<3;k++)
             grant_next[h][k][src]=grant(matches_next[h][k][src],i_forward_load[k==ADVANCE]);
     end
     always_ff @(posedge i_clk)begin

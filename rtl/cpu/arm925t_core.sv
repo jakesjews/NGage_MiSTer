@@ -1180,9 +1180,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     //   D2 passes it on the premise that it waits for the older load's
     //   data. Taking the departing line's word early let it retire before
     //   the background return, which overwrote it (the handle lookup's r2
-    //   at 0x503CBDC6, the user data abort at 25 s). arm925t_execute
-    //   applies i_load_trust only to such writers (d_self_dep); other
-    //   readers may take the word, the departing line's current data.
+    //   at 0x503CBDC6, the user data abort at 25 s). Require a trusted hit
+    //   for every short bypass while M and W are using the pair.
     wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust;
     // An older base update leaving the bypass pair may still be
     // waiting for its bus access. Supply its value to a new S reader
@@ -1192,7 +1191,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
         .i_w_load_hit(w_load_hit),.o_self_dep(d_self_dep),.o_pending(d_pending),.o_writes(d_writes),.o_early(d_early),.i_forward_tag(mw_tag),.i_advance_tag(advance_tag),.i_forward_advance(backend_ready),
         .i_forward_load({a_reads_memory,pair_load[0]}),.i_advance_live(advance_offer),
-        .i_forward_drop(1'b0),.i_forward_new(possible_write),
+        .i_forward_new(possible_write),
         .o_forward_grant(d_forward_grant),.i_forward_write(mw_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
         .i_reset(i_reset),
@@ -1288,9 +1287,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),
         .i_return_next_tag(w.dest[0]),
         .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_next_advance(backend_ready),
-        .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
-        .i_advance_skid(1'b0),.i_next_write(mw_write),.i_next_write_hold(mw_write),
-        .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_drop_w(1'b0),.i_early(d_early),
+        .i_advance_a_tag(input_record.dest),
+        .i_next_write(mw_write),.i_next_write_hold(mw_write),
+        .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_early(d_early),
         .o_btb_pc(a_btb_pc),.o_btb_thumb(a_btb_thumb),
         .o_record_pointer(a_record_pointer),.o_record_count(a_record_count),
         .o_record_pred_hit(a_record_pred_hit),.o_record_pred_state(a_record_pred_state),.o_record_thumb(a_record_thumb),
