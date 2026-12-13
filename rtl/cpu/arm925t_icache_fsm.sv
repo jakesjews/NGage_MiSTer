@@ -515,21 +515,7 @@ begin:blk1
                 end
                 else if ( i_rd || i_wr )
                 begin
-                        if ( !i_cache_en )
-                        begin
-                                        state_nxt       = UNCACHEABLE;
-                                        o_wb_stb_nxt    = 1'd1;
-                                        o_wb_cyc_nxt    = 1'd1;
-                                        // ARM925T: translated address, as in arm925t_dcache_fsm.
-                                        o_wb_adr_nxt    = i_phy_addr;
-                                        o_wb_dat_nxt    = i_din;
-                                        o_wb_wen_nxt    = i_wr;
-                                        o_wb_sel_nxt    = i_ben;
-                                        o_wb_cti_nxt    = CTI_EOB;
-                                
-
-                        end
-                        else if ( i_cacheable )
+                        if ( i_cache_en && i_cacheable )
                         begin
                                 // ARM925T: the valid bit is the victim's: a
                                 // hit is a hit whatever it says.
@@ -596,12 +582,13 @@ begin:blk1
                                 end
                                 endcase
                         end
-                        else // Non cacheable.
+                        else
                         begin
-                                        state_nxt = UNCACHEABLE_PREPARE;
-                                        o_hold    = 1'd1;
-                                
-
+                                // Use the existing prepare cycle also while
+                                // the I-cache is off. Faults and walks have
+                                // already been handled above.
+                                state_nxt = UNCACHEABLE_PREPARE;
+                                o_hold    = 1'd1;
                         end
                 end
 
@@ -613,10 +600,10 @@ begin:blk1
                 state_nxt       = UNCACHEABLE;
                 o_wb_stb_nxt    = 1'd1;
                 o_wb_cyc_nxt    = 1'd1;
-                o_wb_adr_nxt    = i_phy_addr;
-                o_wb_dat_nxt    = i_din;
-                o_wb_wen_nxt    = i_wr;
-                o_wb_sel_nxt    = i_ben;
+                o_wb_adr_nxt    = phy_addr;
+                o_wb_dat_nxt    = din;
+                o_wb_wen_nxt    = wr;
+                o_wb_sel_nxt    = ben;
                 o_wb_cti_nxt    = CTI_EOB;
         end
 

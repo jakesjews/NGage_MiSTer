@@ -462,14 +462,14 @@ end
 //
 assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err) && (o_wb_cti == CTI_EOB)) ) ? (|wb_cyc) : (|(state_ff & wb_cyc));
 
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = ((!o_wb_stb || (o_wb_stb && i_wb_ack)) && (|wb_cyc)) ?
-        ((wb_cyc[2] && wb_stb[2]) ||
-         (!wb_cyc[2] && wb_cyc[1] && wb_stb[1]) ||
-         (!wb_cyc[2] && !wb_cyc[1] && wb_cyc[0] && wb_stb[0])) :
-        (|(state_ff & wb_stb));
+// The three managers hold STB for their full cycle. As on the
+// data side, use CYC directly for arbitration.
+assign o_wb_stb_nxt = o_wb_cyc_nxt;
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset)
+        assert (wb_stb == wb_cyc)
+                else $fatal(1, "I-cache manager separated cycle and strobe");
+// synthesis translate_on
 
 // Only demand fills wrap; maintenance and TLB accesses remain linear.
 assign o_wb_bte_nxt = state_nxt == SELECT_CCH ? cache_bte : 2'b00;

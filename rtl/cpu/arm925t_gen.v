@@ -9399,17 +9399,7 @@ module arm925t_icache_fsm (
 				else if (i_busy)
 					o_err2 = 1'd1;
 				else if (i_rd || i_wr) begin
-					if (!i_cache_en) begin
-						state_nxt = UNCACHEABLE;
-						o_wb_stb_nxt = 1'd1;
-						o_wb_cyc_nxt = 1'd1;
-						o_wb_adr_nxt = i_phy_addr;
-						o_wb_dat_nxt = i_din;
-						o_wb_wen_nxt = i_wr;
-						o_wb_sel_nxt = i_ben;
-						o_wb_cti_nxt = CTI_EOB;
-					end
-					else if (i_cacheable)
+					if (i_cache_en && i_cacheable)
 						casez ({i_cache_hit, i_cache_tag_valid})
 							2'b1z:
 								if (i_rd)
@@ -9448,10 +9438,10 @@ module arm925t_icache_fsm (
 				state_nxt = UNCACHEABLE;
 				o_wb_stb_nxt = 1'd1;
 				o_wb_cyc_nxt = 1'd1;
-				o_wb_adr_nxt = i_phy_addr;
-				o_wb_dat_nxt = i_din;
-				o_wb_wen_nxt = i_wr;
-				o_wb_sel_nxt = i_ben;
+				o_wb_adr_nxt = phy_addr;
+				o_wb_dat_nxt = din;
+				o_wb_wen_nxt = wr;
+				o_wb_sel_nxt = ben;
 				o_wb_cti_nxt = CTI_EOB;
 			end
 			UNCACHEABLE: begin
@@ -10236,7 +10226,10 @@ module arm925t_icache (
 		endcase
 	end
 	assign o_wb_cyc_nxt = (!o_wb_stb || ((o_wb_stb && (i_wb_ack || i_wb_err)) && (o_wb_cti == CTI_EOB)) ? |wb_cyc : |(state_ff & wb_cyc));
-	assign o_wb_stb_nxt = ((!o_wb_stb || (o_wb_stb && i_wb_ack)) && |wb_cyc ? ((wb_cyc[2] && wb_stb[2]) || ((!wb_cyc[2] && wb_cyc[1]) && wb_stb[1])) || (((!wb_cyc[2] && !wb_cyc[1]) && wb_cyc[0]) && wb_stb[0]) : |(state_ff & wb_stb));
+	assign o_wb_stb_nxt = o_wb_cyc_nxt;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	assign o_wb_bte_nxt = (state_nxt == SELECT_CCH ? cache_bte : 2'b00);
 	always @(*) begin
 		if (_sv2v_0)
