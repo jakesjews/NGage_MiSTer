@@ -10094,6 +10094,16 @@ module arm925t_icache (
 		.i_wb_err(wb_err[0]),
 		.i_wb_no_late_error(i_wb_no_late_error)
 	);
+	localparam integer TAG_LSB = $clog2(CACHE_SIZE / WAYS);
+	localparam integer OFFSET = $clog2(CACHE_LINE);
+	localparam integer MIX = ((TAG_LSB - OFFSET) < 4 ? TAG_LSB - OFFSET : 4);
+	function automatic [31:0] cache_index;
+		input reg [31:0] va;
+		begin
+			cache_index = va;
+			cache_index[OFFSET+:MIX] = va[OFFSET+:MIX] ^ va[TAG_LSB+:MIX];
+		end
+	endfunction
 	localparam [31:0] sv2v_uu_u_cache_tag_ram_WAYS = WAYS;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_accepted_way_0 = 1'sb0;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_line_way_0 = 1'sb0;
@@ -10109,9 +10119,9 @@ module arm925t_icache (
 		.i_accepted_address(32'd0),
 		.i_accepted_way(sv2v_uu_u_cache_tag_ram_ext_i_accepted_way_0),
 		.i_reset(i_reset),
-		.i_address_nxt(i_address_nxt),
-		.i_address(cache_address),
-		.i_lookup_address(i_address_check),
+		.i_address_nxt(cache_index(i_address_nxt)),
+		.i_address(cache_index(cache_address)),
+		.i_lookup_address(cache_index(i_address_check)),
 		.o_cache_hit_early(),
 		.i_access(i_rd_check && idle),
 		.i_idle(idle),

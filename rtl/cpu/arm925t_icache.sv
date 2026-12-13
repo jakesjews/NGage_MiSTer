@@ -242,6 +242,20 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .i_wb_no_late_error     (i_wb_no_late_error)
 );
 
+// Mix the low bits of the tag into the set. Otherwise jumps spaced
+// one way apart compete for the same two slots even in a tiny working
+// set. The complete virtual tag remains in the RAM, so the original
+// index can be recovered by XORing the same bits again. Only the
+// read-only cache uses this permutation. The TLB, fill comparison and
+// bus still see the unmodified virtual or physical address.
+localparam integer TAG_LSB = $clog2(CACHE_SIZE / WAYS);
+localparam integer OFFSET = $clog2(CACHE_LINE);
+localparam integer MIX = TAG_LSB - OFFSET < 4 ? TAG_LSB - OFFSET : 4;
+function automatic logic [31:0] cache_index(input logic [31:0] va);
+        cache_index = va;
+        cache_index[OFFSET +: MIX] = va[OFFSET +: MIX] ^ va[TAG_LSB +: MIX];
+endfunction
+
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
@@ -252,9 +266,9 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .i_accepted_address     (32'd0),
         .i_accepted_way         ('0),
         .i_reset                (i_reset),
-        .i_address_nxt          (i_address_nxt),
-        .i_address              (cache_address),
-        .i_lookup_address       (i_address_check),
+        .i_address_nxt          (cache_index(i_address_nxt)),
+        .i_address              (cache_index(cache_address)),
+        .i_lookup_address       (cache_index(i_address_check)),
         /* verilator lint_off PINCONNECTEMPTY */
         .o_cache_hit_early      (),
         /* verilator lint_on PINCONNECTEMPTY */            // ARM925T

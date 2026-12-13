@@ -1,16 +1,15 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
-@ The two-way instruction cache (RTL only): three code lines whose addresses
-@ share the set index VA[12:4] (and VA[13:4], so a direct-mapped 16 KB cache
-@ would hold only one of them) are run in turn and rewritten in memory
-@ behind the cache; which of them still returns its old code tells which
-@ lines the set holds, and so that the set has two ways and that the least
-@ recently used line is the one replaced (TI SPRU671: fixed LRU).
+@ The two-way instruction cache. Rewrite code in RAM behind the cache.
+@ A hit still runs the old code, a miss sees the new one. Three lines
+@ 256 KiB apart have the same set after folding the tag, for either
+@ 8 KiB or 16 KiB ways. Check LRU and whole-cache invalidation, then
+@ exercise three tags whose low bits place them in different sets.
 @@ qemu: no
 	.include "test.inc"
 	.include "mmu.inc"
-	.equ	LA,  0x00481000		@ set 0x100 of either 8 KB way,
-	.equ	LB,  0x00491000		@ three tags; VA[13:4] alike too
-	.equ	LC,  0x004A1000
+	.equ	LA,  0x00401000
+	.equ	LB,  0x00441000
+	.equ	LC,  0x00481000
 	.equ	MOV_R0, 0xE3A00000	@ mov r0, #imm8
 	.equ	MOV_PC_LR, 0xE1A0F00E	@ mov pc, lr
 	.text
@@ -110,6 +109,41 @@ test_main:
 	CHECK	r0, 0x34
 	CALL	r5
 	CHECK	r0, 0x23
+	CHECKPOINT
+
+	@ 5. A 16 KiB stride reaches distinct sets. All three old lines
+	@ survive the writes until the explicit I-cache invalidation.
+	ldr	r4, =LA
+	ldr	r5, =LA + 0x4000
+	ldr	r6, =LA + 0x8000
+	CODE	r4, 0x41
+	CODE	r5, 0x51
+	CODE	r6, 0x61
+	mov	r0, #0
+	mcr	p15, 0, r0, c7, c5, 0
+	CALL	r4
+	CHECK	r0, 0x41
+	CALL	r5
+	CHECK	r0, 0x51
+	CALL	r6
+	CHECK	r0, 0x61
+	CODE	r4, 0x42
+	CODE	r5, 0x52
+	CODE	r6, 0x62
+	CALL	r4
+	CHECK	r0, 0x41
+	CALL	r5
+	CHECK	r0, 0x51
+	CALL	r6
+	CHECK	r0, 0x61
+	mov	r0, #0
+	mcr	p15, 0, r0, c7, c5, 0
+	CALL	r4
+	CHECK	r0, 0x42
+	CALL	r5
+	CHECK	r0, 0x52
+	CALL	r6
+	CHECK	r0, 0x62
 	CHECKPOINT
 
 	ldmfd	sp!, {r4-r11, pc}
