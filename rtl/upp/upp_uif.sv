@@ -134,7 +134,13 @@ module upp_uif #(
 		be[1] ? wdata[15:8] : nos_compare[15:8],
 		be[0] ? wdata[7:0] : nos_compare[7:0]
 	};
-	wire [15:0] active_compare = compare_written ? next_nos_compare : nos_compare;
+	// Decode the bus write in parallel with both comparisons. A write
+	// matching the current count also fires between ticks. On a tick
+	// it overrides the previous compare, including partial writes.
+	wire [15:0] next_count = nos_counter + 16'd1;
+	(* keep *) wire write_match = nos_counter == next_nos_compare ||
+	                             (nos_tick && next_count == next_nos_compare);
+	(* keep *) wire tick_match = nos_tick && nos_compare_valid && next_count == nos_compare;
 	wire [1:0] soft_set = wr && is_nos_enable && be[3] ? wdata[29:28] : 2'd0;
 	wire [1:0] soft_disable = wr && is_nos_enable && be[1] ? wdata[13:12] : 2'd0;
 	wire [1:0] soft_ack = wr && is_ctsi && be[1] ? wdata[13:12] : 2'd0;
@@ -172,7 +178,7 @@ module upp_uif #(
 			mdi_enable        <= 2'd0;
 			mdi_pending       <= 2'd0;
 		end else begin
-			if (nos_tick) nos_counter <= nos_counter + 16'd1;
+			if (nos_tick) nos_counter <= next_count;
 			if (compare_written) begin
 				nos_compare <= next_nos_compare;
 				nos_compare_valid <= 1'b1;
@@ -184,8 +190,7 @@ module upp_uif #(
 			nos_soft_pending <= (nos_soft_pending | soft_set) & ~(soft_disable | soft_ack);
 			mdi_enable      <= (mdi_enable | mdi_set) & ~mdi_disable;
 			mdi_pending     <= (mdi_pending & ~mdi_ack) | mdi_events;
-			if ((compare_written && nos_counter == next_nos_compare) ||
-			    (nos_tick && (nos_compare_valid || compare_written) && nos_counter + 16'd1 == active_compare))
+			if (compare_written ? write_match : tick_match)
 				nos_pending <= 1'b1;
 		end
 	end
