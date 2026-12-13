@@ -332,6 +332,14 @@ module arm925t_decode  (
         .o_instruction(expanded),.o_und(thumb_und),.o_force32_align(thumb_align),
         .o_instruction_valid(),.o_irq(),.o_fiq()
     );
+    // A byte-aligned logical MOV can forward Rm as late as the ALU
+    // without a second barrel shifter or a path to the flags.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic byte_move(input logic [31:0] ins);
+        return ins[27:20]==8'h1a && ins[11:10]!=0 && ins[9:6]==0 && !ins[4] &&
+            ins[15:12]!=4'd15 && ins[3:0]!=4'd15;
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
     always_comb begin
         // List extraction is parallel to Thumb expansion, not downstream of it.
         reg_list=i_word[15:0];
@@ -448,7 +456,15 @@ module arm925t_decode  (
             K_MRS:begin decoded.used[2]=1;if(!front.ins[22])decoded.tag[2]=6'd17;end
             K_MSR:begin decoded.used[1]=!front.ins[25];decoded.used[2]=front.ins[22];end
             K_BX:decoded.used[1]=1;
-            K_MEM:begin decoded.used[0]=1;decoded.used[1]=front.ins[27:26]==1?front.ins[25]:!front.ins[22];decoded.used[3]=!front.ins[20];end
+            K_MEM:begin
+                decoded.used[0]=1;
+                decoded.used[1]=front.ins[27:26]==1?front.ins[25]:!front.ins[22];
+                // Lane 3 already names Rd. For a load, carry it as an
+                // ordering dependency on an older load of the same Rd.
+                // The data itself only feeds stores. S/A can wait for a
+                // trusted hit or the older fill, as for a read of Rd.
+                decoded.used[3]=1;
+            end
             K_BLOCK:begin
                 decoded.tag[3]=bank({1'b0,front.first},transfer_mode);
                 decoded.dest[0]=decoded.tag[3];decoded.used[0]=1;decoded.used[3]=!front.ins[20];
@@ -489,7 +505,7 @@ module arm925t_decode  (
         // factors. Bases, unshifted words, store data and accumulators are late.
         case(decoded.kind)
             K_DP:begin
-                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0;
+                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!byte_move(front.ins);
                 decoded.early[2]=decoded.reg_shift;
             end
             K_MEM:begin
@@ -663,6 +679,7 @@ module arm925t_decode  (
         logic [1:0] t; logic [7:0] n; logic g;
         t=r.p.ins[6:5]; n={3'd0,r.p.ins[11:7]}; g=r.reg_shift;
         if((r.kind==K_DP||r.kind==K_MSR)&&r.p.ins[25])begin t=3; n={3'd0,r.p.ins[11:8],1'b0}; g=1; end
+        if(r.kind==K_DP&&byte_move(r.p.ins))begin t=0; n=0; g=1; end
         if(r.kind==K_MEM&&r.p.ins[27:26]==0)begin t=0; n=0; g=1; end
         if(r.kind!=K_DP&&r.kind!=K_MSR&&r.kind!=K_MEM)begin t=0; n=0; g=1; end
         return {t,n,(t==0?5'(-n[4:0]):n[4:0]),g};

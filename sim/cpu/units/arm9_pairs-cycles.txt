@@ -1,14 +1,14 @@
 # Sixteen repetitions and the trailing marker. The cases exercise uses of
 # a preceding load, ALU or multiply result, including immediate shifts.
 plain 33
-use_alu 64
-use_far 64
+use_alu 49
+use_far 49
 use_amount 81
 amount 49
-use_value 65
+use_value 49
 use_value2 65
-use_plain_of_shift 64
-use_base 64
+use_plain_of_shift 49
+use_base 49
 use_index 65
 use_mul_rs 81
 use_mul_rm 81
@@ -17,9 +17,9 @@ mul 50
 mul_use 50
 mul_mul 66
 mul3 146
-shifts 113
-sum_shift 49
-use_store_base 64
+shifts 97
+sum_shift 33
+use_store_base 49
 bytes 65
 use_value_s 65
 sum_shift_s 49

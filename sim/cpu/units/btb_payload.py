@@ -7,9 +7,9 @@ _state and _kind under A's finish, with o_btb_update. They now load on every
 clock with a record in A. Three checks, the first two against that commit's
 source read from git:
 
-1. Text. The two sources are the same but for where those seven assignments
-   stand, their right sides are the same, and the stage never reads the
-   seven fields.
+1. Text. The original change (dcf5c74) moved only those assignments.
+   The current execute stage must still have the same seven assignments
+   under a_valid and never read those fields. It may change other logic.
 2. Proof (yosys). In the present stage, beside registers loaded under finish
    as before: after any one clock from any state, o_btb_update high means
    that the seven fields equal those registers.
@@ -22,11 +22,13 @@ import re
 import subprocess
 
 GOLD = '631b6a0'
+MOVED = 'dcf5c74'
 FIELDS = ('pc', 'thumb', 'taken', 'hit', 'target', 'state', 'kind')
 root = Path(__file__).resolve().parents[3]
 out = root / 'sim/cpu/build/btb-payload'
 out.mkdir(parents=True, exist_ok=True)
 gold = subprocess.check_output(['git', 'show', GOLD + ':rtl/cpu/arm925t_execute.sv'], cwd=root, text=True)
+moved = subprocess.check_output(['git', 'show', MOVED + ':rtl/cpu/arm925t_execute.sv'], cwd=root, text=True)
 now = (root / 'rtl/cpu/arm925t_execute.sv').read_text()
 
 # ------------------------------------------------------------------ 1. text
@@ -37,9 +39,13 @@ load = re.compile(r'o_btb_(?:' + '|'.join(FIELDS) + r')<=(?!0;)[^;]+;')
 gold_bare, now_bare = bare(gold), bare(now)
 gold_loads, now_loads = load.findall(gold_bare), load.findall(now_bare)
 assert len(gold_loads) == 7 and sorted(gold_loads) == sorted(now_loads), (gold_loads, now_loads)
-rest_gold, rest_now = load.sub('', gold_bare), load.sub('', now_bare)
-assert rest_now.count('if(a_valid)beginend') == 1
-assert rest_gold == rest_now.replace('if(a_valid)beginend', ''), 'the sources differ elsewhere'
+moved_bare = bare(moved)
+assert sorted(load.findall(moved_bare)) == sorted(gold_loads)
+rest_gold, rest_moved = load.sub('', gold_bare), load.sub('', moved_bare)
+assert rest_moved.count('if(a_valid)beginend') == 1
+assert rest_gold == rest_moved.replace('if(a_valid)beginend', ''), 'the original change differs elsewhere'
+training = 'if(a_valid)begin' + ''.join(load.findall(moved_bare)) + 'end'
+assert training in moved_bare and training in now_bare
 body = now_bare[now_bare.index(');') + 2:]
 reads = re.findall(r'o_btb_(?:' + '|'.join(FIELDS) + r')(?!<=)', body)
 assert not reads, reads

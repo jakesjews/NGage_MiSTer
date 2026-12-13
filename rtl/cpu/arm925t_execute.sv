@@ -136,6 +136,7 @@ module arm925t_execute  (
         logic [31:0] pc,ins,next_pc,target,pred_target;
         logic [27:0] cpsr_low;
         logic [3:0] kind,condition;
+        logic short_skip;
         logic thumb,fault,first,last,direct,predicted,match_taken,match_fallthrough,pred_hit;
         logic [1:0] pred_state;
         logic [2:0] ras_pointer;
@@ -150,6 +151,7 @@ module arm925t_execute  (
         logic [3:0][5:0] tag;
         logic [3:0] late_used,pending;
         logic self_dep;
+        logic byte_move;
         logic signed [7:0] wb_offset;
         logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
@@ -229,6 +231,10 @@ module arm925t_execute  (
     logic [4:0] shift_rot;
     logic shift_register,shift_carry,carry_preserve,rrx;
     logic [31:0] left_a,right_a,store_a,special_a,alu_result;
+    // The only nonzero immediate register shifts admitted to A with
+    // Rm late are the byte moves selected in decode.
+    wire [31:0] byte_shifted = a.ins[5] ?
+        (right_a >> {a.ins[11:10],3'b000}) : (right_a << {a.ins[11:10],3'b000});
     logic [3:0] alu_flags,next_flags;
     logic condition_pass,finish,accept,space,product_phase,mac_phase,will_write_flags;
     logic [1:0] planned_writes;
@@ -349,6 +355,13 @@ module arm925t_execute  (
     assign space=!a_valid||finish;
     assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
     assign o_multiply_wait=product_phase||mac_phase;
+    // Bcc +0 skips one ARM or Thumb instruction. When the fetch stream
+    // is sequential and that word is an ordinary ALU op entering A,
+    // discard just that slot. Its successor is already the target.
+    // Anything that could fence, redirect or fault takes normal recovery.
+    wire can_skip = a.short_skip && !i_predicted && !i_fault &&
+        i_kind==DP && i_dest[0]!=15;
+    wire annul = a_valid && condition_pass && can_skip;
     assign o_ready_payload=i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
@@ -413,7 +426,7 @@ module arm925t_execute  (
                 o_cpsr={flags,a.cpsr_low};o_cpsr_next={next_flags,a.cpsr_low};
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
-                o_result[0]=alu_result;o_result[1]=0;
+                o_result[0]=a.byte_move?byte_shifted:alu_result;o_result[1]=0;
                 o_address=alu_result;o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
@@ -463,6 +476,13 @@ module arm925t_execute  (
         a_candidate_match[1][src][prod][lane]=prod==1?a.tag[src]==i_advance_tag[prod][lane]:
             a_new_m_match[i_advance_skid][src][lane];
     end
+    // synthesis translate_off
+    always_ff @(posedge i_clk)
+        if(!i_reset && accept && annul)
+            assert(finish && wrong_prediction && i_pc==a.next_pc &&
+                   i_next_pc==a.target && i_thumb==a.thumb && i_first && i_last)
+                else $fatal(1,"short branch did not skip a single sequential word");
+    // synthesis translate_on
     // PAYLOAD_FREE: a flush resets the control and valid state only (the
     // block below); the payload (A's record, the held operands, the
     // multiplier partials, the redirect/BTB fields) loads as it would
@@ -530,8 +550,8 @@ module arm925t_execute  (
                 a_valid<=0;flags<=next_flags;
                 o_serial_continue<=a.kind==MSR&&!a.ins[22]&&a.ins[16]&&msr_same_mode&&!a.fault;
                 if(a.kind==BLOCK&&a.first)block_base<=left_a;
-                o_btb_update<=(a.kind==BR||a.kind==BX||(a.kind==SUFFIX&&a.direct))&&!a.fault;
-                o_redirect<=wrong_prediction;
+                o_btb_update<=(a.kind==BR||a.kind==BX||(a.kind==SUFFIX&&a.direct))&&!a.fault&&!(accept&&can_skip);
+                o_redirect<=wrong_prediction&&!(accept&&annul);
                 o_redirect_target<={actual_target[31:1],1'b0};o_redirect_thumb<=actual_thumb;
                 o_redirect_link<={a.next_pc[31:1],a.thumb};
                 o_redirect_pointer<=a.ras_pointer;o_redirect_count<=a.ras_count;
@@ -539,12 +559,14 @@ module arm925t_execute  (
                     condition_pass&&a.kind==BX&&a.ins[3:0]==14?2'd2:2'd0;
             end
             if(accept)begin
-                a_valid<=1;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a_valid<=!annul;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a.short_skip<=i_kind==BR&&!i_fault&&!i_direct&&!i_predicted&&i_instruction[24:0]==0;
                 a.pc<=i_pc;a.ins<=i_instruction;a.next_pc<=i_next_pc;a.target<=i_branch_target;
                 a.pred_target<=i_pred_target;a.cpsr_low<={i_cpsr[27:8],interrupt_mask,i_cpsr[5:0]};a.kind<=i_kind;a.condition<=i_condition;
                 a.thumb<=i_thumb;a.fault<=i_fault;a.first<=i_first;a.last<=i_last;
                 a.direct<=i_direct;a.predicted<=i_predicted;a.match_taken<=i_match_taken;
                 a.match_fallthrough<=i_match_fallthrough;a.pred_hit<=i_pred_hit;a.pred_state<=i_pred_state;a.ras_pointer<=i_ras_pointer;a.ras_count<=i_ras_count;
+                a.byte_move<=i_kind==DP&&!i_early[1]&&!i_instruction[25]&&i_instruction[11:10]!=0;
                 a.spsr_tag<=i_tag[2];a.self_dep<=i_self_dep;a.dest<=i_dest;a.writes<=planned_writes;a.left<=operand[0];a.right<=shifted;
                 a.store_data<=operand[3];a.special<=operand[2];a.cpsr_read<=tag_psr[2];
                 a.op<=i_instruction[24:21];a.set_flags<=i_instruction[20]||(i_kind==DP&&i_instruction[24:23]==2'b10);

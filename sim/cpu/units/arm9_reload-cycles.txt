@@ -2,16 +2,16 @@
 # nouse has an independent add, use adds the loaded value, copy stores it.
 # over adds and then overwrites the destination. dead loads twice in a row.
 # same reuses one destination and diff rotates through four.
-nouse_same 15
+nouse_same 9
 nouse_diff 9
-use_same 16
+use_same 13
 use_diff 13
-copy_same 16
+copy_same 13
 over_same 21
-dead_same 30
-thumb_nouse_same 15
+dead_same 16
+thumb_nouse_same 9
 thumb_nouse_diff 9
-thumb_use_same 16
-thumb_copy_same 16
+thumb_use_same 13
+thumb_copy_same 13
 thumb_over_same 21
-thumb_dead_same 30
+thumb_dead_same 16
