@@ -127,6 +127,7 @@ module arm925t_cp15
 
         // FCSE register.
         output logic      [7:0]                   o_pid,
+        output logic      [6:0]                   o_next_pid,
 
         // L4 Enable
         output logic                              o_l4_enable,
@@ -400,7 +401,7 @@ begin
                 o_icache_en <= r[1][12];             // Instruction cache enable.
                 o_mmu_en    <= r[1][0];              // MMU enable.
                 o_mmu_en_d  <= r[1][0];              // ARM925T: and its copy.
-                o_pid       <= {1'd0, r[13][31:25]}; // PID register.
+                o_pid       <= {1'd0, o_next_pid}; // PID register.
 
                 // ARM925T: ARMv4T interworking is fixed with V4T (no L4 bit).
                 o_l4_enable <= 1'd1; // ARMv4T: no L4 (loads to PC interwork).
@@ -968,6 +969,7 @@ assign r0 = r[0];
 assign r1 = r[1];
 assign r2 = r[2];
 assign r3 = r[3];
+assign o_next_pid = r[13][31:25];
 assign r4 = r[4];
 assign r5 = r[5];
 assign r6 = r[6];

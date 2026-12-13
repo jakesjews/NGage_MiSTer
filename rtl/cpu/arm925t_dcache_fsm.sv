@@ -54,7 +54,7 @@ input   logic                      i_cache_hit_early, // ARM925T: registered tag
 input   logic                      i_idle_store_ok,
 input   logic                      i_hit_ok, // ARM925T: registered TLB hit eligibility.
 input   logic                      i_rd,
-input   logic                      i_wr,
+input   logic                      i_wr, i_store,
 input   logic    [31:0]            i_din,
 input   logic    [3:0]             i_ben,
 input   logic                      i_align_fault, // ARM925T: alignment fault.
@@ -650,8 +650,21 @@ wire err2_flat = state_ff[IDLE] && access_now && !i_align_fault && !i_fault && i
 assign o_ack = ack_idle_flat || state_ff[UNC_DONE] || hum_ack;
 assign o_err = err_flat;
 assign o_err2 = err2_flat;
-assign o_ack_fast = (state_ff[IDLE] && !i_align_fault && i_cache_en && i_hit_ok && i_tlb_hit_ready && !(i_wr && i_post_full)) || hum_ack ||
-                    state_ff[UNC_DONE];
+// The core qualifies the early response with its live request.
+// Sample the registered operation here without waiting for that strobe.
+// Only i_wr can cause an actual write.
+wire fast_slot = state_ff[IDLE] && i_tlb_hit_ready && !(i_store && i_post_full);
+assign o_ack_fast = state_ff[UNC_DONE] ||
+                    (!i_align_fault && i_cache_en && i_hit_ok &&
+                     (fast_slot || (hum_slot_ff && i_cache_hit_early)));
+// In IDLE the request holds the lookup precisely when it cannot
+// acknowledge. The two active uncached stages hold it unconditionally.
+assign o_hold = state_ff[UNCACHEABLE_PREPARE] || state_ff[UNCACHEABLE] ||
+                (state_ff[IDLE] && !ack_idle_flat);
+// synthesis translate_off
+always @(posedge i_clk) if(!i_reset && access_now)
+        assert(i_store == i_wr) else $fatal(1,"D-cache operation changed while active");
+// synthesis translate_on
 assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 assign o_fill_busy_nxt = fill_busy_nxt;
 assign fill_busy_nxt = state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE] ||
@@ -747,7 +760,6 @@ begin:next_state_logic
         o_far                   = 0;
         o_cache_inv_done        = 0;
         o_cache_clean_done      = 0;
-        o_hold                  = 1'd0;
 
         // ======================================================
         // Generate output data.
@@ -828,7 +840,7 @@ begin:next_state_logic
                 else if ( i_rd || i_wr )
                 begin
                         if (i_wr && post_stream) begin
-                                o_hold = i_post_full;
+                                // The store queue accepts the request or holds it here.
                         end
                         else if (!i_cache_en || !i_cacheable || (i_wr && i_wt))
                         begin
@@ -838,7 +850,6 @@ begin:next_state_logic
                                 state_nxt[IDLE] = 1'd0;
                                 state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
 
-                                o_hold          = 1'd1;
                         end
                         else // Cacheable read or write-back store
                         begin
@@ -851,10 +862,7 @@ begin:next_state_logic
                                 // state machine (timing).
                                 //
 
-                                if (i_wr && i_post_full) begin
-                                        // Keep the hit and victim until the queue has space.
-                                        o_hold = 1'b1;
-                                end else if (!post_eligible && !i_cache_hit) begin
+                                if (!(i_wr && i_post_full) && !post_eligible && !i_cache_hit) begin
                                         adr_ctr_nxt = 0;
                                         state_nxt[IDLE] = 1'b0;
                                         // A dirty physical synonym must drain before the fill.
@@ -869,7 +877,6 @@ begin:next_state_logic
 
         state_ff[UNCACHEABLE_PREPARE]:
         begin
-                o_hold          = 1'd1;
 
                 state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
                 state_nxt[UNCACHEABLE]         = 1'd1;
@@ -885,7 +892,6 @@ begin:next_state_logic
 
         state_ff[UNCACHEABLE]: // Uncacheable reads and writes definitely go through this.
         begin
-                o_hold = 1'd1;
 
                 if ( i_wb_ack | i_wb_err )
                 begin
@@ -899,7 +905,6 @@ begin:next_state_logic
 
         state_ff[UNC_DONE]: // ARM925T: the uncacheable access completes.
         begin
-                o_hold          = 1'd0;
 
                 state_nxt[UNC_DONE] = 1'd0;
                 state_nxt[IDLE]     = 1'd1;
@@ -1112,7 +1117,6 @@ begin:next_state_logic
                 o_far                   = 'x;
                 o_cache_inv_done        = 'x;
                 o_cache_clean_done      = 'x;
-                o_hold                  = 'x;
         end
         endcase
 end : next_state_logic

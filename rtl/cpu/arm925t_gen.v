@@ -2257,8 +2257,19 @@ module arm925t_core (
 	assign o_data_stall = 0;
 	assign o_instr_wb_adr_nxt = fcse(f_address_nxt);
 	assign o_instr_wb_adr_check = fcse(f_address_check);
-	assign o_instr_wb_adr = fcse(f_address);
+	wire [6:0] next_pid;
+	wire [6:0] fetch_region = (o_code_stall ? f_address[31:25] : f_address_check[31:25]);
+	(* dont_retime *) reg [6:0] fetch_prefix;
+	always @(posedge i_clk)
+		if (i_reset)
+			fetch_prefix <= 0;
+		else
+			fetch_prefix <= (fetch_region == 0 ? next_pid : fetch_region);
+	assign o_instr_wb_adr = {fetch_prefix, f_address[24:0]};
 	assign o_instr_wb_cyc = o_instr_wb_stb;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	assign o_instr_wb_we = 0;
 	assign o_instr_wb_sel = 15;
 	assign o_cpsr = cpsr[CPSR_MODE:0];
@@ -2830,6 +2841,7 @@ module arm925t_core (
 		.o_wfi(o_dbg_wfi),
 		.o_sr(o_sr),
 		.o_pid(o_pid),
+		.o_next_pid(next_pid),
 		.o_l4_enable(l4_enable),
 		.o_dcache_inv(o_dcache_inv),
 		.o_icache_inv(o_icache_inv),
@@ -2879,6 +2891,7 @@ module arm925t_cp15 (
 	o_wfi,
 	o_sr,
 	o_pid,
+	o_next_pid,
 	o_l4_enable,
 	o_dcache_inv,
 	o_icache_inv,
@@ -2934,6 +2947,7 @@ module arm925t_cp15 (
 	output wire o_wfi;
 	output reg [1:0] o_sr;
 	output reg [7:0] o_pid;
+	output wire [6:0] o_next_pid;
 	output reg o_l4_enable;
 	output reg o_dcache_inv;
 	output reg o_icache_inv;
@@ -3362,7 +3376,7 @@ module arm925t_cp15 (
 			65536: xCACHE_TYPE_WORD[8-:3] = 3'd7;
 			default: begin
 				xCACHE_TYPE_WORD[8-:3] = {3 {1'bx}};
-				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:293:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Code cache size not in range.");
+				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:294:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Code cache size not in range.");
 				$finish(2);
 			end
 		endcase
@@ -3393,7 +3407,7 @@ module arm925t_cp15 (
 			65536: xCACHE_TYPE_WORD[20-:3] = 3'd7;
 			default: begin
 				xCACHE_TYPE_WORD[20-:3] = {3 {1'bx}};
-				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:322:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Data cache size not in range.");
+				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:323:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Data cache size not in range.");
 				$finish(2);
 			end
 		endcase
@@ -3445,7 +3459,7 @@ module arm925t_cp15 (
 			o_icache_en <= r[1][12];
 			o_mmu_en <= r[1][0];
 			o_mmu_en_d <= r[1][0];
-			o_pid <= {1'd0, r[13][31:25]};
+			o_pid <= {1'd0, o_next_pid};
 			o_l4_enable <= 1'd1;
 			o_hivecs <= r[1][13];
 			o_align_en <= r[1][1];
@@ -3757,6 +3771,7 @@ module arm925t_cp15 (
 	assign r1 = r[1];
 	assign r2 = r[2];
 	assign r3 = r[3];
+	assign o_next_pid = r[13][31:25];
 	assign r4 = r[4];
 	assign r5 = r[5];
 	assign r6 = r[6];
@@ -3775,6 +3790,7 @@ module arm925t_dcache_fsm (
 	i_hit_ok,
 	i_rd,
 	i_wr,
+	i_store,
 	i_din,
 	i_ben,
 	i_align_fault,
@@ -3883,6 +3899,7 @@ module arm925t_dcache_fsm (
 	input wire i_hit_ok;
 	input wire i_rd;
 	input wire i_wr;
+	input wire i_store;
 	input wire [31:0] i_din;
 	input wire [3:0] i_ben;
 	input wire i_align_fault;
@@ -3952,7 +3969,7 @@ module arm925t_dcache_fsm (
 	input wire i_wt;
 	input wire i_busy;
 	input wire i_tlb_hit_ready;
-	output reg o_hold;
+	output wire o_hold;
 	(* dont_retime *) output reg o_idle;
 	(* dont_retime *) output reg o_live_lookup;
 	(* dont_retime *) output reg o_fill_busy;
@@ -4641,7 +4658,12 @@ module arm925t_dcache_fsm (
 	assign o_ack = (ack_idle_flat || state_ff[UNC_DONE]) || hum_ack;
 	assign o_err = err_flat;
 	assign o_err2 = err2_flat;
-	assign o_ack_fast = ((((((state_ff[IDLE] && !i_align_fault) && i_cache_en) && i_hit_ok) && i_tlb_hit_ready) && !(i_wr && i_post_full)) || hum_ack) || state_ff[UNC_DONE];
+	wire fast_slot = (state_ff[IDLE] && i_tlb_hit_ready) && !(i_store && i_post_full);
+	assign o_ack_fast = state_ff[UNC_DONE] || (((!i_align_fault && i_cache_en) && i_hit_ok) && (fast_slot || (hum_slot_ff && i_cache_hit_early)));
+	assign o_hold = (state_ff[UNCACHEABLE_PREPARE] || state_ff[UNCACHEABLE]) || (state_ff[IDLE] && !ack_idle_flat);
+	always @(posedge i_clk)
+		if (!i_reset && access_now)
+			;
 	assign o_err_fast = state_ff[UNC_DONE] && unc_err_ff;
 	assign o_fill_busy_nxt = fill_busy_nxt;
 	assign fill_busy_nxt = (((((state_nxt[CLEAN_SINGLE] || state_nxt[FETCH_SINGLE]) || state_nxt[UNLOCK_REG]) || state_nxt[UNLOCK_WR]) || state_nxt[RELOOKUP0]) || state_nxt[RELOOKUP1]) || state_nxt[RELOOKUP2];
@@ -4723,7 +4745,6 @@ module arm925t_dcache_fsm (
 		o_far = 0;
 		o_cache_inv_done = 0;
 		o_cache_clean_done = 0;
-		o_hold = 1'd0;
 		if (state_ff[UNC_DONE])
 			o_dat = ld_transform(unc_dat_ff, ldfmt);
 		else
@@ -4757,15 +4778,12 @@ module arm925t_dcache_fsm (
 					;
 				else if (i_rd || i_wr) begin
 					if (i_wr && post_stream)
-						o_hold = i_post_full;
+						;
 					else if ((!i_cache_en || !i_cacheable) || (i_wr && i_wt)) begin
 						state_nxt[IDLE] = 1'd0;
 						state_nxt[UNCACHEABLE_PREPARE] = 1'd1;
-						o_hold = 1'd1;
 					end
-					else if (i_wr && i_post_full)
-						o_hold = 1'b1;
-					else if (!post_eligible && !i_cache_hit) begin
+					else if ((!(i_wr && i_post_full) && !post_eligible) && !i_cache_hit) begin
 						adr_ctr_nxt = 0;
 						state_nxt[IDLE] = 1'b0;
 						if ((i_cache_tag_valid && cache_dirty) && victim_alias)
@@ -4776,7 +4794,6 @@ module arm925t_dcache_fsm (
 				end
 			end
 			state_ff[UNCACHEABLE_PREPARE]: begin
-				o_hold = 1'd1;
 				state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
 				state_nxt[UNCACHEABLE] = 1'd1;
 				o_wb_adr_nxt = phy_addr;
@@ -4785,16 +4802,13 @@ module arm925t_dcache_fsm (
 				o_wb_dat_nxt = din;
 				o_wb_sel_nxt = ben;
 			end
-			state_ff[UNCACHEABLE]: begin
-				o_hold = 1'd1;
+			state_ff[UNCACHEABLE]:
 				if (i_wb_ack | i_wb_err) begin
 					state_nxt[UNCACHEABLE] = 1'd0;
 					state_nxt[UNC_DONE] = 1'd1;
 					kill_bus_payload;
 				end
-			end
 			state_ff[UNC_DONE]: begin
-				o_hold = 1'd0;
 				state_nxt[UNC_DONE] = 1'd0;
 				state_nxt[IDLE] = 1'd1;
 				if (unc_err_ff) begin
@@ -4921,7 +4935,6 @@ module arm925t_dcache_fsm (
 				o_far = 1'sbx;
 				o_cache_inv_done = 1'sbx;
 				o_cache_clean_done = 1'sbx;
-				o_hold = 1'sbx;
 			end
 		endcase
 	end
@@ -4939,6 +4952,7 @@ module arm925t_dcache (
 	i_address_nxt,
 	i_rd,
 	i_wr,
+	i_store,
 	i_ben,
 	i_dat,
 	i_align_fault,
@@ -5034,6 +5048,7 @@ module arm925t_dcache (
 	input wire [31:0] i_address_nxt;
 	input wire i_rd;
 	input wire i_wr;
+	input wire i_store;
 	input wire [3:0] i_ben;
 	input wire [31:0] i_dat;
 	input wire i_align_fault;
@@ -5392,6 +5407,7 @@ module arm925t_dcache (
 		.i_cache_hit_early(tr_cache_hit_early),
 		.i_rd(i_rd),
 		.i_wr(i_wr),
+		.i_store(i_store),
 		.i_din(i_dat),
 		.i_align_fault(i_align_fault),
 		.i_va(i_va),
@@ -11786,7 +11802,7 @@ module arm925t_tlb_check (
 	input wire [(54 - $clog2(FPAGE_TLB_ENTRIES)) - 1:0] i_fptlb_rdata;
 	input wire i_fptlb_rdav;
 	(* dont_retime *) output reg o_store_ok;
-	output reg o_hit_ok;
+	(* dont_retime, preserve *) output reg o_hit_ok;
 	(* dont_retime, preserve *) output reg o_hit_ok_short;
 	output reg o_walk;
 	output reg [31:0] o_walk_va;
@@ -14070,6 +14086,7 @@ module arm925t_top (
 		.i_rd_check(cpu_dre_check),
 		.i_rd(!cpu_dc_we && cpu_dc_stb),
 		.i_wr(cpu_dc_we && cpu_dc_stb),
+		.i_store(cpu_dc_we),
 		.i_ben(cpu_dc_sel),
 		.i_dat(cpu_dc_dat),
 		.i_align_fault(cpu_align_fault),

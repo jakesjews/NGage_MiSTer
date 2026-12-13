@@ -752,7 +752,21 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_data_stall=0;
     assign o_instr_wb_adr_nxt=fcse(f_address_nxt);
     assign o_instr_wb_adr_check=fcse(f_address_check);
-    assign o_instr_wb_adr=fcse(f_address);assign o_instr_wb_cyc=o_instr_wb_stb;
+    // Register the FCSE prefix on F1 -> F2 alongside the fetch PC.
+    // CP15 publishes the PID on the same edge. A held lookup keeps its
+    // PC but still sees a new PID, exactly as a live FCSE lookup would.
+    logic [6:0] next_pid;
+    wire [6:0] fetch_region=o_code_stall ? f_address[31:25] : f_address_check[31:25];
+    (* dont_retime *) logic [6:0] fetch_prefix;
+    always_ff @(posedge i_clk)
+        if(i_reset)fetch_prefix<=0;
+        else fetch_prefix<=fetch_region==0 ? next_pid : fetch_region;
+    assign o_instr_wb_adr={fetch_prefix,f_address[24:0]};
+    assign o_instr_wb_cyc=o_instr_wb_stb;
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset)
+        assert (o_instr_wb_adr==fcse(f_address)) else $fatal(1,"F2 lost its FCSE prefix");
+    // synthesis translate_on
     assign o_instr_wb_we=0;assign o_instr_wb_sel=15;assign o_cpsr=cpsr[CPSR_MODE:0];
 
     assign w_serial=w_cls.serial;
@@ -1245,6 +1259,7 @@ arm925t_cp15 #(
         .o_wfi                  (o_dbg_wfi),
         .o_sr                   (o_sr),
         .o_pid                  (o_pid),
+        .o_next_pid             (next_pid),
         .o_l4_enable            (l4_enable),
         .o_dcache_inv           (o_dcache_inv),
         .o_icache_inv           (o_icache_inv),

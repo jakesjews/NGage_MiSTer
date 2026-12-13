@@ -68,7 +68,7 @@ input logic [`ARM925T_FPAGE_TLB_WDT-1:0]     i_fptlb_rdata,  // Fine page TLB re
 input logic                              i_fptlb_rdav,   // Fine page TLB valid.
 
 (* dont_retime *) output logic           o_store_ok,
-output logic                            o_hit_ok,       // ARM925T: translated, permitted cache hit (WB stores only).
+(* dont_retime, preserve *) output logic o_hit_ok,       // ARM925T: translated, permitted cache hit (WB stores only).
 // ARM925T: o_hit_ok's copy for the D-cache's short hit, kept a register of
 // its own (no retiming, no merging): the CPU's W hit starts at a flop.
 (* dont_retime, preserve *) output logic o_hit_ok_short,

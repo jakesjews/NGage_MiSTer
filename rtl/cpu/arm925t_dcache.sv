@@ -61,7 +61,7 @@ input   logic    [31:0]  i_address_nxt,
 
 // Other control signals from/to processor.
 input   logic            i_rd,
-input   logic            i_wr,
+input   logic            i_wr, i_store,
 input   logic [3:0]      i_ben,
 input   logic [31:0]     i_dat,
 input   logic            i_align_fault,  // ARM925T: alignment fault (see arm925t_core).
@@ -240,6 +240,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .i_cache_hit_early      (tr_cache_hit_early),
         .i_rd                   (i_rd),
         .i_wr                   (i_wr),
+        .i_store                (i_store),
         .i_din                  (i_dat),
         .i_align_fault          (i_align_fault),
         .i_va                   (i_va),

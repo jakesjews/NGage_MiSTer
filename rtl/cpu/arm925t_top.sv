@@ -490,6 +490,7 @@ u_data_cache (
 .i_rd_check             (cpu_dre_check),
 .i_rd                   (!cpu_dc_we && cpu_dc_stb),
 .i_wr                   ( cpu_dc_we && cpu_dc_stb),
+.i_store                (cpu_dc_we),
 .i_ben                  (cpu_dc_sel),
 .i_dat                  (cpu_dc_dat),
 .i_align_fault          (cpu_align_fault),
