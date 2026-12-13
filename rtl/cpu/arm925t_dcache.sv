@@ -602,11 +602,13 @@ begin
         end
 end
 
+wire reselect = !o_wb_stb || i_wb_ack || i_wb_err;
+
 // Next state logic.
 always_comb
 begin
         // Change state only if strobe is inactive or strobe has just completed.
-        if ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) )
+        if (reselect)
         begin
                 casez(eligible_cyc)
                 4'b1??? : state_nxt = SELECT_POST;
@@ -641,17 +643,24 @@ end
 // chooses has CYC whenever any has; one level after the acknowledge
 // instead of through the select (timing).
 //
-assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ) ? (|eligible_cyc) : (|(state_ff & wb_cyc));
+assign o_wb_cyc_nxt = reselect ? (|eligible_cyc) : (|(state_ff & wb_cyc));
 
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = (!o_wb_stb || i_wb_ack || i_wb_err) ?
-        ((eligible_cyc[3] && wb_stb[3]) ||
-         (!eligible_cyc[3] && eligible_cyc[2] && wb_stb[2]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && eligible_cyc[1] && wb_stb[1]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && !eligible_cyc[1] && eligible_cyc[0] && wb_stb[0])) :
+// ARM925T: all four data managers drive CYC and STB together. The
+// store queue can launch while the other three are blocked. A stalled
+// transfer keeps its manager, even if a posted write arrives meanwhile.
+assign o_wb_stb_nxt = reselect ?
+        (wb_stb[3] || (!post_busy && !post_push && |wb_stb[2:0])) :
         (|(state_ff & wb_stb));
+
+`ifdef VERILATOR
+always_ff @(posedge i_clk) begin
+        if (!i_reset) begin
+                assert (wb_stb == wb_cyc);
+                assert (o_wb_stb_nxt == (|(state_nxt & wb_stb &
+                        (reselect ? eligible_cyc : 4'hf))));
+        end
+end
+`endif
 
 // Combo signals for external MUXing.
 always_comb
