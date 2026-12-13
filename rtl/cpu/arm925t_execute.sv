@@ -340,10 +340,11 @@ module arm925t_execute #(
     // or pass Rn straight through. A post-indexed operation adds zero
     // here while its write-back goes through the normal ALU.
     (* dont_retime *) logic [31:0] address_base;
-    (* dont_retime *) logic indexed,subtract;
+    (* dont_retime *) logic indexed,subtract,late_base;
     wire [31:0] offset = {a.rrx ? flags[1] : a.right[31],a.right[30:0]};
     wire [31:0] delta = {32{indexed}} & (offset ^ {32{subtract}});
-    wire [31:0] cache_address = address_base + delta + {31'b0,subtract};
+    wire [31:0] indexed_address = address_base + delta + {31'b0,subtract};
+    wire [31:0] cache_address = late_base ? left_a : indexed_address;
     logic [31:0] address_sum;
     arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
@@ -428,6 +429,7 @@ module arm925t_execute #(
     always_ff @(posedge i_clk) if(a_space)begin
         if(i_valid&&(i_kind==MEM||i_kind==SWP||(i_kind==BLOCK&&i_first)))
             address_base<=operand[0];
+        late_base<=i_kind==MEM&&!i_early[0];
         indexed<=i_kind==BLOCK||(i_kind==MEM&&i_instruction[24]);
         subtract<=i_kind==MEM&&i_instruction[24]&&!i_instruction[23];
     end else if(repair_a[0])begin
@@ -588,7 +590,11 @@ module arm925t_execute #(
             else $fatal(1,"W did not supply or reserve the early address base");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
-        assert (address_base==left_a) else $fatal(1,"Lost the active address base");
+        if(late_base)
+            assert (a.kind==MEM&&(!a.ins[24]||right_a==0))
+                else $fatal(1,"An indexed transfer took the late base");
+        else
+            assert (address_base==left_a) else $fatal(1,"Lost the active address base");
         assert (o_address==((a.kind==SWP||(a.kind==MEM&&!a.ins[24])) ? left_a : address_sum))
             else $fatal(1,"Registered address operands disagree with ALU");
     end

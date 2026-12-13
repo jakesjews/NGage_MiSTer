@@ -1,6 +1,6 @@
 # A can use a W hit immediately. The shifter still waits for S.
 # A blocked request now registers its response before a restart.
-# S captures the address base and register offset before A.
+# S captures the address adder inputs. Plain and post-indexed bases can arrive in A.
 # The S base can take a trusted hit directly into its register.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
 # Name, last visit predictor on/off; optional penultimate visit on/off.
@@ -14,7 +14,7 @@ dp_pc 2 11
 dp_regshift_pc 3 12
 ldr_independent 3 3
 ldr_alu 4 4
-ldr_base 5 5
+ldr_base 4 4
 ldr_shift_amount 7 7
 ldr_shift_value 6 6
 ldr_store 4 4

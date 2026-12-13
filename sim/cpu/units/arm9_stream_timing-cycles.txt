@@ -1,5 +1,6 @@
 # A blocked request now registers its response before a restart.
-# S captures the address base and register offset before A.
+# Post-indexing can take the preceding base update in A. The seven
+# dependent pairs in each eight-word stream no longer wait in S.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
 # Name, last visit predictor on/off; optional penultimate visit on/off.
 # Exact implementation regression counts, not the design acceptance targets.
@@ -9,6 +10,6 @@ stores_same 9
 stores_sets 15 9 9 9
 loads_same 9 9
 loads_sets 9 9
-stores_index 16 16
-loads_index 16 16
+stores_index 9 9
+loads_index 9 9
 mixed 9 9

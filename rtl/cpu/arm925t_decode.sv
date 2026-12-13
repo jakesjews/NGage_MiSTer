@@ -565,14 +565,19 @@ module arm925t_decode  (
             end
             default:;
         endcase
-        // Capture both address inputs before A. Only the first word
-        // of a block reads Rn. Store data still uses the late bypass.
+        // Capture the inputs of the address adder before A. A plain
+        // register address and a post-indexed access use Rn directly,
+        // so both can accept a late base. Write-back still uses the ALU.
         case(decoded.kind)
             K_DP:begin
                 decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!byte_move(front.ins);
                 decoded.early[2]=decoded.reg_shift;
             end
-            K_MEM:decoded.early[1:0]=decoded.used[1:0];
+            K_MEM:begin
+                decoded.early[1]=decoded.used[1];
+                decoded.early[0]=front.ins[24] && (decoded.used[1] ||
+                    (front.ins[26] ? front.ins[11:0]!=0 : {front.ins[11:8],front.ins[3:0]}!=0));
+            end
             K_BLOCK,K_SWP:decoded.early[0]=1;
             K_MUL,K_MULL:decoded.early=4'b0110;
             default:;
