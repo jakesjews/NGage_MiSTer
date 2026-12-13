@@ -8940,6 +8940,7 @@ module arm925t_icache_fsm (
 	i_fsr,
 	i_far,
 	i_fault,
+	i_fill_ok,
 	i_cacheable,
 	i_busy,
 	o_hold,
@@ -9015,6 +9016,7 @@ module arm925t_icache_fsm (
 	input wire [7:0] i_fsr;
 	input wire [31:0] i_far;
 	input wire i_fault;
+	input wire i_fill_ok;
 	input wire i_cacheable;
 	input wire i_busy;
 	output reg o_hold;
@@ -9299,7 +9301,7 @@ module arm925t_icache_fsm (
 	localparam integer SET_TOP = $clog2(CACHE_SIZE / WAYS);
 	reg held_miss;
 	always @(posedge i_clk) held_miss <= ((((((((((((!i_reset && ((state_ff == FETCH_SINGLE) || (state_ff == FILL_COMPLETE))) && i_stall) && i_rd) && !i_wr) && !wr) && !i_cache_hit) && (i_address[31:SET_TOP] == address[31:SET_TOP])) && (i_address[SET_TOP - 1:LINE_BIT] != address[SET_TOP - 1:LINE_BIT])) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !(i_cache_tag_valid && cache_dirty);
-	wire next_fill = ((((((((((CACHE_LINE == 16) && held_miss) && i_rd) && !i_wr) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !i_cache_hit) && fill_no_late_error_ff) && !fill_fault_ff;
+	wire next_fill = (((((((((((CACHE_LINE == 16) && held_miss) && i_fill_ok) && i_rd) && !i_wr) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !i_cache_hit) && fill_no_late_error_ff) && !fill_fault_ff;
 	assign o_dbg_icache[0] = ((state_ff == FETCH_SINGLE) && take) && (o_wb_cti_ff == CTI_EOB);
 	assign o_dbg_icache[1] = (((state_ff == FETCH_SINGLE) && o_wb_cyc_ff) && o_wb_stb_ff) && !take;
 	assign o_fill_pending = (state_ff == FETCH_SINGLE) && !fill_no_late_error_ff;
@@ -10059,6 +10061,7 @@ module arm925t_icache (
 	wire [31:0] cache_address;
 	wire hold;
 	wire idle;
+	wire tlb_fill_ok;
 	reg [2:0] wb_err;
 	wire unused;
 	assign o_dbg_icache[2] = o_dbg_icache[1] && (state_ff == SELECT_CCH);
@@ -10112,6 +10115,7 @@ module arm925t_icache (
 		.i_fsr(tlb_fsr),
 		.i_far(tlb_far),
 		.i_fault(tlb_fault),
+		.i_fill_ok(tlb_fill_ok),
 		.i_cacheable(tlb_cacheable),
 		.i_busy(tlb_busy),
 		.o_err2(o_err2),
@@ -10270,7 +10274,7 @@ module arm925t_icache (
 		.o_fault(tlb_fault),
 		.o_wt(),
 		.o_bufferable(),
-		.o_hit_ok(),
+		.o_hit_ok(tlb_fill_ok),
 		.o_hit_ok_short(),
 		.o_cacheable(tlb_cacheable),
 		.o_busy(tlb_busy),

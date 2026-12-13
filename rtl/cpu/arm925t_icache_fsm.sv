@@ -108,7 +108,7 @@ output logic [31:0]                 o_address,
 input   logic    [31:0]            i_phy_addr,
 input   logic    [7:0]             i_fsr,
 input   logic    [31:0]            i_far,
-input   logic                      i_fault,
+input   logic                      i_fault, i_fill_ok,
 input   logic                      i_cacheable,
 input   logic                      i_busy,
 output  logic                      o_hold,
@@ -261,7 +261,11 @@ always_ff @(posedge i_clk)
                 i_address[SET_TOP-1:LINE_BIT] != address[SET_TOP-1:LINE_BIT] &&
                 !i_busy && !i_fault && i_cache_en && i_cacheable &&
                 !(i_cache_tag_valid && cache_dirty);
-wire next_fill = CACHE_LINE == 16 && held_miss && i_rd && !i_wr &&
+// The normal TLB fault and walk outputs require the cache to be
+// idle. During installation a missing translation can look cacheable.
+// The registered check is valid in this state too. Require its hit,
+// permission and cacheability before using the translated address.
+wire next_fill = CACHE_LINE == 16 && held_miss && i_fill_ok && i_rd && !i_wr &&
                 !i_busy && !i_fault && i_cache_en && i_cacheable &&
                 !i_cache_hit && fill_no_late_error_ff && !fill_fault_ff;
 wire install = state_ff == FILL_COMPLETE && !i_stall;

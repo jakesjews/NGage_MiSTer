@@ -49,6 +49,11 @@ module fetch_cache_tb;
     function automatic logic [31:0] memory_word(input logic [31:0] a);
         // VA section zero: AP=3, domain=0, C=B=1, identity mapping.
         if(a==32'h4000)return 32'h00000c0e;
+        // Two adjacent virtual pages have unrelated physical bases.
+        if(a==32'h4008)return 32'h00008001; // coarse table at 0x8000
+        if(a==32'h8000)return 32'h000a0ffe; // AP=3 in all subpages
+        if(a==32'h8004)return 32'h000c0ffe;
+        if(a==32'h8008)return 0;            // unmapped successor
         if(a>=32'h4004&&a<32'h8000)return 0; // all other descriptors fault
         return a ^ 32'h31415926;
     endfunction
@@ -57,6 +62,7 @@ module fetch_cache_tb;
         if(reset)busy=0;
         else if(bus_stb)begin
             check(!bus_we,"instruction bus must read");
+            check(bus_addr[31:20]!=12'h002,"untranslated instruction burst");
             if(!busy)begin busy=1;held_addr=bus_addr;wait_left=LATENCY;end
             check(bus_addr==held_addr,"bus address stable before ACK");
             if(wait_left==0)begin bus_ack=1;bus_data=memory_word(held_addr);busy=0;beats++;end
@@ -123,6 +129,28 @@ module fetch_cache_tb;
         go(32'h2000);limit=0;
         while(!bus_stb&&limit<100)begin tick();limit++;end
         check(bus_stb,"cold target starts memory access");go(32'h3000);linear(32'h3000,40);
+        // An outstanding fill suppresses the ordinary walk. A miss
+        // waiting across a page boundary must wait for its own PTE.
+        go(32'h00200ffc);seen=0;limit=0;
+        while(seen<3 && limit<1000)begin
+            if(valid&&ready)begin
+                check(pc==32'h00200ffc+seen*4 && !fault,"page crossing PC");
+                want=seen==0 ? 32'h000a0ffc : 32'h000c0000+(seen-1)*4;
+                check(word_data==memory_word(want),"page crossing data");
+                seen++;
+            end
+            tick();limit++;
+        end
+        check(seen==3,"second mapping fetched");
+        go(32'h00201ffc);seen=0;limit=0;
+        while(seen<2 && limit<1000)begin
+            if(valid&&ready)begin
+                check(pc==32'h00201ffc+seen*4 && fault==(seen==1),"abort at unmapped page");
+                seen++;
+            end
+            tick();limit++;
+        end
+        check(seen==2,"unmapped page fault reached the queue");
         // A translated section fault is delivered as a queued instruction fault.
         go(32'h00100000);limit=0;
         while(!valid&&limit<500)begin tick();limit++;end

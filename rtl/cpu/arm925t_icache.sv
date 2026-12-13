@@ -151,7 +151,7 @@ logic [2:0]                      wb_ack;
 logic [2:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
 logic                            hold;
-logic                            idle;
+logic                            idle, tlb_fill_ok;
 logic [2:0]                      wb_err;
 logic                            unused;
 assign o_dbg_icache[2] = o_dbg_icache[1] && state_ff == SELECT_CCH;
@@ -208,6 +208,7 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .i_fsr                  (tlb_fsr),
         .i_far                  (tlb_far),
         .i_fault                (tlb_fault),
+        .i_fill_ok              (tlb_fill_ok),
         .i_cacheable            (tlb_cacheable),
         .i_busy                 (tlb_busy),
         .o_err2                 (o_err2),
@@ -388,7 +389,7 @@ u_tlb (
         /* verilator lint_off PINCONNECTEMPTY */
         .o_wt           (),
 .o_bufferable   (),
-        .o_hit_ok       (),             // ARM925T: D-side only
+        .o_hit_ok       (tlb_fill_ok),
         .o_hit_ok_short (),
         /* verilator lint_on PINCONNECTEMPTY */
         .o_cacheable    (tlb_cacheable),
