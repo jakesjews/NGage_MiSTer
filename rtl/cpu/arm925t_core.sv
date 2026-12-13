@@ -583,6 +583,20 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // strobes are still suppressed on a flush.
     wire immediate_ack=memory_state==RUN&&i_data_ack_fast;
     wire ack_early=request_live&&immediate_ack;
+    // The only fast error is the registered uncached completion.
+    // UNC_DONE acknowledges unconditionally, even if the cacheable
+    // hit logic is still settling. The request and cancellation
+    // checks remain in force and a saved reply still wins.
+    wire abort_early=request_live&&memory_state==RUN&&i_data_err_fast;
+    // synthesis translate_off
+    always @(posedge i_clk)if(!i_reset)begin
+        assert (!i_data_err_fast||i_data_ack_fast)
+            else $fatal(1,"Unacknowledged fast data abort");
+        assert (resp_err==((late_done&&late_err)||
+                (request&&immediate_ack&&i_data_err_fast)))
+            else $fatal(1,"Data abort detached from its request");
+    end
+    // synthesis translate_on
     wire w_run=memory_state==RUN||memory_state==HOLD;
     wire w_resume=memory_state==LOAD_RETURN&&!w_locked&&!w_swp;
     wire w_no_bus=memory_state==ABORT||
@@ -770,7 +784,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             if(retry||(fill_ended&&!late_done&&w.valid&&w.memory&&
                 (memory_state==RUN||memory_state==HOLD)))memory_state_next=RETRY0;
             if(defer_load)begin memory_state_next=LOAD_RETURN;end
-            if(request_done&&resp_err&&w_blkwb)memory_state_next=RESTORE;
+            if(resp_err&&w_blkwb)memory_state_next=RESTORE;
             if(wb_flush)begin
                 m_next.valid=0;w_next.valid=0;skid_next.valid=0;
                 m_next.writes=0;w_next.writes=0;skid_next.writes=0;
@@ -919,10 +933,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     wire ack_now=request&&immediate_ack;
     assign request_done=ack_now||late_done;
-    assign resp_err=(late_done?late_err:ack_now&&i_data_err_fast);
+    assign resp_err=late_done?late_err:abort_early&&!wb_flush;
     assign resp_err2=late_done&&late_err2;
     assign resp_dat=late_done?late_dat:i_data_wb_dat;
-    assign retry=request_done&&resp_err2;
+    assign retry=resp_err2;
     always_ff @(posedge i_clk)begin
         late_done<=!i_reset&&request&&(i_data_wb_ack||i_data_wb_err)&&!immediate_ack;
         late_err<=i_data_wb_err;late_err2<=i_dcache_err2;late_dat<=i_data_wb_dat;
@@ -1018,7 +1032,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         assert (rf_static_class==exception_class(w))
             else $fatal(1,"Writeback exception class does not match W");
     // synthesis translate_on
-    assign rf_class=memory_state==RESTORE?6'd0:{rf_static_class,(memory_state==ABORT)||(request_done&&resp_err)};
+    assign rf_class=memory_state==RESTORE?6'd0:{rf_static_class,(memory_state==ABORT)||resp_err};
     assign wb_restore=memory_state==RESTORE;
     // REDIRECT_EQ: the return target's upper 30 bits against the prediction,
     // one compare per registered source, then select the matching bit.
@@ -1034,7 +1048,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_comb begin
         wb_complete=w.valid&&!wb_flush&&w_ready;
         done=!w.valid||wb_complete;
-        wb_dabt=wb_complete&&(memory_state==ABORT||(request_done&&resp_err));
+        wb_dabt=wb_complete&&(memory_state==ABORT||resp_err);
         wb_fiq=wb_complete&&!wb_dabt&&w.fiq;
         wb_irq=wb_complete&&!wb_dabt&&!wb_fiq&&w.irq;
         wb_pabt=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&w.fault;

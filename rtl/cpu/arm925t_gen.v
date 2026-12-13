@@ -2037,6 +2037,10 @@ module arm925t_core (
 	assign mw_value[64+:64] = {older[60+:32], (pair_load[1] ? i_data_short_data : older[28+:32])};
 	wire immediate_ack = (memory_state == 4'd0) && i_data_ack_fast;
 	wire ack_early = request_live && immediate_ack;
+	wire abort_early = (request_live && (memory_state == 4'd0)) && i_data_err_fast;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	wire w_run = (memory_state == 4'd0) || (memory_state == 4'd1);
 	wire w_resume = ((memory_state == 4'd6) && !w_locked) && !w_swp;
 	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[507]) || w_resume));
@@ -2280,7 +2284,7 @@ module arm925t_core (
 			memory_state_next = 4'd4;
 		if (defer_load)
 			memory_state_next = 4'd6;
-		if ((request_done && resp_err) && w_blkwb)
+		if (resp_err && w_blkwb)
 			memory_state_next = 4'd9;
 		if (wb_flush) begin
 			m_next[513] = 0;
@@ -2396,10 +2400,10 @@ module arm925t_core (
 			reference_live <= ((((w_next[513] && w_next[507]) && !(((w_next[510] || w_next[503]) || w_next[502]) || (w_next[512] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 	wire ack_now = request && immediate_ack;
 	assign request_done = ack_now || late_done;
-	assign resp_err = (late_done ? late_err : ack_now && i_data_err_fast);
+	assign resp_err = (late_done ? late_err : abort_early && !wb_flush);
 	assign resp_err2 = late_done && late_err2;
 	assign resp_dat = (late_done ? late_dat : i_data_wb_dat);
-	assign retry = request_done && resp_err2;
+	assign retry = resp_err2;
 	always @(posedge i_clk) begin
 		late_done <= ((!i_reset && request) && (i_data_wb_ack || i_data_wb_err)) && !immediate_ack;
 		late_err <= i_data_wb_err;
@@ -2443,7 +2447,7 @@ module arm925t_core (
 	always @(posedge i_clk)
 		if (!i_reset)
 			;
-	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || (request_done && resp_err)});
+	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || resp_err});
 	assign wb_restore = memory_state == 4'd9;
 	reg [2:0] target_hi_eq;
 	reg target_mismatch;
@@ -2461,7 +2465,7 @@ module arm925t_core (
 			;
 		wb_complete = (w[513] && !wb_flush) && w_ready;
 		done = !w[513] || wb_complete;
-		wb_dabt = wb_complete && ((memory_state == 4'd10) || (request_done && resp_err));
+		wb_dabt = wb_complete && ((memory_state == 4'd10) || resp_err);
 		wb_fiq = (wb_complete && !wb_dabt) && w[502];
 		wb_irq = ((wb_complete && !wb_dabt) && !wb_fiq) && w[503];
 		wb_pabt = (((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && w[510];
