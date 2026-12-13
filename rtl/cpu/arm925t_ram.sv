@@ -100,6 +100,9 @@ module arm925t_ram_bytes #(
         // Intel's primitive directly: Quartus 17 does not infer byte enables
         // from sv2v's form of an array written a byte at a time (it became
         // flip-flops).
+        // The byte enables already include the way and write permission.
+        // An all-zero mask leaves the word intact. Don't reduce all 16
+        // lanes back onto the same RAM's write enable.
         localparam integer W = 8*BYTES;
         altsyncram #(
                 .operation_mode("DUAL_PORT"), .ram_block_type("M10K"), .intended_device_family("Cyclone V"),
@@ -113,7 +116,7 @@ module arm925t_ram_bytes #(
                 .read_during_write_mode_mixed_ports("OLD_DATA"),
                 .address_aclr_b("NONE"), .outdata_aclr_b("NONE")
         ) u_ram (
-                .clock0(i_clk), .clocken0(i_clken), .wren_a(|i_wr_en), .address_a(i_wr_addr), .data_a(i_wr_data),
+                .clock0(i_clk), .clocken0(i_clken), .wren_a(1'b1), .address_a(i_wr_addr), .data_a(i_wr_data),
                 .byteena_a(i_wr_en), .address_b(i_rd_addr), .rden_b(1'b1), .q_b(o_rd_data)
         );
 endmodule

@@ -11,8 +11,8 @@
 // any other acknowledge (an MMU or alignment fault, the TLB busy retry) is
 // registered and completes W one clock later, with the request withdrawn
 // from the cache in that clock.
-// REQ_FF: the cache request (the request, less W's flush and a fill's end)
-// is one register, loaded from their next values.
+// REQ_FF: the cache request takes the fill boundary into account at
+// its register. W's flush is registered separately on the same edge.
 // RETURN_READY_FF: the return owner's lock comes from the cache's
 // registered lookup of lock_nxt (arm925t_dcache_fsm o_lock_return).
 // TRUST_FF: the trust (the cache FSM's i_data_short_trust) and W's hit
@@ -360,9 +360,16 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
     // W_CLASS: W's static completion terms.
-    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate;} w_cls_t;
+    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial;} w_cls_t;
     /* verilator lint_off UNUSEDSIGNAL */
     function automatic w_cls_t w_cls_of(input record_t r);
+        // A replay and the write half of SWP keep the same serial
+        // classification. Decode it once, as M becomes the W owner.
+        w_cls_of.serial=(r.kind==CP&&(!r.ins[20]||r.ins[19:16]==7))||
+            (r.kind==MSR&&(r.ins[22]||(r.pass&&r.ins[16]&&r.flags[4:0]!=5'h10&&r.psr_source[4:0]!=r.flags[4:0])))||
+            r.kind==SWP||r.kind==SWI||r.kind==UND||r.fault||
+            (r.kind==DP&&r.ins[20]&&r.dest[0]==15)||
+            (r.kind==BLOCK&&r.ins[22]&&r.ins[20]&&r.ins[15]&&r.last);
         w_cls_of.exc=r.fault||r.irq||r.fiq||(r.pass&&(r.kind==SWI||r.kind==UND));
         w_cls_of.cp=r.pass&&r.kind==CP;
         w_cls_of.swp=r.kind==SWP;
@@ -700,8 +707,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             check_ff.rd<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&!next_check_record.store;
             check_ff.wr<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&next_check_record.store;
             request_live<=(w_next.valid&&w_next.memory&&
-                !(w_next.fault||w_next.irq||w_next.fiq||(w_next.pass&&(w_next.kind==SWI||w_next.kind==UND)))&&
-                (memory_state_next==RUN||memory_state_next==HOLD))&&!wb_redirect&&
+                !w_cls_next.exc&&
+                (memory_state_next==RUN||memory_state_next==HOLD))&&
                 !(i_data_fill_busy&&!i_data_fill_busy_nxt&&!i_data_fill_keep_nxt);
         end
     end
@@ -728,10 +735,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_instr_wb_adr=fcse(f_address);assign o_instr_wb_cyc=o_instr_wb_stb;
     assign o_instr_wb_we=0;assign o_instr_wb_sel=15;assign o_cpsr=cpsr[CPSR_MODE:0];
 
-    assign w_serial=(w.kind==CP&&!cp_read)||
-        (w.kind==MSR&&(w.ins[22]||(w.pass&&w.ins[16]&&w.flags[4:0]!=5'h10&&w.psr_source[4:0]!=w.flags[4:0])))||w.kind==SWP||w.kind==SWI||w.kind==UND||w.fault||
-        (w.kind==DP&&w.ins[20]&&w.dest[0]==15)||
-        (w.kind==BLOCK&&w.ins[22]&&w.ins[20]&&w.ins[15]&&w.last);
+    assign w_serial=w_cls.serial;
     assign w_exception=w_cls.exc;
     // MCR fences D2 until W redirects. Use the unused fourth RF
     // port for CP15 during that interval, including its read delay.
@@ -742,10 +746,28 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         assert (!d_valid) else $fatal(1,"MCR competed with decode for RF read");
     // synthesis translate_on
     assign cp_request=w.valid&&w_cp&&!w_exception&&(cp_read||(!i_dc_lock_any&&!i_data_fill_busy))&&!wb_flush;
-    // REQ_FF: the request, less W's flush and a fill's end, as one register.
+    // REQ_FF: the request and its cancellation arrive on the same edge.
     // REG_DONE: a non-fast acknowledge waits in late_done for one clock;
     // the request is withdrawn from the cache in that clock.
-    assign request=request_live&&!late_done;
+    // wb_flush is the registered redirect for this request. Keep
+    // the return-target comparison off the request register's input.
+    assign request=request_live&&!late_done&&!wb_flush;
+    // synthesis translate_off
+    logic reference_live;
+    always_ff @(posedge i_clk) begin
+        if(i_reset) reference_live<=0;
+        else begin
+            reference_live<=(w_next.valid&&w_next.memory&&
+                !(w_next.fault||w_next.irq||w_next.fiq||(w_next.pass&&(w_next.kind==SWI||w_next.kind==UND)))&&
+                (memory_state_next==RUN||memory_state_next==HOLD))&&!wb_redirect&&
+                !(i_data_fill_busy&&!i_data_fill_busy_nxt&&!i_data_fill_keep_nxt);
+            assert (request==(reference_live&&!late_done))
+                else $fatal(1,"D-cache request changed on redirect or fill");
+            assert (wb_exception==(wb_dabt||wb_fiq||wb_irq||wb_pabt||wb_swi||wb_und))
+                else $fatal(1,"W exception class changed");
+        end
+    end
+    // synthesis translate_on
     wire ack_now=request&&i_data_ack_fast;
     assign request_done=ack_now||late_done;
     assign resp_err=(late_done?late_err:ack_now&&i_data_err_fast);
@@ -841,7 +863,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         wb_pabt=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&w.fault;
         wb_swi=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&!wb_pabt&&w.pass&&w.kind==SWI;
         wb_und=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&!wb_pabt&&w.pass&&w.kind==UND;
-        wb_exception=wb_dabt||wb_fiq||wb_irq||wb_pabt||wb_swi||wb_und;
+        wb_exception=wb_dabt||(wb_complete&&w_exception);
         wb_valid=(wb_complete&&w.pass&&!wb_exception)||wb_restore;
         wb_cfail=wb_complete&&!w.pass&&!wb_exception;
         wb_last=w.last&&!wb_restore;

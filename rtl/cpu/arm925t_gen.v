@@ -1818,24 +1818,25 @@ module arm925t_core (
 		input reg [541:0] r;
 		sp_of = ((r[8-:4] == MEM) || ((r[8-:4] == BLOCK) && r[536])) && (r[92+:6] != 15);
 	endfunction
-	function automatic [5:0] w_cls_of;
+	function automatic [6:0] w_cls_of;
 		input reg [541:0] r;
 		begin
-			w_cls_of[5] = ((r[538] || r[531]) || r[530]) || (r[540] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
-			w_cls_of[4] = r[540] && (r[8-:4] == CP);
-			w_cls_of[3] = r[8-:4] == SWP;
-			w_cls_of[2] = (r[8-:4] == BLOCK) && r[484];
-			w_cls_of[1] = ((r[535] && !r[534]) && (r[92+:6] == 15)) && (r[8-:4] != SWP);
-			w_cls_of[0] = r[534] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
+			w_cls_of[0] = ((((((((r[8-:4] == CP) && (!r[483] || (r[482:479] == 7))) || ((r[8-:4] == MSR) && (r[485] || (((r[540] && r[479]) && (r[435:431] != 5'h10)) && (r[243:239] != r[435:431]))))) || (r[8-:4] == SWP)) || (r[8-:4] == SWI)) || (r[8-:4] == UND)) || r[538]) || (((r[8-:4] == DP) && r[483]) && (r[92+:6] == 15))) || (((((r[8-:4] == BLOCK) && r[485]) && r[483]) && r[478]) && r[536]);
+			w_cls_of[6] = ((r[538] || r[531]) || r[530]) || (r[540] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
+			w_cls_of[5] = r[540] && (r[8-:4] == CP);
+			w_cls_of[4] = r[8-:4] == SWP;
+			w_cls_of[3] = (r[8-:4] == BLOCK) && r[484];
+			w_cls_of[2] = ((r[535] && !r[534]) && (r[92+:6] == 15)) && (r[8-:4] != SWP);
+			w_cls_of[1] = r[534] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
 		end
 	endfunction
-	(* dont_retime *) reg [5:0] w_cls;
-	reg [5:0] w_cls_next;
-	wire w_cp = w_cls[4];
-	wire w_swp = w_cls[3];
-	wire w_blkwb = w_cls[2];
-	wire w_pc_load = w_cls[1];
-	wire w_mem_immediate = w_cls[0];
+	(* dont_retime *) reg [6:0] w_cls;
+	reg [6:0] w_cls_next;
+	wire w_cp = w_cls[5];
+	wire w_swp = w_cls[4];
+	wire w_blkwb = w_cls[3];
+	wire w_pc_load = w_cls[2];
+	wire w_mem_immediate = w_cls[1];
 	(* dont_retime *) reg [541:0] m;
 	(* dont_retime *) reg [541:0] w;
 	(* dont_retime *) reg [541:0] skid;
@@ -2210,7 +2211,7 @@ module arm925t_core (
 					if (w[8-:4] == SWP) begin
 						w_next[534] = 1;
 						w_next[1] = w_next[527];
-						w_cls_next[0] = 1;
+						w_cls_next[1] = 1;
 						memory_state_next = 4'd7;
 					end
 					else if (done) begin
@@ -2269,7 +2270,7 @@ module arm925t_core (
 			check_ff[7-:6] <= next_check_record[25-:6];
 			check_ff[1] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && !next_check_record[534];
 			check_ff[0] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && next_check_record[534];
-			request_live <= ((((w_next[541] && w_next[535]) && !(((w_next[538] || w_next[531]) || w_next[530]) || (w_next[540] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
+			request_live <= (((w_next[541] && w_next[535]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 		end
 	wire [31:2] lookup_address = (memory_state == 4'd2 ? m[398:369] : (memory_state == 4'd3 ? skid[398:369] : (((((memory_state == 4'd1) || (memory_state == 4'd4)) || (memory_state == 4'd5)) || (memory_state == 4'd7)) || (memory_state == 4'd8) ? w[398:369] : a_data_address[31:2])));
 	assign o_data_wb_adr_nxt = {(lookup_address[31:25] == 0 ? o_pid[6:0] : lookup_address[31:25]), lookup_address[24:2], 2'b00};
@@ -2299,15 +2300,21 @@ module arm925t_core (
 	assign o_instr_wb_we = 0;
 	assign o_instr_wb_sel = 15;
 	assign o_cpsr = cpsr[CPSR_MODE:0];
-	assign w_serial = ((((((((w[8-:4] == CP) && !cp_read) || ((w[8-:4] == MSR) && (w[485] || (((w[540] && w[479]) && (w[435:431] != 5'h10)) && (w[243:239] != w[435:431]))))) || (w[8-:4] == SWP)) || (w[8-:4] == SWI)) || (w[8-:4] == UND)) || w[538]) || (((w[8-:4] == DP) && w[483]) && (w[92+:6] == 15))) || (((((w[8-:4] == BLOCK) && w[485]) && w[483]) && w[478]) && w[536]);
-	assign w_exception = w_cls[5];
+	assign w_serial = w_cls[0];
+	assign w_exception = w_cls[6];
 	wire cp_owns_read = ((w[541] && (w[8-:4] == CP)) && !w[483]) && !wb_flush;
 	wire [5:0] read_index_3 = (cp_owns_read ? copro_reg_rd_index : rf_tag[18+:6]);
 	always @(posedge i_clk)
 		if (!i_reset && cp_owns_read)
 			;
 	assign cp_request = (((w[541] && w_cp) && !w_exception) && (cp_read || (!i_dc_lock_any && !i_data_fill_busy))) && !wb_flush;
-	assign request = request_live && !late_done;
+	assign request = (request_live && !late_done) && !wb_flush;
+	reg reference_live;
+	always @(posedge i_clk)
+		if (i_reset)
+			reference_live <= 0;
+		else
+			reference_live <= ((((w_next[541] && w_next[535]) && !(((w_next[538] || w_next[531]) || w_next[530]) || (w_next[540] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 	wire ack_now = request && i_data_ack_fast;
 	assign request_done = ack_now || late_done;
 	assign resp_err = (late_done ? late_err : ack_now && i_data_err_fast);
@@ -2369,7 +2376,7 @@ module arm925t_core (
 		wb_pabt = (((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && w[538];
 		wb_swi = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[540]) && (w[8-:4] == SWI);
 		wb_und = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[540]) && (w[8-:4] == UND);
-		wb_exception = ((((wb_dabt || wb_fiq) || wb_irq) || wb_pabt) || wb_swi) || wb_und;
+		wb_exception = wb_dabt || (wb_complete && w_exception);
 		wb_valid = ((wb_complete && w[540]) && !wb_exception) || wb_restore;
 		wb_cfail = (wb_complete && !w[540]) && !wb_exception;
 		wb_last = w[536] && !wb_restore;
@@ -11130,7 +11137,7 @@ module arm925t_ram_bytes (
 	) u_ram(
 		.clock0(i_clk),
 		.clocken0(i_clken),
-		.wren_a(|i_wr_en),
+		.wren_a(1'b1),
 		.address_a(i_wr_addr),
 		.data_a(i_wr_data),
 		.byteena_a(i_wr_en),
