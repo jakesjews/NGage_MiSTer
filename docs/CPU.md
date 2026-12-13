@@ -181,10 +181,17 @@ data or an unshifted ALU input). The next clock uses the operand.
 Waiting in S for an address can cost an extra clock compared with
 a late ALU input. The response stays out of the rotator, address
 adder and ALU.
+
 A plain, unshifted operand can still travel from W into the S/A
-register. A younger instruction that only writes the destination of
-a speculative W load can enter S. If the load misses, S holds the
-writer until W and any background fill release its register.
+register. If A has room and S has to wait, the A registers can capture
+unused data. The instruction becomes valid only when S can transfer.
+
+A younger instruction that writes the destination of a speculative
+load without reading it can wait in S. A trusted hit releases that
+reservation. On a miss, the D-cache holds a six-bit register number
+and a valid bit until the critical word returns. Only one load can
+own the fill at a time. `sim/cpu/units/lock_summary.py` checks the
+miss state machine against a register bitmap for 16- and 32-byte lines.
 
 A 4,096-entry branch predictor and an eight-entry return stack feed a
 queue between F2 and D1. The index XORs PC[12:1] with a permutation
@@ -205,7 +212,10 @@ The ARM sequence `MOV LR, PC` followed by `LDR PC, [...]` calls through
 a table. The predictor learns to push the address after the load,
 which is the PC + 8 written by the MOV. A nested call can then return
 without consuming the outer caller's link. The load result still decides
-the actual target. See `arm9_indirect.S` for a nested dispatch loop.
+the actual target. Both hits and misses now retire the target from
+`LOAD_RETURN`. A hit costs one extra clock. If neither saved instruction
+needs memory, the CPU can skip restarting the cache reads.
+See `arm9_indirect.S` for a nested dispatch loop.
 
 CP15 operations run in order while the pipeline waits.
 
@@ -259,7 +269,9 @@ it, and no clock of the CPU changed (Verification has the checks):
 - The fetch queue (`arm925t_fetch`, QUEUE_STAGED). A push is decided by the
   cache's answer for the fetch in F2. The pushed packet is registered whole
   in every clock with a flag and its tail, and the entry takes it in the
-  next clock; every read takes the staged packet in place of its entry.
+  next clock. A push into an empty head selects the registered packet
+  directly. A redirect selects slot zero. Otherwise the saved head
+  supplies the packet, including any fill update.
 - The predictor's return stack (`arm925t_predict`, STACK_STAGED). A write
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
