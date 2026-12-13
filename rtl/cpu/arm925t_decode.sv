@@ -39,7 +39,7 @@ module arm925t_decode  (
     input logic i_valid,
     output logic o_ready,
     input logic [31:0] i_pc, i_word,
-    input logic i_thumb, i_fault,
+    input logic i_thumb, i_fault, i_fast_branch,
     input logic [4:0] i_mode,
     input logic i_predicted, i_pred_hit,
     input logic [31:0] i_pred_target,
@@ -720,8 +720,7 @@ module arm925t_decode  (
     assign kill_younger=i_flush||redirect_ff.valid;
     assign o_ready=count<2&&!kill_younger;
     assign accept=i_valid&&o_ready;
-    assign fast_select=count==0&&!i_fault&&
-        (i_thumb?i_word[15:11]==5'b11100:i_word[31:25]==7'b1110101);
+    assign fast_select=count==0&&!i_fault&&i_fast_branch;
     assign shortcut=accept&&fast_select&&(!d2_valid||(step&&d2.last));
     assign push=accept&&!shortcut;
     // PAYLOAD_FREE: the same terms without kill_younger (or step's i_flush).

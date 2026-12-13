@@ -6021,6 +6021,7 @@ module arm925t_decode (
 	i_word,
 	i_thumb,
 	i_fault,
+	i_fast_branch,
 	i_mode,
 	i_predicted,
 	i_pred_hit,
@@ -6126,6 +6127,7 @@ module arm925t_decode (
 	input wire [31:0] i_word;
 	input wire i_thumb;
 	input wire i_fault;
+	input wire i_fast_branch;
 	input wire [4:0] i_mode;
 	input wire i_predicted;
 	input wire i_pred_hit;
@@ -6965,7 +6967,7 @@ module arm925t_decode (
 	assign kill_younger = i_flush || redirect_ff[74];
 	assign o_ready = (count < 2) && !kill_younger;
 	assign accept = i_valid && o_ready;
-	assign fast_select = ((count == 0) && !i_fault) && (i_thumb ? i_word[15:11] == 5'b11100 : i_word[31:25] == 7'b1110101);
+	assign fast_select = ((count == 0) && !i_fault) && i_fast_branch;
 	assign shortcut = (accept && fast_select) && (!d2_valid || (step && d2[42]));
 	assign push = accept && !shortcut;
 	wire allow_issue = !redirect_ff[74] || redirect_in_d2;
@@ -8421,6 +8423,7 @@ module arm925t_fetch (
 	o_queued,
 	i_ready,
 	o_valid,
+	o_direct,
 	o_pc,
 	o_word,
 	o_thumb,
@@ -8469,6 +8472,7 @@ module arm925t_fetch (
 	output wire [3:0] o_queued;
 	input wire i_ready;
 	output wire o_valid;
+	output wire o_direct;
 	output wire [31:0] o_pc;
 	output wire [31:0] o_word;
 	output wire o_thumb;
@@ -8577,6 +8581,28 @@ module arm925t_fetch (
 		redirected_head <= i_redirect;
 	end
 	assign head_ff = (pushed_head ? push_pkt : (redirected_head ? queue[0] : front_ff));
+	function automatic direct_opcode;
+		input reg thumb;
+		input reg [6:0] arm_bits;
+		input reg [4:0] thumb_bits;
+		direct_opcode = (thumb ? thumb_bits == 5'b11100 : arm_bits == 7'b1110101);
+	endfunction
+	(* dont_retime *) reg push_direct;
+	(* dont_retime *) reg front_direct;
+	(* dont_retime *) reg [7:0] queue_direct;
+	always @(posedge i_clk) begin
+		push_direct <= direct_opcode(pushed[49], pushed[113:107], pushed[97:93]);
+		if (push_v)
+			queue_direct[push_tail] <= push_direct;
+		if (pop)
+			front_direct <= (push_v && next_select[push_tail] ? push_direct : |(next_select & queue_direct));
+		else
+			front_direct <= o_direct;
+	end
+	assign o_direct = (pushed_head ? push_direct : (redirected_head ? queue_direct[0] : front_direct));
+	always @(posedge i_clk)
+		if (!i_reset && o_valid)
+			;
 	assign o_valid = ((count != 0) && !head_ff[47]) && (head_ff[46-:2] == epoch);
 	assign pop = o_valid && i_ready;
 	assign o_pc = head_ff[81-:32];
@@ -8993,6 +9019,7 @@ module arm925t_front_decode (
 	wire f_fault;
 	wire f_predicted;
 	wire f_hit;
+	wire f_direct;
 	wire [31:0] f_pc;
 	wire [31:0] f_word;
 	wire [31:0] f_target;
@@ -9034,6 +9061,7 @@ module arm925t_front_decode (
 		.o_dbg_fetch(o_dbg_fetch),
 		.o_queued(f_queued),
 		.i_ready(o_ready),
+		.o_direct(f_direct),
 		.o_valid(f_valid),
 		.o_pc(f_pc),
 		.o_word(f_word),
@@ -9048,6 +9076,7 @@ module arm925t_front_decode (
 		.o_ras_count(f_count)
 	);
 	arm925t_decode u_decode(
+		.i_fast_branch(f_direct),
 		.i_valid(f_valid),
 		.i_pc(f_pc),
 		.i_word(f_word),
