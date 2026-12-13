@@ -523,6 +523,13 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // Pipeline load ownership and the cache's registered background lock are
     // separate. No cache ACK or producer readiness is searched in forwarding.
     assign load_tag={skid.dest[0],w.dest[0],m.dest[0],a_dest[0],a_a_dest[0],d_dest[0]};
+    // The speculative class and result masks follow the A owner.
+    // Move the tag comparisons and register exclusions out of the
+    // issue logic. On a flush or annul A's valid bit clears.
+    wire d_spec=(d_kind==MEM||(d_kind==BLOCK&&d_last))&&d_dest[0]!=15;
+    (* dont_retime *) logic a_spec;
+    always_ff @(posedge i_clk)
+        if(d_valid&&a_execute_ready)a_spec<=d_spec;
     assign load_valid={skid.valid&&skid.ld,
         w.valid&&w.ld,m.valid&&m.ld,
         1'b0,a_a_load,
@@ -533,7 +540,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // words retain partial-LDM protection; an abort restores Rn and kills
     // younger records before any can retire. SWP/PC retain their interlock.
     assign load_speculate={skid.sp,w.sp,
-        m.sp,1'b0,(a_kind==MEM||(a_kind==BLOCK&&a_last))&&a_dest[0]!=15,(d_kind==MEM||(d_kind==BLOCK&&d_last))&&d_dest[0]!=15};
+        m.sp,1'b0,a_spec,d_spec};
     assign locked=i_dc_lock[39:0];
     assign mw_tag={w.dest,m.dest};
     assign mw_value[0]=m.result;
@@ -604,10 +611,19 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // A failed predicate advances the previous M owner into W just
     // like a pass, but contributes no producer in M. A skid record
     // already carries the resolved mask.
-    wire a_reads_memory=a_a_load&&a_kind!=SWP&&a_dest[0]!=15;
-    wire a_updates_base=a_a_write[1]&&a_dest[1]!=15&&
-        !(a_kind==MEM&&a_reads_memory&&a_dest[0]==a_dest[1]);
+    (* dont_retime *) logic a_normal_lane,a_no_update;
+    always_ff @(posedge i_clk) if(d_valid&&a_execute_ready)begin
+        a_normal_lane<=d_kind!=SWP&&d_dest[0]!=15;
+        a_no_update<=d_kind==MEM&&d_dest[0]==d_dest[1];
+    end
+    wire a_reads_memory=a_a_load&&a_normal_lane;
+    wire a_updates_base=a_a_write[1]&&a_dest[1]!=15&&!(a_no_update&&a_reads_memory);
     wire a_writes_result=a_a_write[0]&&a_dest[0]!=15;
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&a_a_valid)
+        assert(a_spec==((a_kind==MEM||(a_kind==BLOCK&&a_last))&&a_dest[0]!=15))
+            else $fatal(1,"Incorrect speculative load class in A");
+    // synthesis translate_on
     wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
     wire possible_load=use_skid ? skid.load_writer : a_reads_memory;
     wire [1:0] possible_write=use_skid ?

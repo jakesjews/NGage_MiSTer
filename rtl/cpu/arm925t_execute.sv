@@ -384,7 +384,16 @@ module arm925t_execute  (
     assign o_s_write=planned_writes&{2{i_valid}};
     assign o_a_dest=a.dest;
     assign o_a_write=a.writes;
-    assign o_a_load=a_valid&&!a.fault&&((a.kind==MEM||a.kind==BLOCK)?a.ins[20]:a.kind==SWP||(a.kind==CP&&a.ins[20]&&a.dest[0]!=15));
+    // Capture the load class with its operands. A miss interlock
+    // needs only the class and validity, even while A cannot finish.
+    (* dont_retime *) logic a_load;
+    always_ff @(posedge i_clk)
+        if(accept)a_load<=!i_fault&&((i_kind==MEM||i_kind==BLOCK)?i_instruction[20]:i_kind==SWP||(i_kind==CP&&i_instruction[20]&&i_dest[0]!=15));
+    assign o_a_load=a_valid&&a_load;
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&a_valid)
+        assert(a_load==(!a.fault&&((a.kind==MEM||a.kind==BLOCK)?a.ins[20]:a.kind==SWP||(a.kind==CP&&a.ins[20]&&a.dest[0]!=15)))) else $fatal(1,"Incorrect load class in A");
+    // synthesis translate_on
     assign o_flags=flags;
     always_comb begin
         case(a.condition)
