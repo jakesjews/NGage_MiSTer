@@ -538,13 +538,6 @@ module tb_cpu #(
 				beat <= '0;
 			end else begin
 				first_ready <= 1'b0;
-				if (`IC.state_ff == 0 && `IC.state_nxt == 4) begin
-					assert (!pending) else $fatal(1, "Overlapping I demand fills");
-					expected_addr <= {`IC.i_phy_addr[31:2], 2'b00};
-					beat <= '0;
-					seen <= '0;
-					pending <= 1'b1;
-				end
 				if (`IC.state_ff == 4 && `IC.take) begin
 					assert (pending && `IC.o_wb_adr_ff == expected_addr)
 						else $fatal(1, "I fill did not start at / wrap from critical word");
@@ -573,6 +566,22 @@ module tb_cpu #(
 						assert (`IC.buf_ff[w] == returned[32*w +: 32])
 							else $fatal(1, "I fill installed rotated words");
 					pending <= 1'b0;
+				end
+				// Complete the old fill before opening its successor. A
+				// stalled installation may consume pending on an earlier edge.
+				if (`IC.state_ff == 8 && `IC.state_nxt == 4) begin
+					assert (`IC.o_err2 && `IC.o_cache_tag_wr_en && !`IC.i_stall &&
+					        !`IC.i_cache_hit && `IC.i_rd && `IC.i_cacheable && `IC.i_cache_en &&
+					        !`IC.i_fault && !`IC.i_busy && !`IC.i_wr &&
+					        !`IC.fill_fault_ff && `IC.i_address[31:4] != `IC.address[31:4])
+						else $fatal(1, "I fill began without an independent miss");
+				end
+				if ((`IC.state_ff == 0 || `IC.state_ff == 8) && `IC.state_nxt == 4) begin
+					assert (!pending || `IC.state_ff == 8) else $fatal(1, "Overlapping I demand fills");
+					expected_addr <= {`IC.i_phy_addr[31:2], 2'b00};
+					beat <= '0;
+					seen <= '0;
+					pending <= 1'b1;
 				end
 			end
 		end

@@ -8236,8 +8236,11 @@ module arm925t_fetch (
 	wire unused;
 	assign unused = &{1'b0, i_redirect_target[0], i_redirect_pointer, i_redirect_count, i_redirect_action, i_redirect_link, i_predictor_clear, i_update, i_update_pc, i_update_target, i_update_thumb, i_update_taken, i_update_hit, i_update_state, i_update_kind};
 	assign predicted = ((prediction[44] && f1[35]) && (f1[33-:2] == epoch)) && !killed;
-	assign launch_pc = (i_redirect ? {i_redirect_target[31:1], 1'b0} : (predicted ? {prediction[42:12], 1'b0} : sequential_pc));
-	assign launch_thumb = (i_redirect ? i_redirect_thumb : (predicted ? prediction[11] : sequential_thumb));
+	wire probe_taken;
+	wire steer = ((probe_taken && f1[35]) && (f1[33-:2] == epoch)) && !killed;
+	wire alias_probe = steer && !predicted;
+	assign launch_pc = (i_redirect ? {i_redirect_target[31:1], 1'b0} : (steer ? {prediction[42:12], 1'b0} : sequential_pc));
+	assign launch_thumb = (i_redirect ? i_redirect_thumb : (steer ? prediction[11] : sequential_thumb));
 	assign o_address_nxt = launch_pc;
 	assign o_address_check = f1[31-:32];
 	assign o_address = f2[31-:32];
@@ -8319,7 +8322,7 @@ module arm925t_fetch (
 		.i_pc_redirect(i_redirect_target),
 		.i_pc_sequential(sequential_pc),
 		.i_sel_redirect(i_redirect),
-		.i_sel_predicted(predicted),
+		.i_sel_predicted(steer),
 		.i_accept((((advance && f1[35]) && !i_redirect) && !retry) && !killed),
 		.i_update(i_update),
 		.i_update_pc(i_update_pc),
@@ -8334,6 +8337,7 @@ module arm925t_fetch (
 		.i_repair_count((i_redirect ? i_redirect_count : f2_prediction[3-:4])),
 		.i_repair_action((i_redirect ? i_redirect_action : 2'd0)),
 		.i_repair_link(i_redirect_link),
+		.o_probe_taken(probe_taken),
 		.o_hit(prediction[43]),
 		.o_taken(prediction[44]),
 		.o_target(prediction[42-:32]),
@@ -8392,12 +8396,14 @@ module arm925t_fetch (
 					;
 			endcase
 			if (advance) begin
-				f1 <= {1'b1, launch_thumb, epoch, launch_pc};
+				f1 <= {!alias_probe, launch_thumb, epoch, launch_pc};
 				f2 <= f1;
 				f2_prediction <= prediction;
 				f2_prediction[44] <= predicted;
-				sequential_pc <= (predicted ? predicted_next : sequential_next);
-				sequential_thumb <= launch_thumb;
+				if (!alias_probe) begin
+					sequential_pc <= (steer ? predicted_next : sequential_next);
+					sequential_thumb <= launch_thumb;
+				end
 				if (retry || killed) begin
 					f1[35] <= 0;
 					f2[35] <= 0;
@@ -9255,8 +9261,9 @@ module arm925t_icache_fsm (
 	reg [31:0] response_dat_ff;
 	reg fill_ready_ff;
 	reg fill_no_late_error_ff;
+	wire install = (state_ff == FILL_COMPLETE) && !i_stall;
 	always @(posedge i_clk)
-		if (i_reset || (state_nxt == IDLE))
+		if ((i_reset || (state_nxt == IDLE)) || install)
 			fill_no_late_error_ff <= 1'b0;
 		else if (((state_ff == FETCH_SINGLE) && take) && (adr_ctr_ff == 0))
 			fill_no_late_error_ff <= (((CACHE_LINE == 16) && fetch_wrap_ff) && i_wb_no_late_error) && !i_wb_err;
@@ -9266,13 +9273,17 @@ module arm925t_icache_fsm (
 	(* keep *) wire next_ready = fill_valid_nxt[i_address_check[LINE_BIT - 1:2]] && (i_address_check[31:LINE_BIT] == fill_line);
 	(* keep *) wire [31:0] held_word = buf_nxt[i_address[LINE_BIT - 1:2]];
 	(* keep *) wire [31:0] next_word = buf_nxt[i_address_check[LINE_BIT - 1:2]];
+	localparam integer SET_TOP = $clog2(CACHE_SIZE / WAYS);
+	reg held_miss;
+	always @(posedge i_clk) held_miss <= ((((((((((((!i_reset && ((state_ff == FETCH_SINGLE) || (state_ff == FILL_COMPLETE))) && i_stall) && i_rd) && !i_wr) && !wr) && !i_cache_hit) && (i_address[31:SET_TOP] == address[31:SET_TOP])) && (i_address[SET_TOP - 1:LINE_BIT] != address[SET_TOP - 1:LINE_BIT])) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !(i_cache_tag_valid && cache_dirty);
+	wire next_fill = ((((((((((CACHE_LINE == 16) && held_miss) && i_rd) && !i_wr) && !i_busy) && !i_fault) && i_cache_en) && i_cacheable) && !i_cache_hit) && fill_no_late_error_ff) && !fill_fault_ff;
 	assign o_dbg_icache[0] = ((state_ff == FETCH_SINGLE) && take) && (o_wb_cti_ff == CTI_EOB);
 	assign o_dbg_icache[1] = (((state_ff == FETCH_SINGLE) && o_wb_cyc_ff) && o_wb_stb_ff) && !take;
 	assign o_fill_pending = (state_ff == FETCH_SINGLE) && !fill_no_late_error_ff;
 	assign o_fill_done = state_ff == FILL_COMPLETE;
 	assign o_fill_fault = o_fill_done && fill_fault_ff;
 	always @(posedge i_clk) begin
-		if (i_reset || (state_nxt == IDLE)) begin
+		if ((i_reset || (state_nxt == IDLE)) || install) begin
 			fill_valid_ff <= 1'sb0;
 			fill_fault_ff <= 1'd0;
 			fill_ready_ff <= 1'd0;
@@ -9293,7 +9304,7 @@ module arm925t_icache_fsm (
 	assign o_cache_inv_req = cache_inv_req_ff;
 	assign cache_dirty = i_cache_tag_dirty;
 	always @(posedge i_clk)
-		if (state_ff == IDLE) begin
+		if ((state_ff == IDLE) || install) begin
 			address <= i_address;
 			wr <= i_wr;
 			din <= i_din;
@@ -9598,7 +9609,14 @@ module arm925t_icache_fsm (
 						o_cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1] = phy_addr[31:$clog2(CACHE_LINE)];
 						o_cache_tag_dirty = wr;
 					end
-					state_nxt = IDLE;
+					if (next_fill) begin
+						adr_ctr_nxt = 0;
+						fetch_start_nxt = i_phy_addr[LINE_BIT - 1:2];
+						fetch_wrap_nxt = 1;
+						state_nxt = FETCH_SINGLE;
+					end
+					else
+						state_nxt = IDLE;
 				end
 			end
 			INVALIDATE: begin
@@ -10856,6 +10874,7 @@ module arm925t_predict (
 	i_repair_link,
 	o_hit,
 	o_taken,
+	o_probe_taken,
 	o_target,
 	o_state,
 	o_kind,
@@ -10892,6 +10911,7 @@ module arm925t_predict (
 	input wire [31:0] i_repair_link;
 	output wire o_hit;
 	output wire o_taken;
+	output wire o_probe_taken;
 	output wire [31:0] o_target;
 	output wire [1:0] o_state;
 	output wire [1:0] o_kind;
@@ -10935,8 +10955,18 @@ module arm925t_predict (
 	wire [31:0] call_link = (read_pc + (read_thumb ? 32'd2 : 32'd4)) | {31'd0, read_thumb};
 	reg [1:0] update_state;
 	wire write_enable = ((i_update && !i_reset) && !i_clear) && (i_update_hit || i_update_taken);
-	wire [INDEX_W - 1:0] rd_index = i_pc[INDEX_W:1] ^ i_pc[2 * INDEX_W:INDEX_W + 1];
-	wire [INDEX_W - 1:0] wr_index = i_update_pc[INDEX_W:1] ^ i_update_pc[2 * INDEX_W:INDEX_W + 1];
+	function automatic [INDEX_W - 1:0] index_of;
+		input reg [INDEX_W - 1:0] lo;
+		input reg [INDEX_W - 1:0] hi;
+		reg [INDEX_W - 1:0] fold;
+		begin
+			fold = hi;
+			fold[3:0] = {hi[1], hi[3:2] - {1'b0, hi[1]}, hi[0]};
+			index_of = lo ^ fold;
+		end
+	endfunction
+	wire [INDEX_W - 1:0] rd_index = index_of(i_pc[INDEX_W:1], i_pc[2 * INDEX_W:INDEX_W + 1]);
+	wire [INDEX_W - 1:0] wr_index = index_of(i_update_pc[INDEX_W:1], i_update_pc[2 * INDEX_W:INDEX_W + 1]);
 	wire unused = &{1'b0, read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)], read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))], read_entry[36], i_pc[0], i_update_pc[0], i_pc_redirect, i_pc_sequential, i_sel_redirect, i_sel_predicted};
 	always @(*) begin
 		if (_sv2v_0)
@@ -10975,6 +11005,10 @@ module arm925t_predict (
 	end
 	assign o_hit = ((read_valid && (read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
 	assign o_taken = o_hit && read_entry[3];
+	assign o_probe_taken = ((read_valid && read_entry[3]) && (read_entry[(8 + (TAG_W + 36)) - 6:(8 + (TAG_W + 36)) - 7] == stamp[1:0])) && (read_entry[(TAG_W + 36) - (TAG_W - 4):(TAG_W + 36) - (TAG_W - 1)] == read_pc[INDEX_W + 1+:4]);
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
 	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
 	wire [7:0] at_current = 8'b00000001 << pointer;

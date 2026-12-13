@@ -12,7 +12,8 @@ module fetch_cache_tb;
     wire request,stall,ack,error,retry,fill_pending,fill_done,fill_fault,valid,fault,predicted;
     wire bus_stb,bus_we;
     wire [31:0] bus_addr;
-    logic bus_ack=0;
+    logic bus_ack=0, guaranteed=0;
+    int chained=0;
     logic [31:0] bus_data=0;
     int cycles=0,checks=0,beats=0;
     arm925t_fetch frontend (
@@ -37,7 +38,7 @@ module fetch_cache_tb;
         .i_cache_inv_req(1'b0),.i_cache_clean_req(1'b0),.i_cpsr(5'b10011),
         .i_sr(2'd0),.i_baddr(32'h4000),.i_dac_reg(32'd1),.i_tlb_inv(1'b0),
         .o_wb_stb(bus_stb),.o_wb_wen(bus_we),
-        .o_wb_adr(bus_addr),.i_wb_dat(bus_data),.i_wb_ack(bus_ack),.i_wb_err(1'b0)
+        .o_wb_adr(bus_addr),.i_wb_dat(bus_data),.i_wb_ack(bus_ack),.i_wb_no_late_error(guaranteed),.i_wb_err(1'b0)
     );
     bit busy=0;
     int wait_left=0;
@@ -61,7 +62,12 @@ module fetch_cache_tb;
             if(wait_left==0)begin bus_ack=1;bus_data=memory_word(held_addr);busy=0;beats++;end
             else wait_left--;
         end else check(!busy,"outstanding bus request retained");
-        #1;clk=1;#1;clk=0;bus_ack=0;#1;cycles++;
+        #1;
+        if (!reset && fill_done && cache.u_cache_fsm.state_nxt==4) begin
+            check(guaranteed && !stall && !error && retry && ack && request, "only chain an independent demand miss");
+            chained++;
+        end
+        clk=1;#1;clk=0;bus_ack=0;#1;cycles++;
     endtask
     task automatic go(input logic [31:0] a);
         redirect=1;target=a;tick();redirect=0;
@@ -83,6 +89,20 @@ module fetch_cache_tb;
         int seen,limit,last_cycle;logic [31:0] want;
         tick();reset=0;linear(32'h0000,80);
         go(32'h0000);ready=0;repeat(80)tick();check(stall,"real cache queue saturation");ready=1;linear(32'h0000,40);
+        // The quarantine stays enabled without the first-beat guarantee.
+        check(chained==0,"no chaining of provisional fills");
+        guaranteed=1;
+        // Start on the final word of each cold line. F2 waits on the
+        // next line while the wrapped burst finishes the previous one.
+        go(32'h080c);linear(32'h080c,80);
+        check(chained>0,"independent miss launched at installation");
+        // A redirect overrides a held miss and its successor.
+        go(32'h110c);limit=0;
+        while(!(fill_done && retry) && limit<400)begin tick();limit++;end
+        check(fill_done && retry,"held miss present on redirect");
+        seen=chained;
+        go(32'h1900);check(chained==seen,"redirect suppressed stale demand");
+        linear(32'h1900,40);
         // Train while fetching, then repeat a three-line hot loop.
         update=1;update_pc=32'h0000;update_target=32'h0080;tick();
         update_pc=32'h0080;update_target=32'h00c0;tick();

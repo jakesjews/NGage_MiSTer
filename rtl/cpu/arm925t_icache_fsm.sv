@@ -228,7 +228,7 @@ logic fill_no_late_error_ff;
 // This bit removes only the FIFO execution quarantine, not translation,
 // permission, per-word validity, cache-control or redirect checks.
 always_ff @(posedge i_clk)
-        if (i_reset || state_nxt == IDLE)
+        if (i_reset || state_nxt == IDLE || install)
                 fill_no_late_error_ff <= 1'b0;
         else if (state_ff == FETCH_SINGLE && take && adr_ctr_ff == 0)
                 fill_no_late_error_ff <= CACHE_LINE == 16 && fetch_wrap_ff &&
@@ -244,6 +244,27 @@ wire [31:LINE_BIT] fill_line = state_ff == IDLE ? i_address[31:LINE_BIT] : addre
                             i_address_check[31:LINE_BIT] == fill_line;
 (* keep *) wire [31:0] held_word = buf_nxt[i_address[LINE_BIT-1:2]];
 (* keep *) wire [31:0] next_word = buf_nxt[i_address_check[LINE_BIT-1:2]];
+// While the FIFO consumes an instruction line, its successor
+// can already be waiting in F2. Remember an independent miss held
+// across an edge, same virtual tag and different set. The fill installs
+// the current line on the usual edge. On a retry issue the held
+// miss immediately, so the new burst overlaps refetching the PC.
+// Every request still follows the ordinary TLB and permission tests.
+localparam integer SET_TOP = $clog2(CACHE_SIZE / WAYS);
+// The same tag folds the same bits into both set numbers, so
+// installing the old line cannot turn this miss into a hit.
+logic held_miss;
+always_ff @(posedge i_clk)
+        held_miss <= !i_reset && (state_ff == FETCH_SINGLE || state_ff == FILL_COMPLETE) &&
+                i_stall && i_rd && !i_wr && !wr && !i_cache_hit &&
+                i_address[31:SET_TOP] == address[31:SET_TOP] &&
+                i_address[SET_TOP-1:LINE_BIT] != address[SET_TOP-1:LINE_BIT] &&
+                !i_busy && !i_fault && i_cache_en && i_cacheable &&
+                !(i_cache_tag_valid && cache_dirty);
+wire next_fill = CACHE_LINE == 16 && held_miss && i_rd && !i_wr &&
+                !i_busy && !i_fault && i_cache_en && i_cacheable &&
+                !i_cache_hit && fill_no_late_error_ff && !fill_fault_ff;
+wire install = state_ff == FILL_COMPLETE && !i_stall;
 assign o_dbg_icache[0] = state_ff == FETCH_SINGLE && take && o_wb_cti_ff == CTI_EOB;
 assign o_dbg_icache[1] = state_ff == FETCH_SINGLE && o_wb_cyc_ff && o_wb_stb_ff && !take;
 // Pending means provisional execution, not physical bus occupancy. The
@@ -254,7 +275,7 @@ assign o_fill_fault = o_fill_done && fill_fault_ff;
 
 always_ff @(posedge i_clk)
 begin
-        if (i_reset || state_nxt == IDLE)
+        if (i_reset || state_nxt == IDLE || install)
         begin
                 fill_valid_ff <= '0;
                 fill_fault_ff <= 1'd0;
@@ -292,7 +313,7 @@ assign cache_dirty = i_cache_tag_dirty;
 // Buffers
 always_ff @ ( posedge i_clk )
 begin
-        if ( state_ff == IDLE )
+        if ( state_ff == IDLE || install )
         begin
                 address         <= i_address ;
                 wr              <= i_wr;
@@ -742,7 +763,12 @@ begin:blk1
                                 o_cache_tag[`ARM925T_CACHE_TAG__PA] = phy_addr[31:$clog2(CACHE_LINE)];
                                 o_cache_tag_dirty = wr;
                         end
-                        state_nxt = IDLE;
+                        if (next_fill) begin
+                                adr_ctr_nxt = 0;
+                                fetch_start_nxt = i_phy_addr[LINE_BIT-1:2];
+                                fetch_wrap_nxt = 1;
+                                state_nxt = FETCH_SINGLE;
+                        end else state_nxt = IDLE;
                 end
         end
 

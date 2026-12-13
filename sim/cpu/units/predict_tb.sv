@@ -10,7 +10,7 @@ module predict_tb;
     // looks up i_pc itself, as a redirect candidate.
     wire [31:0] i_pc_redirect=i_pc, i_pc_sequential=32'd0;
     wire i_sel_redirect=1'b1, i_sel_predicted=1'b0;
-    wire o_hit,o_taken;
+    wire o_hit,o_taken,o_probe_taken;
     wire [31:0] o_target;
     wire [1:0] o_state,o_kind;
     wire [2:0] o_pointer;
@@ -51,12 +51,12 @@ module predict_tb;
         lookup(32'h1ffc);check(!o_hit,"sweep covered the table");
         // A miss already predicts not taken. Keep a conflicting target.
         train(32'h100,32'h180);
-        i_update=1;i_update_pc=32'h4104;i_update_taken=0;i_update_hit=0;
+        i_update=1;i_update_pc=32'h8104;i_update_taken=0;i_update_hit=0;
         tick();i_update=0;
-        lookup(32'h100);check(o_hit && o_taken,"untaken miss keeps alias");
+        lookup(32'h100);check(o_hit && o_taken && o_probe_taken,"untaken miss keeps alias");
         train(32'h100,32'h180);
         lookup(32'h100); check(o_hit && o_taken && o_target==32'h180 && o_state==2,"one-edge lookup");
-        lookup(32'h4104); check(!o_hit,"full source tag rejects index alias");
+        lookup(32'h8104); check(!o_hit,"full source tag rejects index alias");
         lookup(32'h100,1); check(!o_hit,"source instruction state is tagged");
         // A collision reads the old target. A held read keeps that snapshot.
         i_pc=32'h100; i_thumb=0; i_lookup=1;
@@ -66,7 +66,7 @@ module predict_tb;
         repeat(5) begin tick(); check(o_taken && o_target==32'h180,"collision output holds"); end
         lookup(32'h100);
         check(o_taken && o_target==32'h1c0,"next lookup sees training");
-        train(32'h4104,32'h400);
+        train(32'h8104,32'h400);
         check(o_taken && o_target==32'h1c0,"held output unaffected by later alias write");
         lookup(32'h100); check(!o_hit,"replacement observed on next lookup");
         // All counter transitions; payload and state are one coherent record.

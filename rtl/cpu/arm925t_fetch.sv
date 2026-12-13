@@ -102,8 +102,14 @@ module arm925t_fetch #(
 
     assign predicted = prediction.predicted && f1.valid &&
                        f1.epoch == epoch && !killed;
-    assign launch_pc = i_redirect ? {i_redirect_target[31:1],1'b0} : predicted ? {prediction.target[31:1],1'b0} : sequential_pc;
-    assign launch_thumb = i_redirect ? i_redirect_thumb : predicted ? prediction.target[0] : sequential_thumb;
+    // A false positive issues a RAM probe only. It cannot request
+    // a bus access, enter the queue or alter the predicted stream.
+    // Keep the sequential PC and probe it on the next advancing edge.
+    wire probe_taken;
+    wire steer = probe_taken && f1.valid && f1.epoch == epoch && !killed;
+    wire alias_probe = steer && !predicted;
+    assign launch_pc = i_redirect ? {i_redirect_target[31:1],1'b0} : steer ? {prediction.target[31:1],1'b0} : sequential_pc;
+    assign launch_thumb = i_redirect ? i_redirect_thumb : steer ? prediction.target[0] : sequential_thumb;
     assign o_address_nxt = launch_pc;
     assign o_address_check = f1.pc;
     assign o_address = f2.pc;
@@ -171,7 +177,7 @@ module arm925t_fetch #(
             .i_clk(i_clk), .i_reset(i_reset), .i_clear(i_predictor_clear),
             .i_lookup(advance), .i_pc(launch_pc), .i_thumb(launch_thumb),
             .i_pc_redirect(i_redirect_target), .i_pc_sequential(sequential_pc),
-            .i_sel_redirect(i_redirect), .i_sel_predicted(predicted),
+            .i_sel_redirect(i_redirect), .i_sel_predicted(steer),
             .i_accept(advance && f1.valid && !i_redirect && !retry && !killed),
             .i_update(i_update), .i_update_pc(i_update_pc), .i_update_target(i_update_target),
             .i_update_thumb(i_update_thumb), .i_update_taken(i_update_taken),
@@ -181,7 +187,7 @@ module arm925t_fetch #(
             .i_repair_count(i_redirect ? i_redirect_count : f2_prediction.count),
             .i_repair_action(i_redirect ? i_redirect_action : 2'd0),
             .i_repair_link(i_redirect_link),
-            .o_hit(prediction.hit), .o_taken(prediction.predicted), .o_target(prediction.target),
+            .o_probe_taken(probe_taken), .o_hit(prediction.hit), .o_taken(prediction.predicted), .o_target(prediction.target),
             .o_state(prediction.state), .o_kind(prediction.kind),
             .o_pointer(prediction.pointer), .o_count(prediction.count)
         );
@@ -223,12 +229,14 @@ module arm925t_fetch #(
                 default: ;
             endcase
             if (advance) begin
-                f1 <= {1'b1,launch_thumb,epoch,launch_pc};
+                f1 <= {!alias_probe,launch_thumb,epoch,launch_pc};
                 f2 <= f1;
                 f2_prediction <= prediction;
                 f2_prediction.predicted <= predicted;
-                sequential_pc <= predicted ? predicted_next : sequential_next;
-                sequential_thumb <= launch_thumb;
+                if (!alias_probe) begin
+                    sequential_pc <= steer ? predicted_next : sequential_next;
+                    sequential_thumb <= launch_thumb;
+                end
                 if (retry || killed) begin
                     f1.valid <= 0;
                     f2.valid <= 0;

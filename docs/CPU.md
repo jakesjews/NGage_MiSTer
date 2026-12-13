@@ -165,9 +165,15 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | W | The cache's registered response, register writes, faults and retirement. |
 
 A 4,096-entry branch predictor and an eight-entry return stack feed a
-queue between F2 and D1. The index XORs PC[12:1] with PC[24:13].
-A hit checks the rest of the PC, the ARM or Thumb state and an eight-bit
-generation. Clearing the predictor advances the generation. When it
+queue between F2 and D1. The index XORs PC[12:1] with a permutation
+of PC[24:13]. Staggering pairs of 8 KiB regions keeps more branches
+with regular spacing in different slots. The low four bits of the
+tag and two bits of the generation can steer the next RAM reads.
+A hit checks every remaining PC bit, the ARM or Thumb state and the
+full eight-bit generation. If the quick check alone matches, F1 drops
+the speculative read and repeats the sequential PC. That read cannot
+reach the instruction bus, enter the queue or push the return stack.
+Clearing the predictor advances the generation. When it
 wraps, the predictor misses while it clears the table one entry per
 clock. When training and lookup address the same entry, the read sees
 the old entry. The next lookup sees the update. A correctly predicted
@@ -257,6 +263,12 @@ Derived from ZAP's (rtl/cpu/NOTICE):
   remains in the RAM. The TLB and memory bus see the original address.
   A hit or fill updates one LRU bit per set. A fill takes an invalid
   way first and writes back a dirty victim before reusing its way.
+  On a 16-byte instruction fill with a first-beat guarantee against
+  late errors, F2 can be waiting on another miss. If its virtual tag
+  matches and the set differs, installing the old line cannot change
+  the new lookup. A held, translated and permitted miss can therefore
+  start a fresh burst at installation while fetch retries the PC. Each
+  burst gets its own valid bits and error checks.
   The D-cache keeps each line's physical address, so cleaning needs no
   table walk. A way's valid bits are a live
   flag for every sixteen sets (flip-flops, cleared in one clock by an
@@ -565,7 +577,9 @@ before the change, read from git at 631b6a0, in every clock:
 - `fetch_queue_miter.py` and `return_stack_miter.py`: the fetch stage and
   the predictor beside the ones before on the same arbitrary inputs, three
   million clocks each; every output, and for the fetch stage every entry
-  of the queue, its pointers and its head.
+  of the queue, its pointers and its head. The two queues see the same
+  speculative reads. The separate fetch test exercises a short-tag
+  alias through backpressure, retry and redirect.
 - `btb_payload.py`: the execute stage's sources differ from the ones
   before in nothing but where the seven training fields are assigned; a
   yosys proof that, from any state, after one clock `o_btb_update` high

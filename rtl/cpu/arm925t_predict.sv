@@ -36,7 +36,7 @@ module arm925t_predict #(
     input logic [3:0] i_repair_count,
     input logic [1:0] i_repair_action, // 0 restore, 1 call, 2 return, 3 clear
     input logic [31:0] i_repair_link,
-    output logic o_hit, o_taken,
+    output logic o_hit, o_taken, o_probe_taken,
     output logic [31:0] o_target,
     output logic [1:0] o_state, o_kind,
     output logic [2:0] o_pointer,
@@ -87,8 +87,20 @@ module arm925t_predict #(
     // A miss already predicts fallthrough. Train that case only after
     // the branch takes, preserving other targets in the same slot.
     wire write_enable = i_update && !i_reset && !i_clear && (i_update_hit || i_update_taken);
-    wire [INDEX_W-1:0] rd_index = i_pc[INDEX_W:1] ^ i_pc[2*INDEX_W:INDEX_W+1];
-    wire [INDEX_W-1:0] wr_index = i_update_pc[INDEX_W:1] ^ i_update_pc[2*INDEX_W:INDEX_W+1];
+    // Stagger adjacent regions. A plain XOR makes branches 64 KiB
+    // minus one 16-byte line apart contend for the same slot. Rotate
+    // and offset region pairs before folding them into the PC.
+    // The low PC is still recoverable from the slot and full tag.
+    function automatic logic [INDEX_W-1:0] index_of (
+        input logic [INDEX_W-1:0] lo, hi
+    );
+        logic [INDEX_W-1:0] fold;
+        fold = hi;
+        fold[3:0] = {hi[1], hi[3:2] - {1'b0, hi[1]}, hi[0]};
+        index_of = lo ^ fold;
+    endfunction
+    wire [INDEX_W-1:0] rd_index = index_of(i_pc[INDEX_W:1], i_pc[2*INDEX_W:INDEX_W+1]);
+    wire [INDEX_W-1:0] wr_index = index_of(i_update_pc[INDEX_W:1], i_update_pc[2*INDEX_W:INDEX_W+1]);
     wire unused = &{1'b0,read_entry.stamp,read_entry.tag,read_entry.thumb,
                     i_pc[0],i_update_pc[0],i_pc_redirect,i_pc_sequential,i_sel_redirect,i_sel_predicted};
 
@@ -119,6 +131,15 @@ module arm925t_predict #(
     assign o_hit = read_valid && read_entry.stamp == stamp &&
         read_entry.tag == read_pc[31:INDEX_W+1] && read_entry.thumb == read_thumb;
     assign o_taken = o_hit && read_entry.state[1];
+    // A short tag can steer a RAM read. Only the complete tag
+    // above can publish a prediction or change the return stack.
+    assign o_probe_taken = read_valid && read_entry.state[1] &&
+        read_entry.stamp[1:0] == stamp[1:0] &&
+        read_entry.tag[3:0] == read_pc[INDEX_W+1 +: 4];
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset)
+        assert (!o_taken || o_probe_taken) else $fatal(1,"Missing branch RAM probe");
+    // synthesis translate_on
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
     // Compute the speculative pop independently of a repair. In the
