@@ -164,11 +164,7 @@ module execute_tb;
     always_comb begin
         i_early=0;
         if(i_kind==0)begin i_early[1]=i_used[1]&&i_instruction[11:4]!=0;i_early[2]=i_reg_shift;end
-        if(i_kind==5)begin
-            i_early[0]=i_instruction[24]&&(i_used[1]||
-                (i_instruction[26]?i_instruction[11:0]!=0:{i_instruction[11:8],i_instruction[3:0]}!=0));
-            i_early[1]=i_used[1];
-        end
+        if(i_kind==5)i_early[1]=i_used[1]&&i_instruction[26]&&i_instruction[11:5]!=0;
         if(i_kind==6||i_kind==12)i_early[0]=i_used[0];
         if(i_kind==13||i_kind==14)i_early=6;
         for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)

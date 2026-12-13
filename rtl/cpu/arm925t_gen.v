@@ -6778,10 +6778,7 @@ module arm925t_decode (
 				decoded[92] = (decoded[96] && (front[188:181] != 0)) && !byte_move(front[208-:32]);
 				decoded[93] = decoded[43];
 			end
-			K_MEM: begin
-				decoded[92] = decoded[96];
-				decoded[91] = front[201] && (decoded[96] || (front[203] ? front[188:177] != 0 : {front[188:185], front[180:177]} != 0));
-			end
+			K_MEM: decoded[92] = (decoded[96] && front[203]) && (front[188:182] != 0);
 			K_BLOCK, K_SWP: decoded[91] = 1;
 			K_MUL, K_MULL: decoded[94-:4] = 4'b0110;
 			default:
@@ -7941,14 +7938,10 @@ module arm925t_execute (
 		if (a[99])
 			right_a[31] = flags[1];
 	end
-	(* dont_retime *) reg [31:0] address_base;
 	(* dont_retime *) reg indexed;
 	(* dont_retime *) reg subtract;
-	(* dont_retime *) reg late_base;
-	wire [31:0] offset = {(a[99] ? flags[1] : a[202]), a[201:171]};
-	wire [31:0] delta = {32 {indexed}} & (offset ^ {32 {subtract}});
-	wire [31:0] indexed_address = (address_base + delta) + {31'b0000000000000000000000000000000, subtract};
-	wire [31:0] cache_address = (late_base ? left_a : indexed_address);
+	wire [31:0] delta = {32 {indexed}} & (right_a ^ {32 {subtract}});
+	wire [31:0] cache_address = (left_a + delta) + {31'b0000000000000000000000000000000, subtract};
 	wire [31:0] address_sum;
 	arm925t_alu u_alu(
 		.o_sum(address_sum),
@@ -8046,17 +8039,8 @@ module arm925t_execute (
 	assign finish = o_valid && i_ready;
 	always @(posedge i_clk)
 		if (a_space) begin
-			if (i_valid && (((i_kind == MEM) || (i_kind == SWP)) || ((i_kind == BLOCK) && i_first)))
-				address_base <= operand[0+:32];
-			late_base <= (i_kind == MEM) && !i_early[0];
 			indexed <= (i_kind == BLOCK) || ((i_kind == MEM) && i_instruction[24]);
 			subtract <= ((i_kind == MEM) && i_instruction[24]) && !i_instruction[23];
-		end
-		else if (repair_a[0]) begin
-			if (a_return_match[0])
-				address_base <= i_return_data[0+:32];
-			if (a_return_match[1])
-				address_base <= i_return_data[32+:32];
 		end
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = (a_valid && a_ready) && i_ready;
@@ -8309,10 +8293,8 @@ module arm925t_execute (
 		if ((!i_reset && finish) && ((a[281-:4] == MUL) || (a[281-:4] == MULL)))
 			;
 	always @(posedge i_clk)
-		if ((!i_reset && finish) && o_memory) begin
-			if (late_base)
-				;
-		end
+		if ((!i_reset && finish) && o_memory)
+			;
 	always @(posedge i_clk)
 		if ((!i_reset && a_valid) && (((a[281-:4] == BLOCK) || (a[281-:4] == MEM)) || (a[281-:4] == SUFFIX)))
 			;
