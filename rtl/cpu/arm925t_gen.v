@@ -10951,7 +10951,10 @@ module arm925t_predict (
 	(* dont_retime *) reg [2:0] pointer;
 	(* dont_retime *) reg [3:0] count;
 	reg [31:0] stack [0:7];
-	(* dont_retime *) reg [31:0] ras_top;
+	(* dont_retime *) reg [31:0] held_top;
+	(* dont_retime *) reg [31:0] popped_top;
+	(* dont_retime *) reg popped;
+	wire [31:0] ras_top;
 	(* dont_retime *) reg restoring;
 	(* dont_retime *) reg [7:0] restore_slot;
 	reg [31:0] restored;
@@ -11018,7 +11021,8 @@ module arm925t_predict (
 	always @(posedge i_clk)
 		if (!i_reset)
 			;
-	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? (restoring ? restored : ras_top) : read_entry[35-:32]);
+	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
+	assign ras_top = (restoring ? restored : (popped ? popped_top : (push_a_v ? push_link_a : (push_r_v ? push_link_r : held_top))));
 	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
 	wire [7:0] at_current = 8'b00000001 << pointer;
 	wire repair_pop = (i_repair_action == RETURN) && (i_repair_count != 0);
@@ -11065,8 +11069,9 @@ module arm925t_predict (
 	always @(posedge i_clk) begin
 		restoring <= (!i_reset && i_repair) && (i_repair_action != CALL);
 		restore_slot <= repair_slot;
-		if (restoring)
-			ras_top <= restored;
+		held_top <= ras_top;
+		popped_top <= pop_top;
+		popped <= (((((!i_reset && !i_repair) && !i_clear) && i_accept) && o_taken) && (read_entry[1-:2] == RETURN)) && (count != 0);
 		if (i_reset) begin
 			pointer <= 0;
 			count <= 0;
@@ -11076,7 +11081,6 @@ module arm925t_predict (
 			count <= i_repair_count;
 			case (i_repair_action)
 				CALL: begin
-					ras_top <= i_repair_link;
 					pointer <= i_repair_pointer + 1'b1;
 					count <= (i_repair_count == 8 ? 4'd8 : i_repair_count + 1'b1);
 				end
@@ -11100,14 +11104,12 @@ module arm925t_predict (
 		else if (i_accept && o_taken)
 			case (read_entry[1-:2])
 				CALL: begin
-					ras_top <= call_link;
 					pointer <= pointer + 1'b1;
 					if (count != 8)
 						count <= count + 1'b1;
 				end
 				RETURN:
 					if (count != 0) begin
-						ras_top <= pop_top;
 						pointer <= pointer - 1'b1;
 						count <= count - 1'b1;
 					end

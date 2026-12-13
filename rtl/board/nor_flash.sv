@@ -740,21 +740,22 @@ module nor_flash #(
 							sel_valid  <= '0;
 							chip_erase <= 1'b0;
 							bank_sel <= '0;
-						end else if (scan_selected) begin
-							e_ptr   <= sector_base(e_sector);
-							e_left  <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
-							e_timer <= 32'(SECTOR_ERASE_CLKS);
-							e_step  <= S_WRITE;
 						end else begin
+							// Prime the write engine for every candidate. Only
+							// S_WRITE consumes the address, count and busy time.
+							// Advance the scan here even on a hit, so only the
+							// step bit depends on the map read.
+							e_ptr    <= sector_base(e_sector);
+							e_left   <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
+							e_timer  <= 32'(SECTOR_ERASE_CLKS);
 							e_sector <= e_sector + 1'd1;
+							if (scan_selected) e_step <= S_WRITE;
 						end
 					end
 					default: begin
 						if (e_timer != 32'd0) e_timer <= e_timer - 32'd1;
-						if (e_step == S_WAIT && e_timer == 32'd0) begin
-							e_sector <= e_sector + 1'd1;
-							e_step   <= S_FIND;
-						end
+						if (e_step == S_WAIT && e_timer == 32'd0)
+							e_step <= S_FIND;
 					end
 				endcase
 			end

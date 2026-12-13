@@ -2,10 +2,8 @@
 // Fetch-cycle branch predictor. Independently implemented for this project.
 // The synchronous entry read and source PC are captured on the SAME edge;
 // the resulting decision chooses the following fetch without another stage.
-// RAS_TOP_FF: the return stack's top, stack[pointer-1], is a register of its
-// own, loaded on every edge that changes the stack or the pointer, so a
-// return's predicted target (and the next fetch's I-TLB lookup) starts at a
-// flop instead of the pointer's decrement and an 8:1 stack read.
+// Register each candidate for the next return separately. The late
+// fetch decision sets only the push/pop flags and small counters.
 // A folded PC selects one entry per fetch. The stored tag covers
 // the full PC above the index, and a generation invalidates the bank.
 // STACK_STAGED: a write of the return stack is decided late in its clock (a
@@ -75,7 +73,9 @@ module arm925t_predict #(
     (* dont_retime *) logic [2:0] pointer;
     (* dont_retime *) logic [3:0] count;
     logic [31:0] stack [0:7];
-    (* dont_retime *) logic [31:0] ras_top;   // RAS_TOP_FF: the stack's entry at pointer - 1
+    (* dont_retime *) logic [31:0] held_top, popped_top;
+    (* dont_retime *) logic popped;
+    logic [31:0] ras_top;
     // A repair selects a slot now, before reading it. The previous
     // pending push reaches stack on that same edge. On the next
     // clock a return can read this slot directly, even during another
@@ -148,7 +148,15 @@ module arm925t_predict #(
         assert (!o_taken || o_probe_taken) else $fatal(1,"Missing branch RAM probe");
     // synthesis translate_on
     assign o_target = read_entry.kind == RETURN && count != 0 ?
-                      (restoring ? restored : ras_top) : read_entry.target;
+                      ras_top : read_entry.target;
+
+    // Push, pop and restore are mutually exclusive. Keep the selected
+    // word for a stall or a prediction without a stack action. Consecutive
+    // calls and returns always use the newest entry.
+    assign ras_top = restoring ? restored :
+                     popped ? popped_top :
+                     push_a_v ? push_link_a :
+                     push_r_v ? push_link_r : held_top;
     // Compute the speculative pop independently of a repair. In the
     // speculative case a pending push wrote pointer - 1, so it cannot
     // affect the word two entries down. A repair can name any slot.
@@ -196,7 +204,10 @@ module arm925t_predict #(
     always_ff @(posedge i_clk) begin
         restoring <= !i_reset && i_repair && i_repair_action != CALL;
         restore_slot <= repair_slot;
-        if (restoring) ras_top <= restored;
+        held_top <= ras_top;
+        popped_top <= pop_top;
+        popped <= !i_reset && !i_repair && !i_clear && i_accept && o_taken &&
+                  read_entry.kind == RETURN && count != 0;
         if (i_reset) begin
             pointer <= 0;
             count <= 0;
@@ -205,7 +216,6 @@ module arm925t_predict #(
             count <= i_repair_count;
             case (i_repair_action)
                 CALL: begin
-                    ras_top <= i_repair_link;
                     pointer <= i_repair_pointer + 1'b1;
                     count <= i_repair_count == 8 ? 4'd8 : i_repair_count + 1'b1;
                 end
@@ -221,12 +231,10 @@ module arm925t_predict #(
         end else if (i_accept && o_taken) begin
             case (read_entry.kind)
                 CALL: begin
-                    ras_top <= call_link;
                     pointer <= pointer + 1'b1;
                     if (count != 8) count <= count + 1'b1;
                 end
                 RETURN: if (count != 0) begin
-                    ras_top <= pop_top;
                     pointer <= pointer - 1'b1;
                     count <= count - 1'b1;
                 end
