@@ -2893,7 +2893,6 @@ module arm925t_core (
 		.i_ras_pointer(d_ras_pointer),
 		.i_ras_count(d_ras_count),
 		.i_mw_value(mw_value),
-		.i_w_alu_data(older[28+:32]),
 		.i_mw_tag(mw_tag),
 		.i_mw_valid(mw_write),
 		.i_ready(backend_ready),
@@ -7472,7 +7471,6 @@ module arm925t_execute (
 	i_ras_pointer,
 	i_ras_count,
 	i_mw_value,
-	i_w_alu_data,
 	i_mw_tag,
 	i_mw_valid,
 	i_ready,
@@ -7602,7 +7600,6 @@ module arm925t_execute (
 	input wire [2:0] i_ras_pointer;
 	input wire [3:0] i_ras_count;
 	input wire [127:0] i_mw_value;
-	input wire [31:0] i_w_alu_data;
 	input wire [23:0] i_mw_tag;
 	input wire [3:0] i_mw_valid;
 	input wire i_ready;
@@ -7703,7 +7700,7 @@ module arm925t_execute (
 	(* dont_retime *) reg [3:0] return_a_match;
 	reg [7:0] s_return_match;
 	reg [7:0] a_return_match;
-	wire s_load_hit = i_load_hit && (!i_self_dep || i_load_trust);
+	wire s_load_hit = i_load_hit && (!(i_self_dep || |i_early[3:1]) || i_load_trust);
 	reg follow_load;
 	wire a_load_hit = i_load_hit && (!(a[33] || follow_load) || i_load_trust);
 	always @(posedge i_clk)
@@ -7838,16 +7835,16 @@ module arm925t_execute (
 	wire op1_imm = i_shift_pre[18];
 	wire straight = (!op1_imm && !i_reg_shift) && (i_shift_pre[15:6] == 0);
 	wire live_rm = !i_forward_grant[9] || |i_shift_pre[17:16];
-	wire primary_rm = (i_forward_grant[6] && !i_load_owner[0]) || (i_forward_grant[8] && !i_load_owner[1]);
+	wire primary_rm = i_forward_grant[6] || i_forward_grant[8];
 	wire direct_rm = (primary_rm && !(|i_shift_pre[18:16])) && !i_reg_shift;
 	wire prepare_rm = i_reg_shift || ((((!straight && !op1_imm) && i_used[1]) && live_rm) && !direct_rm);
 	wire [31:0] rotate_input = (op1_imm ? {24'd0, i_instruction[7:0]} : (holding ? held[32+:32] : i_value[32+:32]));
 	wire [31:0] rotated;
-	wire [31:0] rotated_alu;
+	wire [31:0] rotated_primary;
 	wire value_carry;
-	wire alu_carry;
-	wire alu_preserve;
-	wire alu_rrx;
+	wire primary_carry;
+	wire primary_preserve;
+	wire primary_rrx;
 	arm925t_rotate u_rotate(
 		.i_value(rotate_input),
 		.i_amount(shift_amount),
@@ -7860,20 +7857,20 @@ module arm925t_execute (
 		.o_preserve(carry_preserve),
 		.o_rrx(rrx)
 	);
-	arm925t_rotate u_rotate_alu(
-		.i_value((i_forward_grant[6] ? i_mw_value[0+:32] : i_w_alu_data)),
+	arm925t_rotate u_rotate_primary(
+		.i_value((i_forward_grant[6] ? i_mw_value[0+:32] : i_mw_value[64+:32])),
 		.i_amount(i_shift_pre[13:6]),
 		.i_type(i_shift_pre[15:14]),
 		.i_rot(i_shift_pre[5:1]),
 		.i_register(1'b0),
 		.i_carry(1'b0),
-		.o_value(rotated_alu),
-		.o_carry(alu_carry),
-		.o_preserve(alu_preserve),
-		.o_rrx(alu_rrx)
+		.o_value(rotated_primary),
+		.o_carry(primary_carry),
+		.o_preserve(primary_preserve),
+		.o_rrx(primary_rrx)
 	);
-	assign shifted = (straight ? operand[32+:32] : (direct_rm ? rotated_alu : rotated));
-	assign shift_carry = (direct_rm ? alu_carry : value_carry);
+	assign shifted = (straight ? operand[32+:32] : (direct_rm ? rotated_primary : rotated));
+	assign shift_carry = (direct_rm ? primary_carry : value_carry);
 	wire [31:0] check_shift;
 	wire check_carry;
 	wire check_preserve;
@@ -7893,8 +7890,6 @@ module arm925t_execute (
 	always @(posedge i_clk)
 		if ((!i_reset && accept) && (i_used[1] || op1_imm)) begin
 			if (direct_rm)
-				;
-			if (i_forward_grant[8] && i_load_owner[1])
 				;
 		end
 	function automatic [5:0] take_of;
@@ -8033,9 +8028,9 @@ module arm925t_execute (
 		save_product <= product_phase && a[423];
 	end
 	wire [3:0] early_w = s_w & i_early;
-	wire s_ready = !(|early_w[3:1]) && !(|(s_block & i_early));
+	wire s_ready = !(|(s_block & i_early));
 	(* keep *) wire s_available = ((i_admit && !i_load_wait) && s_ready) && available_space;
-	wire can_prepare = s_available && ((!a_valid || !a_needs_hit) || a_load_hit);
+	wire can_prepare = (s_available && ((!a_valid || !a_needs_hit) || a_load_hit)) && (!(|early_w[3:1]) || (i_load_hit && i_load_trust));
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
 	assign accept = i_valid && o_ready;
@@ -8285,6 +8280,13 @@ module arm925t_execute (
 				end
 		end
 	always @(posedge i_clk)
+		if ((!i_reset && i_valid) && can_prepare) begin : sv2v_autoblock_21
+			reg signed [31:0] src;
+			for (src = 1; src < 4; src = src + 1)
+				if (early_w[src])
+					;
+		end
+	always @(posedge i_clk)
 		if ((!i_reset && accept) && early_w[0])
 			;
 	always @(posedge i_clk)
@@ -8344,10 +8346,10 @@ module arm925t_execute (
 				flags <= i_cpsr[31:28];
 			if (i_valid) begin
 				held <= operand;
-				begin : sv2v_autoblock_21
+				begin : sv2v_autoblock_22
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_22
+						begin : sv2v_autoblock_23
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_s[src] && s_return_match[(src * 2) + port])
@@ -8358,10 +8360,10 @@ module arm925t_execute (
 			if (i_valid && !accept) begin
 				holding <= 1;
 				s_pending <= s_wait;
-				begin : sv2v_autoblock_23
+				begin : sv2v_autoblock_24
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_24
+						begin : sv2v_autoblock_25
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_s[src] && s_return_match[(src * 2) + port])
@@ -8383,10 +8385,10 @@ module arm925t_execute (
 				a[134-:32] <= special_a;
 				a[166-:32] <= store_a;
 				a[53-:4] <= a_wait;
-				begin : sv2v_autoblock_25
+				begin : sv2v_autoblock_26
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_26
+						begin : sv2v_autoblock_27
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (repair_a[src] && a_return_match[(src * 2) + port]) begin
@@ -8400,7 +8402,7 @@ module arm925t_execute (
 								end
 						end
 				end
-				begin : sv2v_autoblock_27
+				begin : sv2v_autoblock_28
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
@@ -8481,7 +8483,7 @@ module arm925t_execute (
 				a[95] <= rrx;
 				a[31-:8] <= i_writeback_offset;
 				a[81-:24] <= i_tag;
-				begin : sv2v_autoblock_28
+				begin : sv2v_autoblock_29
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						begin
@@ -8519,10 +8521,10 @@ module arm925t_execute (
 					a[198-:32] <= {20'd0, i_instruction[10:0], 1'b0};
 					a[95] <= 0;
 				end
-				begin : sv2v_autoblock_29
+				begin : sv2v_autoblock_30
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
-						begin : sv2v_autoblock_30
+						begin : sv2v_autoblock_31
 							reg signed [31:0] port;
 							for (port = 0; port < 2; port = port + 1)
 								if (((i_used[src] && !i_early[src]) && repair_s[src]) && s_return_match[(src * 2) + port]) begin
