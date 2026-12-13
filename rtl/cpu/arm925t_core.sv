@@ -496,7 +496,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire fill_end_raw=fill_was_busy&&!i_data_fill_busy;
     wire fill_ended=fill_end_raw&&!i_data_fill_kept;
     always_ff @(posedge i_clk) fill_was_busy<=!i_reset&&i_data_fill_busy;
-    logic [39:0] wc;
     logic [3:0][5:0] rf_next,rf_row,early_tag;
     logic [3:0][31:0] rf_value;
     logic [3:0] early_valid;
@@ -668,7 +667,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             else $fatal(1,"mismatched load candidates");
     end
     // synthesis translate_on
-    assign wc=i_dc_reg_idx[39:0];
     assign train=w_train||a_btb_update;
     assign train_pc=w_train?w_train_pc:a_btb_pc;
     assign train_target=w_train?w_train_target:a_btb_target;
@@ -1108,7 +1106,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_mode(cpsr[4:0]),
         .i_wen(wb_valid),
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
-        .i_wr_addr_c(wc),
+        .i_wr_tag_c({i_dc_returning,i_dc_lock_tag}),
         .i_locked({i_dc_lock_any,i_dc_lock_tag}),
         .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),

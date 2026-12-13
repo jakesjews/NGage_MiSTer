@@ -1964,7 +1964,6 @@ module arm925t_core (
 	wire fill_end_raw = fill_was_busy && !i_data_fill_busy;
 	wire fill_ended = fill_end_raw && !i_data_fill_kept;
 	always @(posedge i_clk) fill_was_busy <= !i_reset && i_data_fill_busy;
-	wire [39:0] wc;
 	wire [23:0] rf_next;
 	wire [23:0] rf_row;
 	wire [23:0] early_tag;
@@ -2077,7 +2076,6 @@ module arm925t_core (
 	always @(posedge i_clk)
 		if (!i_reset && !wb_flush)
 			;
-	assign wc = i_dc_reg_idx[39:0];
 	assign train = w_train || a_btb_update;
 	assign train_pc = (w_train ? w_train_pc : a_btb_pc);
 	assign train_target = (w_train ? w_train_target : a_btb_target);
@@ -2612,7 +2610,7 @@ module arm925t_core (
 		.i_wr_tag_a(wb_tag0),
 		.i_wr_tag_b(wb_tag1),
 		.i_wr_pair(wb_pair),
-		.i_wr_addr_c(wc),
+		.i_wr_tag_c({i_dc_returning, i_dc_lock_tag}),
 		.i_locked({i_dc_lock_any, i_dc_lock_tag}),
 		.i_rf_value(rf_value),
 		.o_rf_next(rf_next),
@@ -5968,7 +5966,7 @@ module arm925t_decode (
 	i_ras_pointer,
 	i_ras_count,
 	i_wen,
-	i_wr_addr_c,
+	i_wr_tag_c,
 	i_locked,
 	i_early_tag,
 	i_early_valid,
@@ -6073,7 +6071,7 @@ module arm925t_decode (
 	input wire [2:0] i_ras_pointer;
 	input wire [3:0] i_ras_count;
 	input wire i_wen;
-	input wire [39:0] i_wr_addr_c;
+	input wire [6:0] i_wr_tag_c;
 	input wire [6:0] i_locked;
 	input wire [23:0] i_early_tag;
 	input wire [3:0] i_early_valid;
@@ -6206,7 +6204,7 @@ module arm925t_decode (
 		d2[19-:4] = (d2_q[43] ? fields[75-:4] : block_reg);
 	end
 	(* dont_retime *) reg [127:0] values;
-	(* dont_retime *) reg [11:0] write_through_match;
+	(* dont_retime *) reg [15:0] write_through_match;
 	(* dont_retime *) reg [95:0] write_through_data;
 	(* dont_retime *) reg matches_taken;
 	(* dont_retime *) reg matches_fallthrough;
@@ -7028,6 +7026,8 @@ module arm925t_decode (
 	assign o_shift_pre = {shift_pre_ff[18:16], shift_pre_ff[15:0]};
 	reg [3:0] wt_hit_a;
 	reg [3:0] wt_hit_b;
+	reg [3:0] wt_hit_c;
+	reg [15:0] wt_select;
 	always @(*) begin : sv2v_autoblock_24
 		reg signed [31:0] n;
 		if (_sv2v_0)
@@ -7036,25 +7036,26 @@ module arm925t_decode (
 			begin
 				wt_hit_a[n] = ((i_wr_tag_a != 16) && (i_wr_tag_a < 40)) && (i_wr_tag_a == d2[100 + (n * 6)+:6]);
 				wt_hit_b[n] = ((i_wr_pair && (i_wr_tag_b != 16)) && (i_wr_tag_b < 40)) && (i_wr_tag_b == d2[100 + (n * 6)+:6]);
+				wt_hit_c[n] = (i_wr_tag_c[6] && (i_wr_tag_c[5:0] < 40)) && (i_wr_tag_c[5:0] == d2[100 + (n * 6)+:6]);
+				wt_select[(n * 4) + 3] = !wt_hit_c[n] && !(i_wen && (wt_hit_a[n] || wt_hit_b[n]));
+				wt_select[(n * 4) + 2] = wt_hit_c[n];
+				wt_select[(n * 4) + 1] = (!wt_hit_c[n] && i_wen) && wt_hit_b[n];
+				wt_select[n * 4] = ((!wt_hit_c[n] && i_wen) && !wt_hit_b[n]) && wt_hit_a[n];
 			end
 	end
-	always @(*) begin
+	always @(*) begin : sv2v_autoblock_25
+		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
-		o_value = values;
-		begin : sv2v_autoblock_25
+		for (n = 0; n < 4; n = n + 1)
+			o_value[n * 32+:32] = (((values[n * 32+:32] & {32 {write_through_match[(n * 4) + 3]}}) | (write_through_data[0+:32] & {32 {write_through_match[n * 4]}})) | (write_through_data[32+:32] & {32 {write_through_match[(n * 4) + 1]}})) | (write_through_data[64+:32] & {32 {write_through_match[(n * 4) + 2]}});
+	end
+	always @(posedge i_clk)
+		if (!i_reset && out_valid) begin : sv2v_autoblock_26
 			reg signed [31:0] n;
 			for (n = 0; n < 4; n = n + 1)
-				begin
-					if (write_through_match[n * 3])
-						o_value[n * 32+:32] = write_through_data[0+:32];
-					if (write_through_match[(n * 3) + 1])
-						o_value[n * 32+:32] = write_through_data[32+:32];
-					if (write_through_match[(n * 3) + 2])
-						o_value[n * 32+:32] = write_through_data[64+:32];
-				end
+				;
 		end
-	end
 	always @(posedge i_clk) begin
 		if (i_reset) begin
 			fenced <= 0;
@@ -7077,18 +7078,14 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_26
+				begin : sv2v_autoblock_27
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[100 + (n * 6)+:6] == 32'sd17, d2[100 + (n * 6)+:6] == 32'sd15};
 				end
 				shift_pre_ff <= {op1_class(d2), shift_controls(d2)};
 				write_through_data <= {i_wr_data_c, i_wr_data_b, i_wr_data_a};
-				begin : sv2v_autoblock_27
-					reg signed [31:0] n;
-					for (n = 0; n < 4; n = n + 1)
-						write_through_match[n * 3+:3] <= {i_wr_addr_c[d2[100 + (n * 6)+:6]], i_wen && wt_hit_b[n], i_wen && wt_hit_a[n]};
-				end
+				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
 			end
@@ -7137,14 +7134,10 @@ module arm925t_decode (
 				end
 				shift_pre_ff <= {op1_class(d2), shift_controls(d2)};
 				write_through_data <= {i_wr_data_c, i_wr_data_b, i_wr_data_a};
-				begin : sv2v_autoblock_29
-					reg signed [31:0] n;
-					for (n = 0; n < 4; n = n + 1)
-						write_through_match[n * 3+:3] <= {i_wr_addr_c[d2[100 + (n * 6)+:6]], i_wen && wt_hit_b[n], i_wen && wt_hit_a[n]};
-				end
+				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
-				begin : sv2v_autoblock_30
+				begin : sv2v_autoblock_29
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						o_pending[src] <= ((d2[96 + src] && i_load_valid[4]) && !i_w_load_hit) && (d2[100 + (src * 6)+:6] == i_load_tag[24+:6]);
@@ -8690,7 +8683,7 @@ module arm925t_front_decode (
 	o_ready,
 	i_mode,
 	i_wen,
-	i_wr_addr_c,
+	i_wr_tag_c,
 	i_locked,
 	i_early_tag,
 	i_early_valid,
@@ -8811,7 +8804,7 @@ module arm925t_front_decode (
 	output wire o_ready;
 	input wire [4:0] i_mode;
 	input wire i_wen;
-	input wire [39:0] i_wr_addr_c;
+	input wire [6:0] i_wr_tag_c;
 	input wire [6:0] i_locked;
 	input wire [23:0] i_early_tag;
 	input wire [3:0] i_early_valid;
@@ -9005,7 +8998,7 @@ module arm925t_front_decode (
 		.o_ready(o_ready),
 		.i_mode(i_mode),
 		.i_wen(i_wen),
-		.i_wr_addr_c(i_wr_addr_c),
+		.i_wr_tag_c(i_wr_tag_c),
 		.i_locked(i_locked),
 		.i_early_tag(i_early_tag),
 		.i_early_valid(i_early_valid),

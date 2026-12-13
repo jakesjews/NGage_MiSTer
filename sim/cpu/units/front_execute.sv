@@ -186,7 +186,7 @@ module arm925t_front_execute #(
         .i_wr_tag_a((mw_write[1][0]&&mw_valid[1])?mw_tag[1][0]:6'd16),
         .i_wr_tag_b((mw_write[1][1]&&mw_valid[1])?mw_tag[1][1]:6'd16),
         .i_wr_pair(mw_write[1][1]&&mw_valid[1]),
-        .i_wr_addr_c(wc),
+        .i_wr_tag_c({wc[17],6'd17}),
         .i_locked(i_locked),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),

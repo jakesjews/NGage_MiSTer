@@ -48,7 +48,7 @@ module arm925t_decode  (
     input logic [3:0] i_ras_count,
     // These are registered W/scoreboard producers, not live cache responses.
     input logic i_wen,
-    input logic [39:0] i_wr_addr_c,
+    input logic [6:0] i_wr_tag_c,   // {valid, fill destination}
     input logic [6:0] i_locked, // valid and the background load tag
     // At most four pending destination lanes (S and A). Compare directly;
     // do not decode a destination mask and index it back by each source.
@@ -198,7 +198,7 @@ module arm925t_decode  (
         d2.transfer_reg=d2_q.first ? fields.p.first : block_reg;
     end
     (* dont_retime *) logic [3:0][31:0] values;
-    (* dont_retime *) logic [3:0][2:0] write_through_match;
+    (* dont_retime *) logic [3:0][3:0] write_through_match;
     (* dont_retime *) logic [2:0][31:0] write_through_data;
     (* dont_retime *) logic matches_taken, matches_fallthrough;
     (* dont_retime *) logic previous_prefix, prefix_valid;
@@ -827,31 +827,37 @@ module arm925t_decode  (
     assign o_tag_class=tag_class_ff;
     assign o_shift_pre={shift_pre_ff[18:16],shift_pre_ff[15:0]};
     // WT_TAGS: the tag compares, from registers; the late enable joins after.
-    logic [3:0] wt_hit_a, wt_hit_b;
+    logic [3:0] wt_hit_a, wt_hit_b, wt_hit_c;
+    logic [3:0][3:0] wt_select;
     always_comb for(int n=0;n<4;n++)begin
         wt_hit_a[n]=i_wr_tag_a!=16&&i_wr_tag_a<40&&i_wr_tag_a==d2.tag[n];
         wt_hit_b[n]=i_wr_pair&&i_wr_tag_b!=16&&i_wr_tag_b<40&&i_wr_tag_b==d2.tag[n];
+        wt_hit_c[n]=i_wr_tag_c[6]&&i_wr_tag_c[5:0]<40&&i_wr_tag_c[5:0]==d2.tag[n];
+        // Resolve C over B over A on the compare edge. Capture a
+        // separate enable for the unmodified RF word as well, so the
+        // S rotator has no write priority decoder on its input path.
+        wt_select[n][3]=!wt_hit_c[n]&&!(i_wen&&(wt_hit_a[n]||wt_hit_b[n]));
+        wt_select[n][2]=wt_hit_c[n];
+        wt_select[n][1]=!wt_hit_c[n]&&i_wen&&wt_hit_b[n];
+        wt_select[n][0]=!wt_hit_c[n]&&i_wen&&!wt_hit_b[n]&&wt_hit_a[n];
     end
-    // Capture the RF read, write data and same-edge match independently.
-    // Retirement qualification ends at the match flops; it cannot traverse
-    // the word mux into the wide D2/S capture. The registered write-through
-    // remains C > B > A, and precedes S's younger A/M/W forwarding network.
-    always_comb begin
-        o_value=values;
-        for (int n=0;n<4;n++) begin
-            if(write_through_match[n][0])o_value[n]=write_through_data[0];
-            if(write_through_match[n][1])o_value[n]=write_through_data[1];
-            if(write_through_match[n][2])o_value[n]=write_through_data[2];
-        end
+    always_comb for(int n=0;n<4;n++)begin
+        o_value[n]=(values[n]&{32{write_through_match[n][3]}}) |
+            (write_through_data[0]&{32{write_through_match[n][0]}}) |
+            (write_through_data[1]&{32{write_through_match[n][1]}}) |
+            (write_through_data[2]&{32{write_through_match[n][2]}});
     end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&out_valid)for(int n=0;n<4;n++)
+        assert ($onehot(write_through_match[n])) else $fatal(1,"Invalid register source");
+    // synthesis translate_on
     // The S-entry payload loaded on payload_en (PAYLOAD_NORESET: in reset too).
 `define S_ENTRY_PAYLOAD \
                 issued<=d2;values<=raw_values;self_dep<=d2_self_dep; \
                 for(int n=0;n<4;n++)tag_class_ff[n]<={d2.tag[n]==17,d2.tag[n]==15}; \
                 shift_pre_ff<={op1_class(d2),shift_controls(d2)}; \
                 write_through_data<={i_wr_data_c,i_wr_data_b,i_wr_data_a}; \
-                for(int n=0;n<4;n++)write_through_match[n]<= \
-                    {i_wr_addr_c[d2.tag[n]],i_wen&&wt_hit_b[n],i_wen&&wt_hit_a[n]}; \
+                write_through_match<=wt_select; \
                 matches_taken<=taken_match;matches_fallthrough<=fallthrough_match;
     always_ff @(posedge i_clk) begin
         if(i_reset) begin

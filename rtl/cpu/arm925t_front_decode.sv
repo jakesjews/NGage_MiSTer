@@ -11,7 +11,7 @@ module arm925t_front_decode #(
     output logic o_ready,
     input logic [4:0] i_mode,
     input logic i_wen,
-    input logic [39:0] i_wr_addr_c,
+    input logic [6:0] i_wr_tag_c,   // {valid, fill destination}
     input logic [6:0] i_locked, // valid and the background load tag
     input logic [3:0][5:0] i_early_tag,
     input logic [3:0] i_early_valid,

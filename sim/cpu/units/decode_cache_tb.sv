@@ -16,11 +16,13 @@ module decode_cache_tb;
     // (16: none).
     logic [5:0] i_wr_tag_a, i_wr_tag_b;
     logic i_wr_pair;
+    logic [6:0] i_wr_tag_c;
     always_comb begin
-        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16;
+        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16; i_wr_tag_c=0;
         for(int r=0;r<40;r++)begin
             if(i_wr_addr_a[r])i_wr_tag_a=6'(r);
             if(i_wr_addr_b[r])i_wr_tag_b=6'(r);
+            if(i_wr_addr_c[r])i_wr_tag_c={1'b1,6'(r)};
         end
         i_wr_pair=|i_wr_addr_b;
     end

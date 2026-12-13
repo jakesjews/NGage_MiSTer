@@ -70,7 +70,8 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     assign i_flush=stimulus[1:1];
     assign i_mode=stimulus[6:2];
     assign i_wen=stimulus[7:7];
-    assign i_wr_addr_c=stimulus[127:88];
+    wire [6:0] i_wr_tag_c=stimulus[94:88];
+    assign i_wr_addr_c=i_wr_tag_c[6] ? 40'd1<<i_wr_tag_c[5:0] : 40'd0;
     assign i_locked=stimulus[134:128];
     assign i_wr_data_a=stimulus[199:168];
     assign i_wr_data_b=stimulus[231:200];
