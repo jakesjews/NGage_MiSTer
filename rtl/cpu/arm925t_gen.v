@@ -1829,18 +1829,23 @@ module arm925t_core (
 	wire w_swp = w_cls[4];
 	wire w_blkwb = w_cls[3];
 	wire w_mem_immediate = w_cls[2];
-	(* dont_retime *) reg [513:0] m_ff;
 	(* dont_retime *) reg [513:0] w;
-	(* dont_retime *) reg [513:0] skid_ff;
 	reg [513:0] m;
 	reg [513:0] skid;
+	(* dont_retime *) reg [513:0] newer;
+	(* dont_retime *) reg [513:0] older;
+	(* dont_retime, maxfan = 32 *) reg saved_m;
+	reg [3:0] m_owner;
+	reg [3:0] skid_owner;
 	reg m_from_a;
 	reg skid_from_a;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		m = m_ff;
-		skid = skid_ff;
+		m = (saved_m ? older : newer);
+		skid = newer;
+		{m[513], m[499], m[27-:2]} = m_owner;
+		{skid[513], skid[499], skid[27-:2]} = skid_owner;
 		if (m_from_a)
 			m[274-:4] = a_flags;
 		if (skid_from_a)
@@ -2462,9 +2467,10 @@ module arm925t_core (
 	end
 	always @(posedge i_clk)
 		if (i_reset) begin
-			m_ff <= 1'sb0;
+			m_owner <= 0;
+			skid_owner <= 0;
+			saved_m <= 0;
 			w <= 1'sb0;
-			skid_ff <= 1'sb0;
 			m_from_a <= 0;
 			skid_from_a <= 0;
 			memory_state <= 4'd0;
@@ -2531,9 +2537,13 @@ module arm925t_core (
 				w_waited <= 0;
 			m_from_a <= (memory_state == 4'd0) && done;
 			skid_from_a <= (memory_state == 4'd0) && !done;
-			m_ff <= m_next;
+			m_owner <= {m_next[513], m_next[499], m_next[27-:2]};
+			skid_owner <= {skid_next[513], skid_next[499], skid_next[27-:2]};
+			if ((wb_flush || (memory_state == 4'd3)) || quick_reload)
+				saved_m <= 0;
+			else if (memory_state == 4'd0)
+				saved_m <= !done;
 			w <= w_next;
-			skid_ff <= skid_next;
 			memory_state <= memory_state_next;
 			w_cls <= w_cls_next;
 			if (((memory_state == 4'd6) && !w_locked) && (w[8-:4] == SWP))
@@ -2548,6 +2558,28 @@ module arm925t_core (
 			end
 			w_hit_candidate <= w_next[507] && ((((wb_flush || ((memory_state == 4'd0) && done)) || (memory_state == 4'd3)) || quick_reload) || !((w[513] && !done) || w_waited));
 		end
+	always @(posedge i_clk)
+		if (memory_state == 4'd0) begin
+			older <= newer;
+			older[274-:4] <= m[274-:4];
+			newer <= input_record;
+		end
+		else if (skid_from_a || m_from_a)
+			newer[274-:4] <= a_flags;
+	reg [513:0] expected_m;
+	reg [513:0] expected_skid;
+	always @(posedge i_clk) begin
+		if (!i_reset)
+			;
+		expected_m <= m_next;
+		expected_skid <= skid_next;
+		if (memory_state == 4'd0) begin
+			if (done)
+				expected_m[274-:4] <= a_cpsr_next[31:28];
+			else
+				expected_skid[274-:4] <= a_cpsr_next[31:28];
+		end
+	end
 	reg [31:0] expected_cpsr;
 	always @(posedge i_clk) begin
 		if (!i_reset) begin

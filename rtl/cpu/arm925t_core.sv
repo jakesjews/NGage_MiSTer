@@ -383,16 +383,23 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire w_mem_immediate=w_cls.mem_immediate;
     typedef enum logic [3:0] {RUN,HOLD,RELOAD0,RELOAD1,RETRY0,RETRY1,
         LOAD_RETURN,SWAP0,SWAP1,RESTORE,ABORT} memory_state_t;
-    (* dont_retime *) record_t m_ff,w,skid_ff;
+    (* dont_retime *) record_t w;
     record_t m,skid;
+    // A has a reserved slot whenever the back end is running. Shift the
+    // two payload registers on that clock irrespective of W's response.
+    // On a stall the older copy remains M and the new one is the skid
+    // record. Once W takes M, the newer copy is already in place.
+    // Only ownership and write enables depend on the response.
+    (* dont_retime *) record_t newer,older;
+    (* dont_retime, maxfan = 32 *) logic saved_m;
+    typedef struct packed {logic valid,load_writer;logic [1:0] writes;} owner_t;
+    owner_t m_owner,skid_owner;
     logic m_from_a,skid_from_a;
-    // The finishing instruction already writes the ALU flags register.
-    // Use its output for the first cycle in M or skid. A held record
-    // saves those flags on the next edge, before A can replace them.
-    // The zero test no longer feeds the two memory-stage input muxes.
     always_comb begin
-        m=m_ff;
-        skid=skid_ff;
+        m=saved_m?older:newer;
+        skid=newer;
+        {m.valid,m.load_writer,m.writes}=m_owner;
+        {skid.valid,skid.load_writer,skid.writes}=skid_owner;
         if(m_from_a)m.nzcv=a_flags;
         if(skid_from_a)skid.nzcv=a_flags;
     end
@@ -995,7 +1002,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
     always_ff @(posedge i_clk)begin
         if(i_reset)begin
-            m_ff<='0;w<='0;skid_ff<='0;m_from_a<=0;skid_from_a<=0;memory_state<=RUN;saved_load<=0;swap_write<=0;w_cls<=0;
+            m_owner<=0;skid_owner<=0;saved_m<=0;w<='0;m_from_a<=0;skid_from_a<=0;memory_state<=RUN;saved_load<=0;swap_write<=0;w_cls<=0;
             w_waited<=0;w_hit_candidate<=0;
             wb_flush<=0;wb_target<=RESET_VECTOR;wb_thumb<=0;predictor_clear<=0;
             wb_repair_pointer<=0;wb_repair_count<=0;wb_repair_action<=0;wb_repair_link<=0;
@@ -1033,7 +1040,11 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             end
             m_from_a<=memory_state==RUN&&done;
             skid_from_a<=memory_state==RUN&&!done;
-            m_ff<=m_next;w<=w_next;skid_ff<=skid_next;memory_state<=memory_state_next;w_cls<=w_cls_next;
+            m_owner<={m_next.valid,m_next.load_writer,m_next.writes};
+            skid_owner<={skid_next.valid,skid_next.load_writer,skid_next.writes};
+            if(wb_flush||memory_state==RELOAD1||quick_reload)saved_m<=0;
+            else if(memory_state==RUN)saved_m<=!done;
+            w<=w_next;memory_state<=memory_state_next;w_cls<=w_cls_next;
             if(memory_state==LOAD_RETURN&&!w_locked&&w.kind==SWP)swap_write<=1;
             if(defer_load)saved_load<=resp_dat;
             if(wb_flush)begin w_waited<=0;swap_write<=0;cp_seen<=0;cp_finished<=0;end
@@ -1043,7 +1054,32 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
         end
     end
+    // NZCV is available on the following edge. On consecutive RUN
+    // clocks store it in the older slot, otherwise in the held slot.
+    always_ff @(posedge i_clk)begin
+        if(memory_state==RUN)begin
+            older<=newer;
+            older.nzcv<=m.nzcv;
+            newer<=input_record;
+        end else if(skid_from_a||m_from_a)newer.nzcv<=a_flags;
+    end
     // synthesis translate_off
+    // Compare both live records with the direct next-state equations,
+    // including the first clock following a stall or a pair reload.
+    record_t expected_m,expected_skid;
+    always @(posedge i_clk)begin
+        if(!i_reset)begin
+            assert (!m.valid||m==expected_m) else $fatal(1,"Lost memory record");
+            assert (!skid.valid||skid==expected_skid) else $fatal(1,"Lost skid record");
+            assert (!saved_m||memory_state!=RUN) else $fatal(1,"RUN with saved M");
+        end
+        expected_m<=m_next;
+        expected_skid<=skid_next;
+        if(memory_state==RUN)begin
+            if(done)expected_m.nzcv<=a_cpsr_next[31:28];
+            else expected_skid.nzcv<=a_cpsr_next[31:28];
+        end
+    end
     logic [31:0] expected_cpsr;
     always @(posedge i_clk) begin
         if(!i_reset)begin
