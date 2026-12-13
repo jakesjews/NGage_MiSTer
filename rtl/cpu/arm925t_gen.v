@@ -4770,6 +4770,7 @@ module arm925t_dcache_fsm (
 		case (1'd1)
 			state_ff[IDLE]: begin
 				kill_bus_payload;
+				o_wb_adr_nxt = i_phy_addr;
 				if (!i_rd && !i_wr) begin
 					if (i_cache_inv) begin
 						state_nxt[IDLE] = 1'd0;
@@ -4801,7 +4802,6 @@ module arm925t_dcache_fsm (
 						o_hold = 1'd1;
 						state_nxt[IDLE] = 1'd0;
 						state_nxt[UNCACHEABLE] = 1'd1;
-						o_wb_adr_nxt = i_phy_addr;
 						o_wb_wen_nxt = i_wr;
 						o_wb_cti_nxt = CTI_EOB;
 						o_wb_dat_nxt = i_din;
@@ -5180,7 +5180,7 @@ module arm925t_dcache (
 	output reg [31:0] o_wb_dat;
 	output reg [31:0] o_wb_dat_nxt;
 	output reg [31:0] o_wb_adr;
-	output reg [31:0] o_wb_adr_nxt;
+	output wire [31:0] o_wb_adr_nxt;
 	output reg [2:0] o_wb_cti;
 	output reg [2:0] o_wb_cti_nxt;
 	output reg [1:0] o_wb_bte;
@@ -5824,10 +5824,11 @@ module arm925t_dcache (
 			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	wire reselect = (!o_wb_stb || i_wb_ack) || i_wb_err;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		if (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)))
+		if (reselect)
 			casez (eligible_cyc)
 				4'b1zzz: state_nxt = SELECT_POST;
 				4'b01zz: state_nxt = SELECT_TLB;
@@ -5849,14 +5850,27 @@ module arm925t_dcache (
 			default: {wb_err, wb_ack} = {8 {1'bx}};
 		endcase
 	end
-	assign o_wb_cyc_nxt = (!o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ? |eligible_cyc : |(state_ff & wb_cyc));
-	assign o_wb_stb_nxt = ((!o_wb_stb || i_wb_ack) || i_wb_err ? (((eligible_cyc[3] && wb_stb[3]) || ((!eligible_cyc[3] && eligible_cyc[2]) && wb_stb[2])) || (((!eligible_cyc[3] && !eligible_cyc[2]) && eligible_cyc[1]) && wb_stb[1])) || ((((!eligible_cyc[3] && !eligible_cyc[2]) && !eligible_cyc[1]) && eligible_cyc[0]) && wb_stb[0]) : |(state_ff & wb_stb));
+	assign o_wb_cyc_nxt = (reselect ? |eligible_cyc : |(state_ff & wb_cyc));
+	assign o_wb_stb_nxt = (reselect ? wb_stb[3] || ((!post_busy && !post_push) && |wb_stb[2:0]) : |(state_ff & wb_stb));
+	reg [3:0] address_owner;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		address_owner = state_ff;
+		if (reselect)
+			casez (wb_cyc[3:1])
+				3'b1zz: address_owner = SELECT_POST;
+				3'b01z: address_owner = SELECT_TLB;
+				3'b001: address_owner = SELECT_TAG;
+				default: address_owner = SELECT_CCH;
+			endcase
+	end
+	assign o_wb_adr_nxt = ((({32 {address_owner[3]}} & wb_adr[3]) | ({32 {address_owner[2]}} & wb_adr[2])) | ({32 {address_owner[1]}} & wb_adr[1])) | ({32 {address_owner[0]}} & wb_adr[0]);
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		case (state_nxt)
 			SELECT_POST: begin
-				o_wb_adr_nxt = wb_adr[3];
 				o_wb_dat_nxt = wb_dat[3];
 				o_wb_cti_nxt = CTI_EOB;
 				o_wb_bte_nxt = 2'b00;
@@ -5864,7 +5878,6 @@ module arm925t_dcache (
 				o_wb_wen_nxt = 1'b1;
 			end
 			SELECT_CCH: begin
-				o_wb_adr_nxt = wb_adr[0];
 				o_wb_dat_nxt = wb_dat[0];
 				o_wb_cti_nxt = wb_cti[0];
 				o_wb_bte_nxt = fill_bte;
@@ -5872,7 +5885,6 @@ module arm925t_dcache (
 				o_wb_wen_nxt = wb_wen[0];
 			end
 			SELECT_TAG: begin
-				o_wb_adr_nxt = wb_adr[1];
 				o_wb_dat_nxt = wb_dat[1];
 				o_wb_cti_nxt = wb_cti[1];
 				o_wb_bte_nxt = 2'b00;
@@ -5880,7 +5892,6 @@ module arm925t_dcache (
 				o_wb_wen_nxt = wb_wen[1];
 			end
 			SELECT_TLB: begin
-				o_wb_adr_nxt = wb_adr[2];
 				o_wb_dat_nxt = wb_dat[2];
 				o_wb_cti_nxt = wb_cti[2];
 				o_wb_bte_nxt = 2'b00;
@@ -5888,7 +5899,6 @@ module arm925t_dcache (
 				o_wb_wen_nxt = wb_wen[2];
 			end
 			default: begin
-				o_wb_adr_nxt = 1'sbx;
 				o_wb_dat_nxt = 1'sbx;
 				o_wb_cti_nxt = 1'sbx;
 				o_wb_bte_nxt = 1'sbx;

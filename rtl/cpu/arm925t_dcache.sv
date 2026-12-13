@@ -602,11 +602,13 @@ begin
         end
 end
 
+wire reselect = !o_wb_stb || i_wb_ack || i_wb_err;
+
 // Next state logic.
 always_comb
 begin
         // Change state only if strobe is inactive or strobe has just completed.
-        if ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) )
+        if (reselect)
         begin
                 casez(eligible_cyc)
                 4'b1??? : state_nxt = SELECT_POST;
@@ -641,17 +643,44 @@ end
 // chooses has CYC whenever any has; one level after the acknowledge
 // instead of through the select (timing).
 //
-assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err)) ) ? (|eligible_cyc) : (|(state_ff & wb_cyc));
+assign o_wb_cyc_nxt = reselect ? (|eligible_cyc) : (|(state_ff & wb_cyc));
 
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = (!o_wb_stb || i_wb_ack || i_wb_err) ?
-        ((eligible_cyc[3] && wb_stb[3]) ||
-         (!eligible_cyc[3] && eligible_cyc[2] && wb_stb[2]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && eligible_cyc[1] && wb_stb[1]) ||
-         (!eligible_cyc[3] && !eligible_cyc[2] && !eligible_cyc[1] && eligible_cyc[0] && wb_stb[0])) :
+// ARM925T: all four data managers drive CYC and STB together. The
+// store queue can launch while the other three are blocked. A stalled
+// transfer keeps its manager, even if a posted write arrives meanwhile.
+assign o_wb_stb_nxt = reselect ?
+        (wb_stb[3] || (!post_busy && !post_push && |wb_stb[2:0])) :
         (|(state_ff & wb_stb));
+
+// Select the address alongside the strobe. Blocking all three lower
+// priorities can only leave a posted write or an idle bus. With no
+// higher request the cache address is safe even if it won't strobe.
+logic [3:0] address_owner;
+always_comb begin
+        address_owner = state_ff;
+        if (reselect) begin
+                casez (wb_cyc[3:1])
+                3'b1??: address_owner = SELECT_POST;
+                3'b01?: address_owner = SELECT_TLB;
+                3'b001: address_owner = SELECT_TAG;
+                default: address_owner = SELECT_CCH;
+                endcase
+        end
+end
+
+assign o_wb_adr_nxt = ({32{address_owner[3]}} & wb_adr[3]) |
+                      ({32{address_owner[2]}} & wb_adr[2]) |
+                      ({32{address_owner[1]}} & wb_adr[1]) |
+                      ({32{address_owner[0]}} & wb_adr[0]);
+
+`ifdef VERILATOR
+always_ff @(posedge i_clk) begin
+        if (!i_reset) begin
+                assert (wb_stb == wb_cyc);
+                assert (!o_wb_stb_nxt || address_owner == state_nxt);
+        end
+end
+`endif
 
 // Combo signals for external MUXing.
 always_comb
@@ -659,7 +688,6 @@ begin
         case(state_nxt)
         SELECT_POST:
         begin
-                o_wb_adr_nxt = wb_adr[3];
                 o_wb_dat_nxt = wb_dat[3];
                 o_wb_cti_nxt = CTI_EOB;
                 o_wb_bte_nxt = 2'b00;
@@ -668,7 +696,6 @@ begin
         end
         SELECT_CCH:
         begin
-                o_wb_adr_nxt = wb_adr[0];
                 o_wb_dat_nxt = wb_dat[0];
                 o_wb_cti_nxt = wb_cti[0];
                 o_wb_bte_nxt = fill_bte;
@@ -677,7 +704,6 @@ begin
         end
         SELECT_TAG:
         begin
-                o_wb_adr_nxt = wb_adr[1];
                 o_wb_dat_nxt = wb_dat[1];
                 o_wb_cti_nxt = wb_cti[1];
                 o_wb_bte_nxt = 2'b00;
@@ -686,7 +712,6 @@ begin
         end
         SELECT_TLB:
         begin
-                o_wb_adr_nxt = wb_adr[2];
                 o_wb_dat_nxt = wb_dat[2];
                 o_wb_cti_nxt = wb_cti[2];
                 o_wb_bte_nxt = 2'b00;
@@ -695,7 +720,6 @@ begin
         end
         default:
         begin
-                o_wb_adr_nxt = 'x;
                 o_wb_dat_nxt = 'x;
                 o_wb_cti_nxt = 'x;
                 o_wb_bte_nxt = 'x;
