@@ -757,6 +757,18 @@ void flash_line_bursts(Bench &b) {
 		b.raw = false;
 		if (bi == 0) warm_line_clks = dt_warm;
 
+		// A full, non-burst array read returns just the requested word.
+		// The two x16 slots plus the warm lookup must beat two scalar requests.
+		for (int w = 0; w < 4; w++) {
+			settle_idle();
+			b.raw = true;
+			uint64_t start = b.cyc;
+			b.run_class(b.single(false, base + 4 * w, 15, 0, "warm classic word"), false);
+			b.raw = false;
+			CHECK_EQ(b.last_rdat, got_warm[w], "classic word vs warm line");
+			CHECK(b.cyc - start >= 6 && b.cyc - start <= 14, "classic word outside warm slot budget");
+		}
+
 		// Check all words against the halfword path
 		settle_idle();
 		c0 = b.cyc;
@@ -943,18 +955,20 @@ void flash_line_bursts(Bench &b) {
 	CHECK_EQ(cross_cs01[2], r32_halfpath(0x02000000u), "CS0->CS1 crossing beat 2 (CS1)");
 	CHECK_EQ(cross_cs01[3], r32_halfpath(0x02000004u), "CS0->CS1 crossing beat 3 (CS1)");
 
-	// Drop CYC once before launch and once with a cold read in flight.
+	// Cancel both the scalar and wide ports before and after launch.
 	// Immediately request another chip so a stale ACK would corrupt it.
-	for (int clocks : {1, 4}) {
-		settle_idle();
-		b.cur = b.single(false, 0x00612340u, 15, 0, "cancel flash read");
-		b.bi = 0;
-		b.busy = true;
-		for (int i = 0; i < clocks; i++) b.tick();
-		CHECK(b.busy, "unexpected early response to cold flash read");
-		b.busy = false;
-		b.tick();
-		b.run(b.single(false, 0x02012380u, 15, 0, "read after cancellation"));
+	for (int sel : {3, 15}) {
+		for (int clocks : {1, 4, 7}) {
+			settle_idle();
+			b.cur = b.single(false, 0x00612340u, sel, 0, "cancel flash read");
+			b.bi = 0;
+			b.busy = true;
+			for (int i = 0; i < clocks; i++) b.tick();
+			CHECK(b.busy, "unexpected early response to flash read");
+			b.busy = false;
+			b.tick();
+			b.run(b.single(false, 0x02012380u, 15, 0, "read after cancellation"));
+		}
 	}
 
 	// NEM-4's third chip shares the bridge. Vary the launch phase after

@@ -268,10 +268,15 @@ media type must be 6, EMediaFlash).
 
 The experimental RTL bridge uses a synchronous enable at 104/3 MHz for
 the x16 flash bus (Nokia NEM-4 service manual, issue 2, section 7, p. 7-7).
-It models a buffered array word as two flash slots and waits for DDR data
-when necessary. The CPU, SDRAM, DDR capture and NOR busy timers keep their
-104 MHz clock. This cadence is shared with QD in the model. The QD rate
-and the exact access and burst wait states remain unverified. Run
+The three NOR interfaces and UPP share that enable. Full-word and burst
+array reads use the wide DDR buffer and take two flash slots per word once
+data is available. Partial reads, commands and status go through registered
+x16 requests and replies. The CPU, SDRAM, DDR capture and NOR busy timers
+keep their 104 MHz clock. DDR and fast program completions wait in a
+register for the next flash slot. Only transfers between registers that
+update on the shared enable get three cycles in `NGage.sdc`. The model uses
+the same cadence for QD. The QD rate and exact wait states remain
+unverified. Run
 `make -C sim upp` to check the cadence and chip selection.
 
 | Item | Model | Evidence | Conf. |

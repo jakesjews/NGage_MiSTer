@@ -57,7 +57,7 @@ struct Bench {
 	Bench(int aw_, uint32_t seed) : rng(seed), aw(aw_), words(1u << aw_), mem(words) {
 		for (uint32_t i = 0; i < words; i++) mem[i] = pattern(i);
 		t->c_blank = 0;
-		t->clk = 0; t->reset = 1; t->nem4 = 0; t->rst_n = 1; t->bus_req = 0; t->bus_we = 0; t->bus_addr = 0;
+		t->clk = 0; t->flash_ce = 0; t->reset = 1; t->nem4 = 0; t->rst_n = 1; t->bus_req = 0; t->bus_we = 0; t->bus_addr = 0;
 		t->bus_wdata = 0; t->bus_lreq = 0; t->bus_laddr = 0;
 		t->mem_rdata = 0; t->mem_ack = 0; t->mem_ltaken = 0; t->mem_lrvalid = 0; t->mem_lrbeat = 0; t->mem_lrdata = 0;
 		t->eval();
@@ -92,6 +92,7 @@ struct Bench {
 			s_addr = t->mem_addr; s_we = t->mem_we; s_data = t->mem_wdata;
 			wait = rng.chance(10) ? rng.range(5, 12) : rng.range(1, 3);
 		}
+		t->flash_ce = clocks % 3 == 2;
 		t->clk = 1; t->eval();
 		t->mem_ack = ack;
 		t->mem_rdata = rdata;
@@ -104,11 +105,12 @@ struct Bench {
 	uint16_t access(bool we, uint32_t addr, uint16_t data) {
 		t->bus_req = 1; t->bus_we = we; t->bus_addr = addr; t->bus_wdata = data;
 		int guard = 0;
-		do {
+		while (!(clocks % 3 == 2 && t->bus_ack)) {
 			tick();
 			if (++guard > 1000) { sim::fail("bus access to %06x not acknowledged", addr); break; }
-		} while (!t->bus_ack);
+		}
 		uint16_t v = t->bus_rdata;
+		tick();  // consume the response on the enabled edge
 		t->bus_req = 0;
 		if (rng.chance(30)) ticks(rng.range(1, 3));
 		return v;

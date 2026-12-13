@@ -40,9 +40,9 @@
 //     request register is free; a burst's beats are gathered (a beat every
 //     2 clocks) into one line write with byte enables;
 //   * flash: the UPP side runs at one halfword per three system clocks
-//     at most. A burst in array mode fetches 16 bytes over the wide DDR
+//     at most. Bursts and full words in array mode use the wide DDR
 //     path. The buffer delivers each word in two flash slots. Commands,
-//     status and scalar accesses use only the selected halfwords.
+//     status and partial accesses use only the selected halfwords.
 //   * peripherals: one access a beat; EMIF writes: answered the clock after.
 //
 // Peripheral register bus (for the UPP peripheral models): p_sel rises with
@@ -73,6 +73,7 @@ module upp_bus #(
 	parameter int          CS1_AW          = 22
 ) (
 	input  logic              clk,
+	input  logic              flash_ce,
 	input  logic              reset,
 	input  logic              nem4,
 
@@ -360,41 +361,48 @@ module upp_bus #(
 	// ------------------------------------------------------------------
 	// Flash bridge. Keep DDR, NOR busy timers and Wishbone at 104 MHz.
 	// Use a synchronous 104/3 MHz enable for the modeled x16 transfers.
-	// The phase runs continuously, independently of requests and stalls.
-	logic [1:0] fl_phase = 2'd0;
-	wire flash_ce = fl_phase == 2'd2;
-	always_ff @(posedge clk)
-		if (reset || flash_ce) fl_phase <= 2'd0;
-		else fl_phase <= fl_phase + 2'd1;
 
-	// Capture the bus payload before selecting the NOR mode. The master
-	// holds the request until ACK. The full-speed side can take an ACK
-	// on any edge, so save a response that lands between flash slots.
+	// Capture the bus payload before selecting the NOR mode. A scalar
+	// request crosses to NOR through a dedicated set of slot registers.
 	logic [1:0] fl_chip;
 	logic [FL_AW:2] fl_addr;
 	logic [31:0] fl_data;
-	logic fl_we, fl_burst_read, fl_wrap4, fl_full;
+	logic fl_we, fl_line_read, fl_wrap4, fl_full;
 	logic fl_hi, fl_both;
-	logic fl_req = 1'b0, fl_done = 1'b0;
-	logic [15:0] fl_lo, fl_saved;
-	wire [FL_AW-1:0] fl_ha = {fl_addr, fl_hi};
-	wire [15:0] fl_wdata = fl_hi ? fl_data[31:16] : fl_data[15:0];
+	logic fl_req = 1'b0;
+	logic [15:0] fl_lo;
+	(* preserve, dont_retime *) logic [FL_AW-1:0] fl_cmd_addr;
+	(* preserve, dont_retime *) logic [15:0] fl_cmd_wdata;
+	(* preserve, dont_retime *) logic fl_cmd_we;
+	(* preserve, dont_retime *) logic [15:0] fl_result;
+	(* preserve, dont_retime *) logic fl_ready;
 	wire [15:0] fl_rdata = fl_chip == 2'd2 ? fl2_rdata : fl_chip == 2'd1 ? fl1_rdata : fl0_rdata;
 	wire fl_ack = fl_req && (fl_chip == 2'd2 ? fl2_ack : fl_chip == 2'd1 ? fl1_ack : fl0_ack);
-	wire [15:0] fl_result = fl_ack ? fl_rdata : fl_saved;
+
+	// NOR holds ACK and data through the next slot. The Wishbone side
+	// consumes only this registered response, one system clock later.
+	always_ff @(posedge clk) if (flash_ce) begin
+		fl_result <= fl_rdata;
+		fl_ready  <= fl_ack;
+		if (state == S_FLASH_START) begin
+			fl_cmd_addr  <= {fl_addr, fl_hi};
+			fl_cmd_wdata <= fl_hi ? fl_data[31:16] : fl_data[15:0];
+			fl_cmd_we    <= fl_we;
+		end
+	end
 
 	assign fl0_req   = fl_req && fl_chip == 2'd0;
 	assign fl1_req   = fl_req && fl_chip == 2'd1;
-	assign fl0_we    = fl_we;
-	assign fl1_we    = fl_we;
-	assign fl0_addr  = fl_ha[CS0_AW-1:0];
-	assign fl1_addr  = fl_ha[CS1_AW-1:0];
-	assign fl0_wdata = fl_wdata;
-	assign fl1_wdata = fl_wdata;
+	assign fl0_we    = fl_cmd_we;
+	assign fl1_we    = fl_cmd_we;
+	assign fl0_addr  = fl_cmd_addr[CS0_AW-1:0];
+	assign fl1_addr  = fl_cmd_addr[CS1_AW-1:0];
+	assign fl0_wdata = fl_cmd_wdata;
+	assign fl1_wdata = fl_cmd_wdata;
 	assign fl2_req   = fl_req && fl_chip == 2'd2;
-	assign fl2_we    = fl_we;
-	assign fl2_addr  = fl_ha[CS1_AW-1:0];
-	assign fl2_wdata = fl_wdata;
+	assign fl2_we    = fl_cmd_we;
+	assign fl2_addr  = fl_cmd_addr[CS1_AW-1:0];
+	assign fl2_wdata = fl_cmd_wdata;
 
 	// Flash wide line read (16-byte line = two 64-bit beats in read-array mode)
 	logic              fl_lreq = 1'b0;
@@ -402,7 +410,7 @@ module upp_bus #(
 	logic [31:0]       fl_lb [4];
 	logic [3:0]        fl_lb_v;
 	logic [1:0]        fl_lpend = 2'd0;
-	// Only these two registers form the three-cycle path in NGage.sdc.
+	// The index-to-word path uses the same slot enable as the scalar port.
 	// The DDR return buffer and its valid bits can change on every edge.
 	(* preserve, dont_retime *) logic [1:0] fl_widx;
 	(* preserve, dont_retime *) logic [31:0] fl_word_q;
@@ -424,7 +432,7 @@ module upp_bus #(
 
 	wire fl_array = fl_chip == 2'd2 ? fl2_array : fl_chip == 2'd1 ? fl1_array : fl0_array;
 	wire fl_start = state == S_FLASH_START && flash_ce && wb_cyc && wb_stb;
-	wire fl_line_start = fl_start && fl_burst_read && fl_array;
+	wire fl_line_start = fl_start && fl_line_read && fl_array;
 
 	// Both ends advance exclusively on flash_ce, including the initial
 	// word index. A return on the sampling edge is usable next slot.
@@ -437,14 +445,15 @@ module upp_bus #(
 	// synthesis translate_off
 	// Check the enable spacing and both ends of the timing exception.
 	logic [1:0] fl_prev_ce = 2'b00;
-	logic [33:0] fl_prev_regs;
+	wire [FL_AW+67:0] fl_slot_regs = {fl_widx, fl_word_q, fl_cmd_addr, fl_cmd_wdata, fl_cmd_we, fl_result, fl_ready};
+	logic [FL_AW+67:0] fl_prev_regs;
 	logic fl_sampled = 1'b0;
 	always_ff @(posedge clk) begin
 		if (flash_ce) assert (fl_prev_ce == 2'b00) else $fatal(1, "Short flash slot");
 		if (fl_sampled && !fl_prev_ce[0])
-			assert ({fl_widx, fl_word_q} === fl_prev_regs) else $fatal(1, "Flash register changed outside slot");
+			assert (fl_slot_regs === fl_prev_regs) else $fatal(1, "Flash register changed outside slot");
 		fl_prev_ce <= {fl_prev_ce[0], flash_ce};
-		fl_prev_regs <= {fl_widx, fl_word_q};
+		fl_prev_regs <= fl_slot_regs;
 		fl_sampled <= 1'b1;
 	end
 	// synthesis translate_on
@@ -505,14 +514,13 @@ module upp_bus #(
 			fl_both       <= &fl_halves;
 			fl_we         <= wb_we;
 			fl_full       <= &wb_sel;
-			fl_burst_read <= burst && !wb_we;
-			fl_wrap4      <= wb_bte == 2'b01;
+			// A full classic read also needs two x16 slots. Reuse the
+			// buffered array port for its one word. Command/status and
+			// partial reads still use the selected scalar halfwords.
+			fl_line_read  <= !wb_we && (burst || &wb_sel);
+			fl_wrap4      <= burst && wb_bte == 2'b01;
 		end
-		if (fl_ack) begin
-			fl_req   <= 1'b0;
-			fl_saved <= fl_rdata;
-			fl_done  <= 1'b1;
-		end
+		if (fl_ready) fl_req <= 1'b0;
 
 		// SDRAM write data: the controller latches it when it takes the
 		// request, so with none waiting the bus's word is taken in every idle
@@ -690,23 +698,20 @@ module upp_bus #(
 					state     <= S_FLASH_LINE;
 				end else if (flash_ce) begin
 					fl_req <= 1'b1;
+					fl_line_read <= 1'b0;
 					state  <= S_FLASH;
 				end
 			end
 
 			S_FLASH: begin
-				// Launch only the halfwords the current beat asks for.
-				// A second request can replace one acknowledged on this edge.
 				if (!wb_cyc && !fl_we) begin
 					// Drain a cancelled read without answering a later cycle.
-					fl_done <= 1'b0;
-					state <= fl_req && !fl_ack ? S_FLASH_DRAIN : S_IDLE;
-				end else if (flash_ce && (fl_done || fl_ack)) begin
-					fl_done <= 1'b0;
+					state <= fl_ready ? S_IDLE : S_FLASH_DRAIN;
+				end else if (fl_ready) begin
 					if (!fl_hi && fl_both) begin
-						fl_lo  <= fl_result;
-						fl_hi  <= 1'b1;
-						fl_req <= 1'b1;
+						fl_lo <= fl_result;
+						fl_hi <= 1'b1;
+						state <= S_FLASH_START;
 					end else begin
 						dat_q <= fl_hi ? {fl_result, fl_both ? fl_lo : 16'd0} :
 						                 {16'd0, fl_result};
@@ -716,10 +721,7 @@ module upp_bus #(
 				end
 			end
 
-			S_FLASH_DRAIN: if (fl_ack) begin
-				fl_done <= 1'b0;
-				state <= S_IDLE;
-			end
+			S_FLASH_DRAIN: if (fl_ready) state <= S_IDLE;
 
 			S_FLASH_LINE: begin
 				ack_q <= 1'b0;
@@ -764,7 +766,6 @@ module upp_bus #(
 			fl_req   <= 1'b0;
 			fl_lreq  <= 1'b0;
 			fl_lpend <= 2'd0;
-			fl_done  <= 1'b0;
 			p_sel_q  <= 1'b0;
 		end
 
