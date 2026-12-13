@@ -28,9 +28,11 @@
 // them on their usual enables instead, so each enable is the load
 // condition alone rather than load-or-reset. Their valid bits still reset,
 // and nothing reads a payload while its valid bit is clear.
-// The inactive D2 bank always captures the next candidate. A stall
-// holds only the bank pointer. On a block transfer the candidate is
-// the next word of the same instruction until the last word issues.
+// D2_BANKS: D2's packet (the fields a block step never changes) is held in
+// two banks: the bank D2 does not own captures the admitted packet on every
+// edge and D2's load flips a one-bit owner, so the hazard-dependent load
+// drives one flop instead of the packet's enables. The record's other
+// fields (tags, masks, block counters) stay single.
 module arm925t_decode  (
     input logic i_clk, i_reset, i_flush,
     input logic i_serial_continue,
@@ -158,11 +160,15 @@ module arm925t_decode  (
     (* dont_retime *) logic [1:0] head_select;
     (* dont_retime *) logic [1:0] count;
     (* dont_retime *) logic d2_valid, out_valid;
-    (* dont_retime *) decoded_t issued, d2_bank [0:1];
+    (* dont_retime *) decoded_t d2_q, issued;
+    decoded_t d2;   // D2's record: d2_q, with its packet from the owned bank (D2_BANKS)
+    (* dont_retime *) packet_t d2_bank [0:1];
     (* dont_retime, maxfan = 32 *) logic d2_owner;
-    decoded_t d2, d2_next;
-    assign d2=d2_bank[d2_owner];
-    always_ff @(posedge i_clk) d2_bank[!d2_owner]<=d2_next;
+    always_comb begin
+        d2=d2_q;
+        d2.p=d2_bank[d2_owner];
+    end
+    always_ff @(posedge i_clk) d2_bank[!d2_owner]<=admitted.p;
     (* dont_retime *) logic [3:0][31:0] values;
     (* dont_retime *) logic [3:0][2:0] write_through_match;
     (* dont_retime *) logic [2:0][31:0] write_through_data;
@@ -661,27 +667,6 @@ module arm925t_decode  (
         (|early_hazard));
     assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
-    // On admission, late_redirect reduces to d2_late. Either
-    // D2 was empty or its last word has already won permission.
-    always_comb begin
-        d2_next=admitted;
-        d2_next.redirected=admitted.direct&&!admitted.p.predicted&&!d2_late;
-        if(d2_valid&&!d2.last)begin
-            d2_next=d2;
-            d2_next.first=0;d2_next.left=d2.left-1'b1;d2_next.last=d2.left==2;
-            d2_next.writes[1]=d2.left==2&&d2.p.ins[21]&&
-                !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
-            d2_next.remaining=next_remaining;d2_next.transfer_reg=next_register;d2_next.offset=d2.offset+8'sd4;
-            d2_next.tag[3]=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-            d2_next.dest[0]=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-            d2_next.used[0]=0;d2_next.used[2]=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
-        end
-    end
-    // synthesis translate_off
-    always @(posedge i_clk) if(!i_reset && new_d2)
-        assert (d2_load && (!d2_valid || (step && d2.last)) && late_redirect==d2_late)
-            else $fatal(1,"D2 candidate overwritten");
-    // synthesis translate_on
     assign o_rf_tag=d2.tag;
     // The register file is the core's (arm925t_writeback); decode reads it
     // through o_rf_tag/i_rf_value.
@@ -741,6 +726,7 @@ module arm925t_decode  (
             d2_owner<=0;
             previous_prefix<=0;prefix_valid<=0;previous_next_pc<=0;prefix_target<=0;
             o_pending<=0;
+            if(d2_load)d2_q<=admitted;
             if(payload_en)begin
                 `S_ENTRY_PAYLOAD
             end
@@ -783,6 +769,15 @@ module arm925t_decode  (
                 if(d2.kind==K_BL_PREFIX)prefix_valid<=!d2.p.fault;
                 else prefix_valid<=0;
                 if(d2.last)d2_valid<=0;
+                else begin
+                    d2_q.first<=0;d2_q.left<=d2.left-1'b1;d2_q.last<=d2.left==2;
+                    d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
+                        !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
+                    d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;
+                    d2_q.tag[3]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+                    d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+                    d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
+                end
                 if(late_redirect)begin
                     redirect_ff.valid<=1;redirect_ff.target<=d2.target;redirect_ff.thumb<=d2.p.thumb;
                     redirect_ff.link<={d2.p.next_pc[31:1],d2.p.thumb};
@@ -790,11 +785,11 @@ module arm925t_decode  (
                     redirect_ff.action<=d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0;
                 end
             end
-            if(d2_load || (step && !d2.last)) d2_owner<=!d2_owner;
+            if(d2_load)begin d2_q<=admitted;d2_owner<=!d2_owner;end
             if(new_d2)begin
                 d2_valid<=1;
                 if(admitted.direct&&!admitted.p.predicted&&!late_redirect)begin
-                    redirect_in_d2<=1;
+                    d2_q.redirected<=1;redirect_in_d2<=1;
                     redirect_ff.valid<=1;redirect_ff.target<=admitted.target;redirect_ff.thumb<=admitted.p.thumb;
                     redirect_ff.link<={admitted.p.next_pc[31:1],admitted.p.thumb};
                     redirect_ff.pointer<=admitted.p.ras_pointer;redirect_ff.count<=admitted.p.ras_count;

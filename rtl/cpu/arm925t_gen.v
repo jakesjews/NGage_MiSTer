@@ -6111,13 +6111,19 @@ module arm925t_decode (
 	(* dont_retime *) reg [1:0] count;
 	(* dont_retime *) reg d2_valid;
 	(* dont_retime *) reg out_valid;
+	(* dont_retime *) reg [372:0] d2_q;
 	(* dont_retime *) reg [372:0] issued;
-	(* dont_retime *) reg [372:0] d2_bank [0:1];
+	reg [372:0] d2;
+	(* dont_retime *) reg [240:0] d2_bank [0:1];
 	(* dont_retime, maxfan = 32 *) reg d2_owner;
-	wire [372:0] d2;
-	reg [372:0] d2_next;
-	assign d2 = d2_bank[d2_owner];
-	always @(posedge i_clk) d2_bank[!d2_owner] <= d2_next;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		d2 = d2_q;
+		d2[372-:241] = d2_bank[d2_owner];
+	end
+	wire [372:0] admitted;
+	always @(posedge i_clk) d2_bank[!d2_owner] <= admitted[372-:241];
 	(* dont_retime *) reg [127:0] values;
 	(* dont_retime *) reg [11:0] write_through_match;
 	(* dont_retime *) reg [95:0] write_through_data;
@@ -6131,7 +6137,6 @@ module arm925t_decode (
 	wire [240:0] front;
 	reg [372:0] decoded;
 	reg [372:0] fast_branch;
-	wire [372:0] admitted;
 	wire [34:0] expanded;
 	wire thumb_und;
 	wire thumb_align;
@@ -6789,29 +6794,6 @@ module arm925t_decode (
 	assign o_hazard = d2_valid && ((((((load_hazard || fenced) || (d2[96] && i_locked[d2[100+:6]])) || (d2[97] && i_locked[d2[106+:6]])) || (d2[98] && i_locked[d2[112+:6]])) || (d2[99] && i_locked[d2[118+:6]])) || |early_hazard);
 	assign step = (((d2_valid && (!out_valid || i_ready)) && !o_hazard) && !i_flush) && (!redirect_ff[74] || redirect_in_d2);
 	assign pop = ((count != 0) && (!d2_valid || (step && d2[42]))) && !kill_younger;
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		d2_next = admitted;
-		d2_next[41] = (admitted[45] && !admitted[144]) && !d2_late;
-		if (d2_valid && !d2[42]) begin
-			d2_next = d2;
-			d2_next[43] = 0;
-			d2_next[40-:5] = d2[40-:5] - 1'b1;
-			d2_next[42] = d2[40-:5] == 2;
-			d2_next[79] = ((d2[40-:5] == 2) && d2[330]) && !(d2[329] && d2[181 + d2[328:325]]);
-			d2_next[35-:16] = next_remaining;
-			d2_next[19-:4] = next_register;
-			d2_next[15-:8] = $signed(d2[15-:8]) + 8'sd4;
-			d2_next[118+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
-			d2_next[80+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
-			d2_next[96] = 0;
-			d2_next[98] = ((d2[329] && d2[331]) && (d2[40-:5] == 2)) && (next_register == 15);
-		end
-	end
-	always @(posedge i_clk)
-		if (!i_reset && new_d2)
-			;
 	assign o_rf_tag = d2[123-:24];
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
@@ -6899,6 +6881,8 @@ module arm925t_decode (
 			previous_next_pc <= 0;
 			prefix_target <= 0;
 			o_pending <= 0;
+			if (d2_load)
+				d2_q <= admitted;
 			if (payload_en) begin
 				issued <= d2;
 				values <= raw_values;
@@ -6986,6 +6970,19 @@ module arm925t_decode (
 					prefix_valid <= 0;
 				if (d2[42])
 					d2_valid <= 0;
+				else begin
+					d2_q[43] <= 0;
+					d2_q[40-:5] <= d2[40-:5] - 1'b1;
+					d2_q[42] <= d2[40-:5] == 2;
+					d2_q[79] <= ((d2[40-:5] == 2) && d2[330]) && !(d2[329] && d2[181 + d2[328:325]]);
+					d2_q[35-:16] <= next_remaining;
+					d2_q[19-:4] <= next_register;
+					d2_q[15-:8] <= $signed(d2[15-:8]) + 8'sd4;
+					d2_q[118+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
+					d2_q[80+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
+					d2_q[96] <= 0;
+					d2_q[98] <= ((d2[329] && d2[331]) && (d2[40-:5] == 2)) && (next_register == 15);
+				end
 				if (late_redirect) begin
 					redirect_ff[74] <= 1;
 					redirect_ff[72-:32] <= d2[77-:32];
@@ -6996,11 +6993,14 @@ module arm925t_decode (
 					redirect_ff[1-:2] <= ((d2[131-:4] == K_BL_SUFFIX) || d2[333] ? 2'd1 : 2'd0);
 				end
 			end
-			if (d2_load || (step && !d2[42]))
+			if (d2_load) begin
+				d2_q <= admitted;
 				d2_owner <= !d2_owner;
+			end
 			if (new_d2) begin
 				d2_valid <= 1;
 				if ((admitted[45] && !admitted[144]) && !late_redirect) begin
+					d2_q[41] <= 1;
 					redirect_in_d2 <= 1;
 					redirect_ff[74] <= 1;
 					redirect_ff[72-:32] <= admitted[77-:32];
