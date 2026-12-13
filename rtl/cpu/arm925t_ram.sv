@@ -21,12 +21,8 @@
 // zap_ram_simple.sv; the changes made for this core are marked "ARM925T:"
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
-// This is a pipelined memory macro for high performance. This memory
-// has a 3 cycle read latency, but can operate at high speeds. The core
-// SRAM inferred is a read-first memory. Match logic is provided to ensure
-// the latest write data to a colliding address is picked up onto the
-// output.
-//
+// ARM925T: one registered read with an independent write strobe. The
+// cache supplies its own collision bypass. The TLB uses the local one.
 
 module arm925t_ram #(
         parameter logic [31:0] WIDTH = 32'd32,
@@ -38,10 +34,10 @@ module arm925t_ram #(
         // Clock.
         input logic                          i_clk,
 
-        // SRAM clock enable/read enable.
-        input logic                          i_clken,
+        // Read enable.
+        input logic                          i_rd_en,
 
-        // Write enable. Needs i_clken=1 to actually write.
+        // Write strobe, including any required stall check.
         input logic                          i_wr_en,
 
         // Write data and address.
@@ -51,10 +47,9 @@ module arm925t_ram #(
         // Read address and data.
         input logic [$clog2(DEPTH)-1:0]      i_rd_addr,
 
-        // 2 cycle delayed read data.
+        // Both names refer to the same registered read.
         output logic [WIDTH-1:0]             o_rd_data_pre,
 
-        // 3 cycle delayed read data.
         output logic [WIDTH-1:0]             o_rd_data
 );
 // ARM925T: one enabled RAM edge. Capture the colliding write on that edge;
@@ -64,8 +59,8 @@ if (1) begin : g_short
     logic [WIDTH-1:0] mem [DEPTH-1:0];
     logic [WIDTH-1:0] read_data, write_data;
     logic forward_write;
-    always_ff @(posedge i_clk) if (i_clken) begin
-        if (i_wr_en) mem[i_wr_addr] <= i_wr_data;
+    always_ff @(posedge i_clk) if (i_wr_en) mem[i_wr_addr] <= i_wr_data;
+    always_ff @(posedge i_clk) if (i_rd_en) begin
         read_data <= mem[i_rd_addr];
         write_data <= i_wr_data;
         forward_write <= i_wr_en && i_wr_addr == i_rd_addr;

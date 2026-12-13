@@ -684,6 +684,7 @@ module arm925t_cache_tag_ram (
 							end
 					end
 				end
+			wire write_ready = !TRACK_DIRTY || !i_hold;
 			genvar _gv_w_1;
 			for (_gv_w_1 = 0; _gv_w_1 < WAYS; _gv_w_1 = _gv_w_1 + 1) begin : g_way
 				localparam w = _gv_w_1;
@@ -694,8 +695,8 @@ module arm925t_cache_tag_ram (
 					.SHORT_RAW(1'b1)
 				) u_tag(
 					.i_clk(i_clk),
-					.i_clken(!i_hold),
-					.i_wr_en(tag_ram_wr_en && wr_sel[w]),
+					.i_rd_en(!i_hold),
+					.i_wr_en((write_ready && tag_ram_wr_en) && wr_sel[w]),
 					.i_wr_data(tag_ram_wr_data),
 					.i_wr_addr(tag_ram_wr_addr),
 					.i_rd_addr(rd_set),
@@ -735,8 +736,8 @@ module arm925t_cache_tag_ram (
 							.SHORT_RAW(1'b1)
 						) u_data(
 							.i_clk(i_clk),
-							.i_clken(!i_hold),
-							.i_wr_en(i_cache_line_ben[b] && wr_sel[w]),
+							.i_rd_en(!i_hold),
+							.i_wr_en((write_ready && i_cache_line_ben[b]) && wr_sel[w]),
 							.i_wr_data(i_cache_line[8 * b+:8]),
 							.i_wr_addr(tag_ram_wr_addr),
 							.i_rd_addr(rd_set),
@@ -10389,14 +10390,11 @@ module arm925t_icache (
 	reg tr_cache_hit;
 	reg [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] tr_cache_way;
 	wire [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] cf_cache_way;
-	reg tr_cache_tag_dirty;
-	wire cf_cache_tag_dirty;
 	wire [(CACHE_LINE * 8) - 1:0] raw_cache_line;
 	wire [(WAYS * 32) - 1:0] raw_cache_words;
 	wire raw_cache_word_sel;
 	wire raw_cache_tag_valid;
 	wire raw_cache_hit;
-	wire raw_cache_tag_dirty;
 	wire [((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((32'd32768 / WAYS) / CACHE_LINE)) + 1)) + 0:0] raw_cache_tag;
 	wire [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] raw_cache_way;
 	wire cf_cache_clean_req;
@@ -10443,14 +10441,13 @@ module arm925t_icache (
 		.i_cache_line(tr_cache_line),
 		.i_cache_words(tr_cache_words),
 		.i_cache_word_sel(tr_cache_word_sel),
-		.i_cache_tag_dirty(tr_cache_tag_dirty),
+		.i_cache_tag_dirty(1'b0),
 		.i_cache_tag(tr_cache_tag),
 		.i_cache_tag_valid(tr_cache_tag_valid),
 		.i_cache_hit(tr_cache_hit),
 		.i_cache_way(tr_cache_way),
 		.o_cache_way(cf_cache_way),
 		.o_cache_tag(cf_cache_tag),
-		.o_cache_tag_dirty(cf_cache_tag_dirty),
 		.o_cache_tag_wr_en(cf_cache_tag_wr_en),
 		.o_cache_line(cf_cache_line),
 		.o_cache_line_ben(cf_cache_line_ben),
@@ -10473,6 +10470,7 @@ module arm925t_icache (
 		.o_address(cache_address),
 		.o_wb_cyc_nxt(wb_cyc[0]),
 		.o_hold(hold),
+		.o_cache_tag_dirty(),
 		.o_wb_cyc_ff(),
 		.o_wb_stb_ff(),
 		.o_wb_adr_ff(),
@@ -10502,6 +10500,9 @@ module arm925t_icache (
 			cache_index[OFFSET+:MIX] = va[OFFSET+:MIX] ^ va[TAG_LSB+:MIX];
 		end
 	endfunction
+	always @(posedge i_clk)
+		if (!i_reset && (cf_cache_tag_wr_en || |cf_cache_line_ben))
+			;
 	localparam [31:0] sv2v_uu_u_cache_tag_ram_WAYS = WAYS;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_accepted_way_0 = 1'sb0;
 	localparam [(sv2v_uu_u_cache_tag_ram_WAYS > 1 ? $clog2(sv2v_uu_u_cache_tag_ram_WAYS) : 1) - 1:0] sv2v_uu_u_cache_tag_ram_ext_i_line_way_0 = 1'sb0;
@@ -10522,8 +10523,9 @@ module arm925t_icache (
 		.i_lookup_address(cache_index(i_address_check)),
 		.o_cache_hit_early(),
 		.i_access(i_rd_check && idle),
-		.i_idle(idle),
+		.i_idle(1'b0),
 		.o_cache_hit(raw_cache_hit),
+		.o_cache_tag_dirty(),
 		.o_cache_hit_dirty(),
 		.o_cache_way_line(),
 		.o_cache_way_tag(),
@@ -10539,10 +10541,9 @@ module arm925t_icache (
 		.i_cache_line_ben(cf_cache_line_ben),
 		.i_cache_tag_wr_en(cf_cache_tag_wr_en),
 		.i_cache_tag(cf_cache_tag),
-		.i_cache_tag_dirty(cf_cache_tag_dirty),
+		.i_cache_tag_dirty(1'b0),
 		.o_cache_tag(raw_cache_tag),
 		.o_cache_tag_valid(raw_cache_tag_valid),
-		.o_cache_tag_dirty(raw_cache_tag_dirty),
 		.i_cache_inv_req(cf_cache_inv_req),
 		.o_cache_inv_done(tr_cache_inv_done),
 		.i_cache_clean_req(cf_cache_clean_req),
@@ -10583,7 +10584,6 @@ module arm925t_icache (
 					tr_cache_tag_valid <= raw_cache_tag_valid;
 					tr_cache_hit <= raw_cache_hit;
 					tr_cache_way <= raw_cache_way;
-					tr_cache_tag_dirty <= raw_cache_tag_dirty;
 				end
 		end
 	endgenerate
@@ -11573,7 +11573,7 @@ module arm925t_ram_nopipe (
 endmodule
 module arm925t_ram (
 	i_clk,
-	i_clken,
+	i_rd_en,
 	i_wr_en,
 	i_wr_data,
 	i_wr_addr,
@@ -11585,7 +11585,7 @@ module arm925t_ram (
 	parameter [31:0] DEPTH = 32'd32;
 	parameter [0:0] SHORT_RAW = 1'b0;
 	input wire i_clk;
-	input wire i_clken;
+	input wire i_rd_en;
 	input wire i_wr_en;
 	input wire [WIDTH - 1:0] i_wr_data;
 	input wire [$clog2(DEPTH) - 1:0] i_wr_addr;
@@ -11599,9 +11599,10 @@ module arm925t_ram (
 			reg [WIDTH - 1:0] write_data;
 			reg forward_write;
 			always @(posedge i_clk)
-				if (i_clken) begin
-					if (i_wr_en)
-						mem[i_wr_addr] <= i_wr_data;
+				if (i_wr_en)
+					mem[i_wr_addr] <= i_wr_data;
+			always @(posedge i_clk)
+				if (i_rd_en) begin
 					read_data <= mem[i_rd_addr];
 					write_data <= i_wr_data;
 					forward_write <= i_wr_en && (i_wr_addr == i_rd_addr);
@@ -12148,8 +12149,8 @@ module arm925t_tlb_buffer (
 				.DEPTH(DEPTH)
 			) u_ram(
 				.i_clk(i_clk),
-				.i_clken(en),
-				.i_wr_en(i_wen),
+				.i_rd_en(en),
+				.i_wr_en(en && i_wen),
 				.i_wr_data(i_wdata),
 				.i_wr_addr(i_waddr),
 				.i_rd_addr(i_raddr),

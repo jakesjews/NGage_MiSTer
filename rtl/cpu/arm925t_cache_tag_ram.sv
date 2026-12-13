@@ -347,13 +347,16 @@ if (1) begin : g_short_ram
                         byte_en_q[w] <= i_cache_line_ben & {CACHE_LINE{wr_sel[w]}};
                 end
         end
+        // Instruction fills arrive as write strobes. The D-cache can
+        // present a store across a hold and still needs the hold gate.
+        wire write_ready = !TRACK_DIRTY || !i_hold;
         for (genvar w=0; w<WAYS; w++) begin : g_way
                 logic [`ARM925T_CACHE_TAG_WDT-1:0] tag_read;
                 // Use the port's module-level RAM template: Quartus 17
                 // maps inline arrays in this enclosing cache to registers.
                 arm925t_ram #(.WIDTH(`ARM925T_CACHE_TAG_WDT), .DEPTH(LINES), .SHORT_RAW(1'b1)) u_tag (
-                    .i_clk(i_clk), .i_clken(!i_hold),
-                    .i_wr_en(tag_ram_wr_en && wr_sel[w]), .i_wr_data(tag_ram_wr_data),
+                    .i_clk(i_clk), .i_rd_en(!i_hold),
+                    .i_wr_en(write_ready && tag_ram_wr_en && wr_sel[w]), .i_wr_data(tag_ram_wr_data),
                     .i_wr_addr(tag_ram_wr_addr), .i_rd_addr(rd_set),
                     .o_rd_data(tag_read), .o_rd_data_pre());
                 assign tag_q[w] = collision && tag_en_q[w] ? tag_data_q : tag_read;
@@ -374,8 +377,8 @@ if (1) begin : g_short_ram
                                 assign data_read = packed_read[8*b +: 8];
                         end else begin : g_ram
                         arm925t_ram #(.WIDTH(32'd8), .DEPTH(LINES), .SHORT_RAW(1'b1)) u_data (
-                            .i_clk(i_clk), .i_clken(!i_hold),
-                            .i_wr_en(i_cache_line_ben[b] && wr_sel[w]),
+                            .i_clk(i_clk), .i_rd_en(!i_hold),
+                            .i_wr_en(write_ready && i_cache_line_ben[b] && wr_sel[w]),
                             .i_wr_data(i_cache_line[8*b +: 8]),
                             .i_wr_addr(tag_ram_wr_addr), .i_rd_addr(rd_set),
                             .o_rd_data(data_read), .o_rd_data_pre());

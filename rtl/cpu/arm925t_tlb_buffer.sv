@@ -81,7 +81,7 @@ if (1) begin : g_short
     logic             fresh;     // no invalidation since the read
     wire              en = READ_THROUGH || i_clken;
     arm925t_ram #(.WIDTH(WIDTH), .DEPTH(DEPTH)) u_ram (
-        .i_clk(i_clk), .i_clken(en), .i_wr_en(i_wen),
+        .i_clk(i_clk), .i_rd_en(en), .i_wr_en(en && i_wen),
         .i_wr_data(i_wdata), .i_wr_addr(i_waddr), .i_rd_addr(i_raddr),
         .o_rd_data_pre(), .o_rd_data(o_rdata_pre)
     );

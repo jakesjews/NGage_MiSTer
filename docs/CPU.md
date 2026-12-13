@@ -294,6 +294,11 @@ Derived from ZAP's (rtl/cpu/NOTICE):
   samples both addresses. A match selects the newly written bytes.
   A hit or fill updates one LRU bit per set. A fill takes an invalid
   way first and writes back a dirty victim before reusing its way.
+  Only the D-cache can have a dirty victim. An instruction fill
+  writes the saved way once the whole line is ready and fetch can
+  accept it. A stall delays the write. A fill fault, clean or
+  invalidate cancels it. The instruction RAMs use that write strobe
+  directly, independently of the read enable.
   On a 16-byte instruction fill with a first-beat guarantee against
   late errors, F2 can be waiting on another miss. If its virtual tag
   matches and the set differs, installing the old line cannot change
@@ -608,6 +613,9 @@ before the change, read from git at 631b6a0, in every clock:
   and the RAMs' write enables, against the unit before: every output and
   the registered metadata, the D-cache's and the I-cache's configurations,
   each at 32 KiB for 600,000 clocks of random requests including resets.
+  The reference RAM still gates writes with its read enable. The
+  instruction cache model presents a write strobe only when a
+  request can proceed. The core checks this during instruction fills.
 - `fetch_queue_miter.py` and `return_stack_miter.py` compare fetch and
   prediction with the earlier designs for three million clocks each.
   The fetch check compares every queue slot, the head, the pointers

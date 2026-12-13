@@ -21,7 +21,7 @@
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
 // This is the top level cache module that contains the MMU and cache.
-// This is the instruction cache. Not that i_wr = 0.
+// This is the instruction cache. The core ties i_wr low.
 //
 
 module arm925t_icache #( // INSTRUCTION CACHE
@@ -137,11 +137,10 @@ logic [`ARM925T_CACHE_TAG_WDT-1:0]   tr_cache_tag, cf_cache_tag;
 logic                            tr_cache_tag_valid;
 logic                            tr_cache_hit;                  // ARM925T
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] tr_cache_way, cf_cache_way; // ARM925T
-logic                            tr_cache_tag_dirty, cf_cache_tag_dirty;
 
 logic [CACHE_LINE*8-1:0] raw_cache_line;
 logic [WAYS-1:0][31:0] raw_cache_words;
-logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit, raw_cache_tag_dirty;
+logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit;
 logic [`ARM925T_CACHE_TAG_WDT-1:0] raw_cache_tag;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_cache_way;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
@@ -188,14 +187,15 @@ arm925t_icache_fsm #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
         .i_cache_line           (tr_cache_line),
         .i_cache_words          (tr_cache_words),
         .i_cache_word_sel       (tr_cache_word_sel),
-        .i_cache_tag_dirty      (tr_cache_tag_dirty),
+        // Instruction lines can only be installed or invalidated.
+        // There is no dirty victim or single-line write-back.
+        .i_cache_tag_dirty      (1'b0),
         .i_cache_tag            (tr_cache_tag),
         .i_cache_tag_valid      (tr_cache_tag_valid),
         .i_cache_hit            (tr_cache_hit),
         .i_cache_way            (tr_cache_way),
         .o_cache_way            (cf_cache_way),
         .o_cache_tag            (cf_cache_tag),
-        .o_cache_tag_dirty      (cf_cache_tag_dirty),
         .o_cache_tag_wr_en      (cf_cache_tag_wr_en),
         .o_cache_line           (cf_cache_line),
         .o_cache_line_ben       (cf_cache_line_ben),
@@ -220,6 +220,7 @@ arm925t_icache_fsm #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
         .o_hold                 (hold),
 
         /* verilator lint_off PINCONNECTEMPTY */
+        .o_cache_tag_dirty      (),
         .o_wb_cyc_ff            (),
         .o_wb_stb_ff            (),
         .o_wb_adr_ff            (),
@@ -256,6 +257,16 @@ function automatic logic [31:0] cache_index(input logic [31:0] va);
         cache_index[OFFSET +: MIX] = va[OFFSET +: MIX] ^ va[TAG_LSB +: MIX];
 endfunction
 
+// The I-cache never writes a hit. A fill writes the way saved at
+// the miss, and the FSM already waits out a stall before installing
+// it. A lookup or its translation fault need not drive the RAM WEs.
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && (cf_cache_tag_wr_en || |cf_cache_line_ben)) begin
+        assert (!hold && !i_stall && !idle)
+                else $fatal(1,"Instruction cache write outside an active fill");
+end
+// synthesis translate_on
+
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
@@ -273,9 +284,10 @@ arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0)
         .o_cache_hit_early      (),
         /* verilator lint_on PINCONNECTEMPTY */            // ARM925T
         .i_access               (i_rd_check && idle),
-        .i_idle                 (idle),
+        .i_idle                 (1'b0),
         .o_cache_hit            (raw_cache_hit),
         /* verilator lint_off PINCONNECTEMPTY */
+        .o_cache_tag_dirty      (),
         .o_cache_hit_dirty      (),                     // never dirty
         .o_cache_way_line       (),                     // the D-cache's
         .o_cache_way_tag        (),
@@ -292,10 +304,9 @@ arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0)
         .i_cache_line_ben       (cf_cache_line_ben),
         .i_cache_tag_wr_en      (cf_cache_tag_wr_en),
         .i_cache_tag            (cf_cache_tag),
-        .i_cache_tag_dirty      (cf_cache_tag_dirty),
+        .i_cache_tag_dirty      (1'b0),
         .o_cache_tag            (raw_cache_tag),
         .o_cache_tag_valid      (raw_cache_tag_valid),
-        .o_cache_tag_dirty      (raw_cache_tag_dirty),
         .i_cache_inv_req        (cf_cache_inv_req),
         .o_cache_inv_done       (tr_cache_inv_done),
         .i_cache_clean_req      (cf_cache_clean_req),
@@ -346,7 +357,6 @@ generate if (1) begin : g_short_response
             tr_cache_tag_valid <= raw_cache_tag_valid;
             tr_cache_hit <= raw_cache_hit;
             tr_cache_way <= raw_cache_way;
-            tr_cache_tag_dirty <= raw_cache_tag_dirty;
         end
     end
 end : g_short_response
