@@ -2474,6 +2474,8 @@ module arm925t_core (
 			;
 	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || resp_err});
 	assign wb_restore = memory_state == 4'd9;
+	wire wb_abort_pending = (memory_state == 4'd10) || (late_done ? late_err : abort_early);
+	wire wb_fault_pending = w_exception || wb_abort_pending;
 	reg [2:0] target_hi_eq;
 	reg target_mismatch;
 	reg target_raw_bit1;
@@ -2490,15 +2492,15 @@ module arm925t_core (
 			;
 		wb_complete = (w[513] && !wb_flush) && w_ready;
 		done = !w[513] || wb_complete;
-		wb_dabt = wb_complete && ((memory_state == 4'd10) || resp_err);
+		wb_dabt = wb_complete && wb_abort_pending;
 		wb_fiq = (wb_complete && !wb_dabt) && w[502];
 		wb_irq = ((wb_complete && !wb_dabt) && !wb_fiq) && w[503];
 		wb_pabt = (((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && w[510];
 		wb_swi = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[512]) && (w[8-:4] == SWI);
 		wb_und = (((((wb_complete && !wb_dabt) && !wb_fiq) && !wb_irq) && !wb_pabt) && w[512]) && (w[8-:4] == UND);
-		wb_exception = wb_dabt || (wb_complete && w_exception);
-		wb_valid = ((wb_complete && w[512]) && !wb_exception) || wb_restore;
-		wb_cfail = (wb_complete && !w[512]) && !wb_exception;
+		wb_exception = wb_complete && wb_fault_pending;
+		wb_valid = ((wb_complete && w[512]) && !wb_fault_pending) || wb_restore;
+		wb_cfail = (wb_complete && !w[512]) && !wb_fault_pending;
 		wb_last = w[508] && !wb_restore;
 		wb_flags = {w[274-:4], w[430:403]};
 		wb_tag0 = (w[26] ? w[92+:6] : 6'd16);

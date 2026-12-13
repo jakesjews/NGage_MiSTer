@@ -642,6 +642,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         if(request_done&&resp_err&&w_blkwb)reference_complete=0;
     end
     always @(posedge i_clk) if(!i_reset) begin
+        assert (wb_dabt==(wb_complete&&(memory_state==ABORT||resp_err)))
+            else $fatal(1,"W data abort without retiring its response");
+        assert (wb_valid==((wb_complete&&w.pass&&!wb_exception)||wb_restore))
+            else $fatal(1,"W write and retirement disagree");
         assert (wb_complete==reference_complete)
             else $fatal(1,"W changed its completion cycle");
         assert (wb_flush||done_forward==done)
@@ -1068,6 +1072,11 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     assign rf_class=memory_state==RESTORE?6'd0:{rf_static_class,(memory_state==ABORT)||resp_err};
     assign wb_restore=memory_state==RESTORE;
+    // Qualify the selected response alongside W readiness. wb_complete
+    // already vetoes a redirect, so neither the register write nor its
+    // bypass needs a path from wb_flush through resp_err and wb_exception.
+    wire wb_abort_pending=memory_state==ABORT||(late_done?late_err:abort_early);
+    wire wb_fault_pending=w_exception||wb_abort_pending;
     // REDIRECT_EQ: the return target's upper 30 bits against the prediction,
     // one compare per registered source, then select the matching bit.
     logic [2:0] target_hi_eq;
@@ -1082,15 +1091,15 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_comb begin
         wb_complete=w.valid&&!wb_flush&&w_ready;
         done=!w.valid||wb_complete;
-        wb_dabt=wb_complete&&(memory_state==ABORT||resp_err);
+        wb_dabt=wb_complete&&wb_abort_pending;
         wb_fiq=wb_complete&&!wb_dabt&&w.fiq;
         wb_irq=wb_complete&&!wb_dabt&&!wb_fiq&&w.irq;
         wb_pabt=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&w.fault;
         wb_swi=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&!wb_pabt&&w.pass&&w.kind==SWI;
         wb_und=wb_complete&&!wb_dabt&&!wb_fiq&&!wb_irq&&!wb_pabt&&w.pass&&w.kind==UND;
-        wb_exception=wb_dabt||(wb_complete&&w_exception);
-        wb_valid=(wb_complete&&w.pass&&!wb_exception)||wb_restore;
-        wb_cfail=wb_complete&&!w.pass&&!wb_exception;
+        wb_exception=wb_complete&&wb_fault_pending;
+        wb_valid=(wb_complete&&w.pass&&!wb_fault_pending)||wb_restore;
+        wb_cfail=wb_complete&&!w.pass&&!wb_fault_pending;
         wb_last=w.last&&!wb_restore;
         wb_flags={w.nzcv,w.flags[27:0]};wb_tag0=w.writes[0]?w.dest[0]:6'd16;
         wb_data0=w.result[0];wb_tag1=w.dest[1];wb_pair=w.writes[1];
