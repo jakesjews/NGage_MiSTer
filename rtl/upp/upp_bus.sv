@@ -461,11 +461,20 @@ module upp_bus #(
 	// ------------------------------------------------------------------
 	// a beat for the engine: the first of a transaction (from S_IDLE) or the
 	// next of a burst
-	wire        is_flash   = tgt == T_CS0 || tgt == T_CS1 || tgt == T_CS2;
-	wire [1:0]  flash_chip = tgt == T_CS0 ? 2'd0 : tgt == T_CS1 ? 2'd1 : 2'd2;
-	wire        fl_line_ok = burst && !wb_we && (tgt == T_CS0 ? fl0_array : tgt == T_CS1 ? fl1_array : fl2_array);
-	wire        fs_go      = (state == S_IDLE && wb_cyc && wb_stb && is_flash &&
-	                          fl_lfree && !fl_line_ok) || fe_ahead;
+	// Each NOR window is 32 MB. The flash port can start from the high
+	// address bits without waiting for the on-chip RAM / peripheral decode.
+	wire [2:0] flash_sel = {nem4 && wb_adr[31:25] == 7'd2,
+	                       wb_adr[31:25] == 7'd1, wb_adr[31:25] == 7'd0};
+	wire       is_flash = |flash_sel;
+	wire       fl_line_ok = burst && !wb_we && |(flash_sel & {fl2_array, fl1_array, fl0_array});
+	wire       fl_accept = state == S_IDLE && wb_cyc && wb_stb && is_flash && fl_lfree;
+	wire       fl_line_start = fl_accept && fl_line_ok;
+	// synthesis translate_off
+	always @(posedge clk) if (!reset)
+		assert (flash_sel == {tgt == T_CS2, tgt == T_CS1, tgt == T_CS0})
+			else $fatal(1, "Flash windows disagree with the bus target");
+	// synthesis translate_on
+	wire        fs_go      = (fl_accept && !fl_line_ok) || fe_ahead;
 	wire [31:0] fs_adr = (state == S_IDLE) ? wb_adr : fe_next;
 	wire [1:0]  fs_h   = (state == S_IDLE) ? halves(wb_sel, burst && !wb_we) : 2'b11;
 	wire        fs_we  = (state == S_IDLE) && wb_we;
@@ -492,14 +501,24 @@ module upp_bus #(
 		// flash: wide line read in read-array mode
 		if (fl_ltaken) fl_lreq <= 1'b0;
 		if (!fl_lreq)  fl_laddr <= wb_adr[FL_AW:3];
-		fl_lpend <= fl_lpend + ((state == S_IDLE && wb_cyc && wb_stb &&
-		                         is_flash && fl_lfree && fl_line_ok) ? 2'd2 : 2'd0)
+		fl_lpend <= fl_lpend + (fl_line_start ? 2'd2 : 2'd0)
 		                     - ((fl_lrvalid && fl_lpend != 2'd0) ? 2'd1 : 2'd0);
 		if (fl_lrvalid) begin
 			fl_lb[{fl_lrbeat, 1'b0}]   <= fl_lrdata[31:0];
 			fl_lb[{fl_lrbeat, 1'b1}]   <= fl_lrdata[63:32];
 			fl_lb_v[{fl_lrbeat, 1'b0}] <= 1'b1;
 			fl_lb_v[{fl_lrbeat, 1'b1}] <= 1'b1;
+		end
+		if (fl_accept) begin
+			fl_chip  <= wb_adr[26:25];
+			fl_lchip <= wb_adr[26:25];
+		end
+		if (fl_line_start) begin
+			fl_lreq   <= 1'b1;
+			fl_lb_v   <= 4'b0000;
+			fl_widx   <= wb_adr[3:2];
+			fl_in_blk <= 1'b1;
+			fl_wrap4  <= wb_bte == 2'b01;
 		end
 
 		// flash: the halfword engine. The halfword address is loaded with the
@@ -586,14 +605,7 @@ module upp_bus #(
 						end
 						T_CS0, T_CS1, T_CS2: begin
 							if (fl_lfree) begin
-								fl_chip  <= flash_chip;
-								fl_lchip <= flash_chip;
 								if (fl_line_ok) begin
-									fl_lreq   <= 1'b1;
-									fl_lb_v   <= 4'b0000;
-									fl_widx   <= wb_adr[3:2];
-									fl_in_blk <= 1'b1;
-									fl_wrap4  <= wb_bte == 2'b01;
 									state     <= S_FLASH_LINE;
 								end else begin
 									fe_we_op <= wb_we;
