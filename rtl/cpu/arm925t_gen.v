@@ -5581,7 +5581,7 @@ module arm925t_dcache (
 		.o_cache_hit_dirty(raw_cache_hit_dirty),
 		.o_cache_way(raw_cache_way),
 		.i_cache_way(cache_write_way),
-		.i_hold(hold || i_stall),
+		.i_hold(i_stall),
 		.i_cache_en(i_cache_en),
 		.i_cache_line(cf_cache_line),
 		.o_cache_line(),

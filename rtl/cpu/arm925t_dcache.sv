@@ -398,7 +398,11 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .o_cache_hit_dirty      (raw_cache_hit_dirty),
         .o_cache_way            (raw_cache_way),
         .i_cache_way            (cache_write_way),
-        .i_hold                 (hold || i_stall),
+        // The pending response owns W through a synchronous bus access or
+        // a full store queue. Neither writes the RAM during hold. The CPU
+        // reissues any younger memory records in RELOAD0/1 after release.
+        // Let the speculative reads run, just like the D-TLB buffers.
+        .i_hold                 (i_stall),
         .i_cache_en             (i_cache_en),
         .i_cache_line           (cf_cache_line),
         .o_cache_line           (),

@@ -295,6 +295,14 @@ module tb_cpu #(
 	`define TC dut.u_top.u_data_cache.u_tlb.u_tlb_check
 	localparam int DLINE_W = $clog2(CACHE_LINE);
 	localparam int DSET_W = $clog2(DCACHE_SIZE / DCACHE_WAYS / CACHE_LINE);
+    // The tag RAM can run ahead of the saved response. A held lookup
+    // cannot write the RAM or use a speculative hit on the next clock.
+    assert property (@(posedge clk) disable iff (reset)
+        `DC.o_hold |-> (!`DC.o_ack && !`DT.i_cache_tag_wr_en))
+        else $fatal(1, "Held D-cache lookup acknowledged or wrote the RAM");
+    assert property (@(posedge clk) disable iff (reset)
+        `DC.o_hold |=> (!`DC.hum_slot_ff && !dut.u_top.dc_short_hit))
+        else $fatal(1, "Speculative D-cache hit exposed during replay");
     // Check the W response across the first stall, repeated stalls and the
     // release clock. A waiting fill can re-probe with ACK low and hold low.
     assert property (@(posedge clk) disable iff (reset)
