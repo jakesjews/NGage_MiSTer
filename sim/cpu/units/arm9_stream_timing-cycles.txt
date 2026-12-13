@@ -1,3 +1,4 @@
+# S captures the address base and register offset before A.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
 # Name, last visit predictor on/off; optional penultimate visit on/off.
 # Exact implementation regression counts, not the design acceptance targets.
@@ -7,6 +8,6 @@ stores_same 9
 stores_sets 14 9 9 9
 loads_same 9 9
 loads_sets 9 9
-stores_index 9 9
-loads_index 9 9
+stores_index 16 16
+loads_index 16 16
 mixed 9 9

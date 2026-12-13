@@ -895,7 +895,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_comb begin
         target_hi_eq[0]=w.pred_target[31:2]==saved_load[31:2];
         target_hi_eq[1]=w.pred_target[31:2]==i_data_short_data[31:2];
-        target_hi_eq[2]=w.pred_target[31:2]==w.address[31:2];
+        target_hi_eq[2]=w.pred_target[31:2]==w.result[1][31:2];
         target_hi_eq[3]=w.pred_target[31:2]==w.result[0][31:2];
     end
     wire [1:0] target_source=!w.memory?(w.kind==SUFFIX?2'd2:2'd3):
@@ -934,7 +934,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         if(wb_exception)wb_flags=w.flags;
         if(wb_restore)begin wb_tag0=w.dest[1];wb_data0=w.original_base;wb_pair=0;wb_flags=w.flags;end
         return_event=w.pass&&(w.pc_write||(w.memory&&!w.store&&w.dest[0]==15));
-        return_target=w.memory?pc_load_data:w.kind==SUFFIX?w.address:w.result[0];
+        return_target=w.memory?pc_load_data:w.kind==SUFFIX?w.result[1]:w.result[0];
         target_raw_bit1=return_target[1];
         return_thumb=wb_flags[5];
         if(w.memory&&w.dest[0]==15&&!l4_enable)return_thumb=return_target[0];

@@ -164,16 +164,23 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | F2 | Cache compare, way selection and permission; the raw instruction word goes into the fetch queue with its PC, state and prediction. |
 | D1 | Expand Thumb, classify the instruction, sequence LDM/STM and launch the register bank reads. |
 | D2 | Select the register values, check pending destinations and resolve unconditional direct branches. |
-| S | Operand selection (forwarding) and the rotator; the multiplier's first stage. |
+| S | Forward operands, rotate the shift input and capture address operands. Start multiplication. |
 | A | ALU, condition and flags, the effective address, the end of a multiply. Redirects are registered here. |
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-A load in W can supply an operand register on a cache hit. A dependent
-instruction waits in S for an early operand (e.g. a shifted register)
-or in A for a late one (e.g. an address base). The following clock
-uses that operand. This costs one clock for an immediate load-use pair
-and keeps the response out of the ALU, rotator and stage enables.
+The address adder in A uses a base and offset captured in S. It
+can start before the ALU chooses its late operands. LDM and STM keep
+the first base for the rest of the block. On post-indexed transfers
+the base goes to the cache and the ALU computes the write-back.
+
+On a cache hit a load in W supplies an operand register. A dependent
+instruction waits in S for an early operand (a shifted register, an
+address base or a register offset), or in A for a late one (store
+data or an unshifted ALU input). The next clock uses the operand.
+Waiting in S for an address can cost an extra clock compared with
+a late ALU input. The response stays out of the rotator, address
+adder and ALU.
 A plain, unshifted operand can still travel from W into the S/A
 register. A younger instruction that only writes the destination of
 a speculative W load can enter S. If the load misses, S holds the

@@ -530,16 +530,15 @@ module arm925t_decode  (
             end
             default:;
         endcase
-        // Needed before S/A: shifted Rm, register shift count, multiply
-        // factors. Bases, unshifted words, store data and accumulators are late.
+        // Capture both address inputs before A. Only the first word
+        // of a block reads Rn. Store data still uses the late bypass.
         case(decoded.kind)
             K_DP:begin
                 decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!byte_move(front.ins);
                 decoded.early[2]=decoded.reg_shift;
             end
-            K_MEM:begin
-                decoded.early[1]=decoded.used[1]&&front.ins[27:26]==1&&front.ins[11:4]!=0;
-            end
+            K_MEM:decoded.early[1:0]=decoded.used[1:0];
+            K_BLOCK,K_SWP:decoded.early[0]=1;
             K_MUL,K_MULL:decoded.early=4'b0110;
             default:;
         endcase
@@ -866,7 +865,7 @@ module arm925t_decode  (
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
                     d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;
                     d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-                    d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
+                    d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
                 if(late_redirect)begin
                     redirect_ff.valid<=1;redirect_ff.target<=d2.target;redirect_ff.thumb<=d2.p.thumb;

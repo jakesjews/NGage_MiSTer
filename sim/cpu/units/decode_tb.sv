@@ -188,6 +188,8 @@ module decode_tb;
         check(o_early==0,"unshifted ALU operands are late");
         check(o_writes==1,"ALU has one writer, not the unused Rn lane");
         check(o_value[0]==rf(1)&&o_value[1]==rf(3),"raw operands at S boundary");tick();
+        single(32'he5912004,5);check(o_early==1,"immediate load captures Rn");tick();
+        single(32'he7812003,5);check(o_early==3&&o_used[3],"store captures Rn and Rm, Rd stays late");tick();
         single(32'he1a02413,0);check(o_early==6,"shift value and amount are early");check(o_reg_shift&&o_used==6&&o_tag[2]==4,"register shift index");tick();
         single(32'he1a02403,0);check(o_early==0&&o_used==2,"MOV LSL by 8 takes Rm late");tick();
         single(32'he1a02c23,0);check(o_early==0&&o_used==2,"MOV LSR by 24 takes Rm late");tick();

@@ -316,6 +316,14 @@ module arm925t_execute  (
         left_a=late_value[0];right_a=late_value[1];special_a=late_value[2];store_a=late_value[3];
         if(a.rrx)right_a[31]=flags[1];
     end
+    // The D-cache index does not need the general bypass or ALU.
+    // S has captured the base and offset, including any shift. An
+    // LDM/STM reuses the first base for all its later transfers.
+    wire [31:0] base = a.kind==BLOCK&&!a.first ? block_base : a.left;
+    wire [31:0] offset = {a.rrx ? flags[1] : a.right[31],a.right[30:0]};
+    wire subtract = a.kind==MEM&&!a.ins[23];
+    wire [31:0] indexed = base + (offset ^ {32{subtract}}) + {31'b0,subtract};
+    wire base_only = a.kind==SWP || (a.kind==MEM&&!a.ins[24]);
     logic [31:0] address_sum;
     arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
@@ -427,10 +435,7 @@ module arm925t_execute  (
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
                 o_result[0]=a.byte_move?byte_shifted:alu_result;o_result[1]=0;
-                // Memory and Thumb BL suffixes use only ADD or SUB.
-                // Drive the cache index directly from the carry chain
-                // except for SWP and post-indexed transfers.
-                o_address=a.kind==SWP||(a.kind==MEM&&!a.ins[24]) ? left_a : address_sum;
+                o_address=base_only ? base : indexed;
                 o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
@@ -438,7 +443,9 @@ module arm925t_execute  (
                 for(int lane=0;lane<2;lane++)if(a.dest[lane]==15)o_write[lane]=0;
                 case(a.kind)
                     MRS:o_result[0]=a.cpsr_read?{flags,special_a[27:0]}:special_a;
-                    BR,SUFFIX:o_result[0]={a.next_pc[31:1],a.thumb};
+                    BR:o_result[0]={a.next_pc[31:1],a.thumb};
+                    // The suffix adds a late LR and never writes lane 1.
+                    SUFFIX:o_result={address_sum,a.next_pc[31:1],a.thumb};
                     PREFIX:o_result[0]=a.target;
                     MUL:o_result[0]=mult_result[31:0];
                     MULL:begin o_result[0]=mult_result[31:0];o_result[1]=mult_result[63:32];end
@@ -506,6 +513,10 @@ module arm925t_execute  (
             a_new_m_match[i_advance_skid][src][lane];
     end
     // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
+        assert (o_address==(base_only ? left_a : address_sum))
+            else $fatal(1,"Registered address operands disagree with ALU");
+    end
     always @(posedge i_clk)
         if(!i_reset && a_valid && (a.kind==BLOCK || a.kind==MEM || a.kind==SUFFIX))
             assert(address_sum==alu_result) else $fatal(1,"address selected a logical operation");

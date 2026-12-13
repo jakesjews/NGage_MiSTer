@@ -1,3 +1,4 @@
+# S captures the address base and register offset before A.
 # Dependent S and A operands wait for the W load register.
 # Sixteen repetitions and the trailing marker. The cases exercise uses of
 # a preceding load, ALU or multiply result, including immediate shifts.
@@ -9,7 +10,7 @@ amount 49
 use_value 65
 use_value2 81
 use_plain_of_shift 65
-use_base 65
+use_base 81
 use_index 81
 use_mul_rs 97
 use_mul_rm 97
@@ -20,7 +21,7 @@ mul_mul 66
 mul3 146
 shifts 97
 sum_shift 33
-use_store_base 65
+use_store_base 81
 bytes 65
 use_value_s 81
 sum_shift_s 49

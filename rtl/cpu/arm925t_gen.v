@@ -2340,7 +2340,7 @@ module arm925t_core (
 			;
 		target_hi_eq[0] = w[174:145] == saved_load[31:2];
 		target_hi_eq[1] = w[174:145] == i_data_short_data[31:2];
-		target_hi_eq[2] = w[174:145] == w[398:369];
+		target_hi_eq[2] = w[174:145] == w[91-:30];
 		target_hi_eq[3] = w[174:145] == w[59-:30];
 	end
 	wire [1:0] target_source = (!w[535] ? (w[8-:4] == SUFFIX ? 2'd2 : 2'd3) : ((memory_state == 4'd6) || swap_write ? 2'd0 : 2'd1));
@@ -2407,7 +2407,7 @@ module arm925t_core (
 			wb_flags = w[462-:32];
 		end
 		return_event = w[540] && (w[533] || ((w[535] && !w[534]) && (w[92+:6] == 15)));
-		return_target = (w[535] ? pc_load_data : (w[8-:4] == SUFFIX ? w[398-:32] : w[28+:32]));
+		return_target = (w[535] ? pc_load_data : (w[8-:4] == SUFFIX ? w[60+:32] : w[28+:32]));
 		target_raw_bit1 = return_target[1];
 		return_thumb = wb_flags[5];
 		if ((w[535] && (w[92+:6] == 15)) && !l4_enable)
@@ -6593,7 +6593,8 @@ module arm925t_decode (
 				decoded[93] = (decoded[97] && (front[188:181] != 0)) && !byte_move(front[208-:32]);
 				decoded[94] = decoded[44];
 			end
-			K_MEM: decoded[93] = (decoded[97] && (front[204:203] == 1)) && (front[188:181] != 0);
+			K_MEM: decoded[93:92] = decoded[97:96];
+			K_BLOCK, K_SWP: decoded[92] = 1;
 			K_MUL, K_MULL: decoded[95-:4] = 4'b0110;
 			default:
 				;
@@ -7055,6 +7056,7 @@ module arm925t_decode (
 					d2_q[19-:4] <= next_register;
 					d2_q[15-:8] <= $signed(d2[15-:8]) + 8'sd4;
 					d2_q[80+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
+					d2_q[92] <= 0;
 					d2_q[96] <= 0;
 					d2_q[98] <= ((d2[329] && d2[331]) && (d2[40-:5] == 2)) && (next_register == 15);
 				end
@@ -7646,6 +7648,11 @@ module arm925t_execute (
 		if (a[79])
 			right_a[31] = flags[1];
 	end
+	wire [31:0] base = ((a[261-:4] == BLOCK) && !a[250] ? block_base : a[214-:32]);
+	wire [31:0] offset = {(a[79] ? flags[1] : a[182]), a[181:151]};
+	wire subtract = (a[261-:4] == MEM) && !a[409];
+	wire [31:0] indexed = (base + (offset ^ {32 {subtract}})) + {31'b0000000000000000000000000000000, subtract};
+	wire base_only = (a[261-:4] == SWP) || ((a[261-:4] == MEM) && !a[410]);
 	wire [31:0] address_sum;
 	arm925t_alu u_alu(
 		.o_sum(address_sum),
@@ -7792,7 +7799,7 @@ module arm925t_execute (
 		o_write = a[216-:2] & {2 {condition_pass && !a[251]}};
 		o_result[0+:32] = (a[32] ? byte_shifted : alu_result);
 		o_result[32+:32] = 0;
-		o_address = ((a[261-:4] == SWP) || ((a[261-:4] == MEM) && !a[410]) ? left_a : address_sum);
+		o_address = (base_only ? base : indexed);
 		o_store_data = store_a;
 		o_memory = ((((a[261-:4] == MEM) || (a[261-:4] == BLOCK)) || (a[261-:4] == SWP)) && condition_pass) && !a[251];
 		o_store = (((a[261-:4] == SWP) || (((a[261-:4] == MEM) || (a[261-:4] == BLOCK)) && !a[406])) && condition_pass) && !a[251];
@@ -7805,7 +7812,8 @@ module arm925t_execute (
 		end
 		case (a[261-:4])
 			MRS: o_result[0+:32] = (a[78] ? {flags, special_a[27:0]} : special_a);
-			BR, SUFFIX: o_result[0+:32] = {a[385:355], a[252]};
+			BR: o_result[0+:32] = {a[385:355], a[252]};
+			SUFFIX: o_result = {address_sum, a[385:355], a[252]};
 			PREFIX: o_result[0+:32] = a[353-:32];
 			MUL: o_result[0+:32] = mult_result[31:0];
 			MULL: begin
@@ -7907,6 +7915,9 @@ module arm925t_execute (
 					end
 			end
 	end
+	always @(posedge i_clk)
+		if ((!i_reset && finish) && o_memory)
+			;
 	always @(posedge i_clk)
 		if ((!i_reset && a_valid) && (((a[261-:4] == BLOCK) || (a[261-:4] == MEM)) || (a[261-:4] == SUFFIX)))
 			;
