@@ -370,7 +370,11 @@ module nor_flash #(
 	                   (c_mid_sectors && bus_addr[AW-1:15] == C_MID_BLOCK);
 	wire [RW-1:0] bus_row = TOP_BOOT ? (param_block ? TOP_ROW : RW'(bus_addr >> 19)) :
 	                                 bus_sec[SW-1:4];
-	wire [RW-1:0] scan_row = row_of(e_sector);
+	// Advance the map row with the erase counter. The parameter
+	// sector remap then stays off the RAM-to-selection path.
+	logic [RW-1:0] scan_row;
+	wire [SW-1:0] start_sector = upper_half_only ? UPPER_FIRST : '0;
+	wire [SW-1:0] next_sector = e_sector + 1'd1;
 	wire [15:0] scan_lock, scan_sel, bus_lock, bus_sel;
 	wire lock_wr = lock_set_q;
 	wire mark_wr = sec_set_q || (lock_set_q && chip_erase);
@@ -390,6 +394,8 @@ module nor_flash #(
 	// synthesis translate_off
 	always @(posedge clk) if (!reset && bus_req)
 		assert (bus_row == row_of(bus_sec)) else $fatal(1, "Sector row mismatch");
+	always @(posedge clk) if (!reset && e_state != E_IDLE)
+		assert (scan_row == row_of(e_sector)) else $fatal(1, "Erase row mismatch");
 	// synthesis translate_on
 	wire scan_selected = selected(e_sector, scan_lock[e_sector[3:0]], scan_sel[e_sector[3:0]]);
 	logic [1:0]        e_step;
@@ -746,7 +752,8 @@ module nor_flash #(
 				// Only an idle chip can accept a new erase. Stage
 				// the initial state without waiting for command decode.
 				e_timer  <= 32'(ERASE_WINDOW_CLKS);
-				e_sector <= upper_half_only ? UPPER_FIRST : '0;
+				e_sector <= start_sector;
+				scan_row <= row_of(start_sector);
 				e_step   <= S_FIND;
 			end
 			E_WINDOW: begin
@@ -770,7 +777,8 @@ module nor_flash #(
 							e_ptr    <= sector_base(e_sector);
 							e_left   <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
 							e_timer  <= 32'(SECTOR_ERASE_CLKS);
-							e_sector <= e_sector + 1'd1;
+							e_sector <= next_sector;
+							scan_row <= row_of(next_sector);
 							if (scan_selected) e_step <= S_WRITE;
 						end
 					end
