@@ -381,7 +381,9 @@ module arm925t_execute  (
     assign o_valid=a_valid&&a_ready&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
-    assign o_a_can_finish=finish;
+    // Decode uses this only for the next owner's dependencies.
+    // o_valid, finish and o_ready still include both cancellations.
+    assign o_a_can_finish=a_valid&&a_ready&&i_ready;
     wire [1:0] writes_lanes={i_kind==MULL||i_kind==MEM||i_kind==BLOCK,
         i_kind==DP||i_kind==MRS||i_kind==MUL||i_kind==MULL||i_kind==BR||i_kind==PREFIX||i_kind==SUFFIX};
     assign planned_writes=i_writes&writes_lanes;

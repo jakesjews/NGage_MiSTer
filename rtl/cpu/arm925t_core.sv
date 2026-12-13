@@ -507,7 +507,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         return address[31:25]==0?{o_pid[6:0],address[24:0]}:address;
     endfunction
     assign cpsr=o_dbg_wb_cpsr;
-    assign backend_ready=memory_state==RUN&&!wb_flush;
+    // A redirect already cancels acceptance and invalidates S and A.
+    // Keep it out of the capacity signal that clocks their payloads.
+    assign backend_ready=memory_state==RUN;
     // No cache response belongs to either reserved younger record here.
     // Resume them directly; the two RAM-lookup reload clocks serve memory
     // records only. This decision updates registered capacity, never issue.
@@ -622,6 +624,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         assert(a_spec==((a_kind==MEM||(a_kind==BLOCK&&a_last))&&a_dest[0]!=15))
             else $fatal(1,"Incorrect speculative load class in A");
     // synthesis translate_on
+    // A cleared instruction can never consume the new bypass grants.
+    // Decide those grants without waiting for either redirect. The
+    // actual M valid bit below still requires a_valid.
+    wire advance_offer=use_skid||(a_a_can_finish&&a_condition_pass);
     wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
     wire possible_load=use_skid ? skid.load_writer : a_reads_memory;
     wire [1:0] possible_write=use_skid ?
@@ -632,6 +638,12 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         {w.load_writer&&!drop_w,m.load_writer};
     // synthesis translate_off
     wire [1:0] advance_m_write={2{advance_live}}&possible_write;
+    always @(posedge i_clk) if (!i_reset) begin
+        assert (wb_flush||a_redirect||advance_offer==advance_live)
+            else $fatal(1,"Forwarded a canceled A record");
+        assert (!(wb_flush||a_redirect)||(!a_valid&&!a_execute_ready))
+            else $fatal(1,"Advanced through a pipeline flush");
+    end
     // Check the precomputed identities against the actual M/W records,
     // including the load which reserves a lane before the data is ready.
     always @(posedge i_clk) if (!i_reset&&!wb_flush)begin
@@ -1057,7 +1069,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust;
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
         .i_w_load_hit(w_load_hit),.o_self_dep(d_self_dep),.o_pending(d_pending),.o_writes(d_writes),.o_early(d_early),.i_forward_tag(mw_tag),.i_advance_tag(advance_tag),.i_forward_advance(forward_advance),
-        .i_forward_load({possible_load,m.load_writer}),.i_advance_live(advance_live),
+        .i_forward_load({possible_load,m.load_writer}),.i_advance_live(advance_offer),
         .i_forward_drop(drop_w),.i_forward_new(possible_write),
         .o_forward_grant(d_forward_grant),.i_forward_write(mw_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
@@ -1156,7 +1168,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_advance_tag(advance_tag),.i_next_advance(forward_advance),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
         .i_advance_skid(use_skid),.i_next_write(mw_write),.i_next_write_hold(mw_write),
-        .i_adv_write(possible_write),.i_advance_live(advance_live),.i_drop_w(drop_w),.i_early(d_early),
+        .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_drop_w(drop_w),.i_early(d_early),
         .o_btb_pc(a_btb_pc),.o_btb_thumb(a_btb_thumb),
         .o_record_pointer(a_record_pointer),.o_record_count(a_record_count),
         .o_record_pred_hit(a_record_pred_hit),.o_record_pred_state(a_record_pred_state),.o_record_thumb(a_record_thumb),

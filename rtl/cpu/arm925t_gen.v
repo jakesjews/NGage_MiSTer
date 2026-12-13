@@ -1981,7 +1981,7 @@ module arm925t_core (
 		fcse = (address[31:25] == 0 ? {o_pid[6:0], address[24:0]} : address);
 	endfunction
 	assign cpsr = o_dbg_wb_cpsr;
-	assign backend_ready = (memory_state == 4'd0) && !wb_flush;
+	assign backend_ready = memory_state == 4'd0;
 	assign early_tag = {a_a_dest, d_dest};
 	assign early_valid = {a_a_write & {2 {a_a_valid}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
 	assign load_tag = {skid[92+:6], w[92+:6], m[92+:6], a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
@@ -2047,6 +2047,7 @@ module arm925t_core (
 	always @(posedge i_clk)
 		if (!i_reset && a_a_valid)
 			;
+	wire advance_offer = use_skid || (a_a_can_finish && a_condition_pass);
 	wire advance_live = use_skid || ((a_valid && backend_ready) && a_condition_pass);
 	wire possible_load = (use_skid ? skid[527] : a_reads_memory);
 	wire [1:0] possible_write = (use_skid ? skid[27-:2] | {1'b0, skid[527]} : {a_updates_base, a_writes_result || a_reads_memory});
@@ -2054,6 +2055,9 @@ module arm925t_core (
 	wire drop_w = done_forward && ((resume_pair && !quick_forward) || (memory_state == 4'd10));
 	assign forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[527], advance_m_load} : {w[527] && !drop_w, m[527]}));
 	wire [1:0] advance_m_write = {2 {advance_live}} & possible_write;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	always @(posedge i_clk)
 		if (!i_reset && !wb_flush)
 			;
@@ -2559,7 +2563,7 @@ module arm925t_core (
 		.i_advance_tag(advance_tag),
 		.i_forward_advance(forward_advance),
 		.i_forward_load({possible_load, m[527]}),
-		.i_advance_live(advance_live),
+		.i_advance_live(advance_offer),
 		.i_forward_drop(drop_w),
 		.i_forward_new(possible_write),
 		.o_forward_grant(d_forward_grant),
@@ -2696,7 +2700,7 @@ module arm925t_core (
 		.i_next_write(mw_write),
 		.i_next_write_hold(mw_write),
 		.i_adv_write(possible_write),
-		.i_advance_live(advance_live),
+		.i_advance_live(advance_offer),
 		.i_drop_w(drop_w),
 		.i_early(d_early),
 		.o_btb_pc(a_btb_pc),
@@ -7776,7 +7780,7 @@ module arm925t_execute (
 	assign o_valid = ((a_valid && a_ready) && !i_flush) && !o_redirect;
 	assign finish = o_valid && i_ready;
 	assign o_a_valid = a_valid;
-	assign o_a_can_finish = finish;
+	assign o_a_can_finish = (a_valid && a_ready) && i_ready;
 	wire [1:0] writes_lanes = {((i_kind == MULL) || (i_kind == MEM)) || (i_kind == BLOCK), ((((((i_kind == DP) || (i_kind == MRS)) || (i_kind == MUL)) || (i_kind == MULL)) || (i_kind == BR)) || (i_kind == PREFIX)) || (i_kind == SUFFIX)};
 	assign planned_writes = i_writes & writes_lanes;
 	assign o_s_write = planned_writes & {2 {i_valid}};
