@@ -2879,6 +2879,7 @@ module arm925t_core (
 		.i_ras_pointer(d_ras_pointer),
 		.i_ras_count(d_ras_count),
 		.i_mw_value(mw_value),
+		.i_w_alu_data(older[28+:32]),
 		.i_mw_tag(mw_tag),
 		.i_mw_valid(mw_write),
 		.i_ready(backend_ready),
@@ -7439,6 +7440,7 @@ module arm925t_execute (
 	i_ras_pointer,
 	i_ras_count,
 	i_mw_value,
+	i_w_alu_data,
 	i_mw_tag,
 	i_mw_valid,
 	i_ready,
@@ -7567,6 +7569,7 @@ module arm925t_execute (
 	input wire [2:0] i_ras_pointer;
 	input wire [3:0] i_ras_count;
 	input wire [127:0] i_mw_value;
+	input wire [31:0] i_w_alu_data;
 	input wire [23:0] i_mw_tag;
 	input wire [3:0] i_mw_valid;
 	input wire i_ready;
@@ -7801,9 +7804,16 @@ module arm925t_execute (
 	wire op1_imm = i_shift_pre[18];
 	wire straight = (!op1_imm && !i_reg_shift) && (i_shift_pre[15:6] == 0);
 	wire live_rm = !i_forward_grant[9] || |i_shift_pre[17:16];
-	wire prepare_rm = i_reg_shift || (((!straight && !op1_imm) && i_used[1]) && live_rm);
+	wire primary_rm = (i_forward_grant[6] && !i_load_owner[0]) || (i_forward_grant[8] && !i_load_owner[1]);
+	wire direct_rm = (primary_rm && !(|i_shift_pre[18:16])) && !i_reg_shift;
+	wire prepare_rm = i_reg_shift || ((((!straight && !op1_imm) && i_used[1]) && live_rm) && !direct_rm);
 	wire [31:0] rotate_input = (op1_imm ? {24'd0, i_instruction[7:0]} : (holding ? held[32+:32] : i_value[32+:32]));
 	wire [31:0] rotated;
+	wire [31:0] rotated_alu;
+	wire value_carry;
+	wire alu_carry;
+	wire alu_preserve;
+	wire alu_rrx;
 	arm925t_rotate u_rotate(
 		.i_value(rotate_input),
 		.i_amount(shift_amount),
@@ -7812,11 +7822,24 @@ module arm925t_execute (
 		.i_register(shift_register),
 		.i_carry(1'b0),
 		.o_value(rotated),
-		.o_carry(shift_carry),
+		.o_carry(value_carry),
 		.o_preserve(carry_preserve),
 		.o_rrx(rrx)
 	);
-	assign shifted = (straight ? operand[32+:32] : rotated);
+	arm925t_rotate u_rotate_alu(
+		.i_value((i_forward_grant[6] ? i_mw_value[0+:32] : i_w_alu_data)),
+		.i_amount(i_shift_pre[13:6]),
+		.i_type(i_shift_pre[15:14]),
+		.i_rot(i_shift_pre[5:1]),
+		.i_register(1'b0),
+		.i_carry(1'b0),
+		.o_value(rotated_alu),
+		.o_carry(alu_carry),
+		.o_preserve(alu_preserve),
+		.o_rrx(alu_rrx)
+	);
+	assign shifted = (straight ? operand[32+:32] : (direct_rm ? rotated_alu : rotated));
+	assign shift_carry = (direct_rm ? alu_carry : value_carry);
 	wire [31:0] check_shift;
 	wire check_carry;
 	wire check_preserve;
@@ -7835,6 +7858,8 @@ module arm925t_execute (
 	);
 	always @(posedge i_clk)
 		if ((!i_reset && accept) && (i_used[1] || op1_imm)) begin
+			if (direct_rm)
+				;
 			if (i_forward_grant[8] && i_load_owner[1])
 				;
 		end

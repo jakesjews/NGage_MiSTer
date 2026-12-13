@@ -15,7 +15,8 @@
 // FAST_Z: the ALU's carry-free zero (arm925t_alu).
 // Registered load operands. When W supplies a shift input that
 // really needs rotation, S waits for its operand register. Only a
-// plain late Rm can accept the word on the W edge.
+// plain late Rm can accept the load word on the W edge.
+// A parallel immediate shift can use a primary ALU result directly.
 // WRITES_PRE: S's planned writes are decode's registered destination mask
 // (i_writes, issued.writes) without the lanes a load or an SPSR write
 // fills later, by the kind alone, instead of being decoded again from the
@@ -91,6 +92,7 @@ module arm925t_execute #(
     input logic [2:0] i_ras_pointer,
     input logic [3:0] i_ras_count,
     input logic [1:0][1:0][31:0] i_mw_value,
+    input logic [31:0] i_w_alu_data,
     input logic [1:0][1:0][5:0] i_mw_tag,
     input logic [1:0][1:0] i_mw_valid,
     input logic i_ready,
@@ -275,24 +277,31 @@ module arm925t_execute #(
         shift_amount=prepared&&i_reg_shift?held_amount:i_shift_pre[13:6];
         shift_rot=prepared&&i_reg_shift?held_rot:i_shift_pre[5:1];
     end
-    // Unshifted operands use the ordinary forwarding network. Only the
-    // register file, the held operand and the immediate feed the rotator.
-    // A register shift already has a prepare clock for Rs. A shifted
-    // register supplied by a live producer or the PC also takes that
-    // clock so the forwarding tree ends at held[1]. An immediate LSR or
-    // ASR of zero means 32 and ROR of zero means RRX, so only LSL #0
-    // can bypass. Byte moves have their own shift in A.
+    // For an immediate shift of a primary ALU result, rotate from
+    // the M/W result registers beside the normal shifter. Select the
+    // shifted word and carry together. A forwarded load or second
+    // result still goes through the held operand, as do PC and PSR.
     wire op1_imm=i_shift_pre[18];
     wire straight=!op1_imm&&!i_reg_shift&&i_shift_pre[15:6]==0;
     wire live_rm=!i_forward_grant[1][4]||(|i_shift_pre[17:16]);
-    wire prepare_rm=i_reg_shift||(!straight&&!op1_imm&&i_used[1]&&live_rm);
+    wire primary_rm=(i_forward_grant[1][1]&&!i_load_owner[0])||
+                    (i_forward_grant[1][3]&&!i_load_owner[1]);
+    wire direct_rm=primary_rm&&!(|i_shift_pre[18:16])&&!i_reg_shift;
+    wire prepare_rm=i_reg_shift||(!straight&&!op1_imm&&i_used[1]&&live_rm&&!direct_rm);
     wire [31:0] rotate_input=op1_imm?{24'd0,i_instruction[7:0]}:
         holding?held[1]:i_value[1];
-    logic [31:0] rotated;
+    logic [31:0] rotated, rotated_alu;
+    logic value_carry, alu_carry, alu_preserve, alu_rrx;
     arm925t_rotate u_rotate(.i_value(rotate_input),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
         .i_register(shift_register),.i_carry(1'b0),.o_value(rotated),
-        .o_carry(shift_carry),.o_preserve(carry_preserve),.o_rrx(rrx));
-    assign shifted=straight?operand[1]:rotated;
+        .o_carry(value_carry),.o_preserve(carry_preserve),.o_rrx(rrx));
+    arm925t_rotate u_rotate_alu(
+        .i_value(i_forward_grant[1][1]?i_mw_value[0][0]:i_w_alu_data),
+        .i_amount(i_shift_pre[13:6]),.i_type(i_shift_pre[15:14]),.i_rot(i_shift_pre[5:1]),
+        .i_register(1'b0),.i_carry(1'b0),.o_value(rotated_alu),
+        .o_carry(alu_carry),.o_preserve(alu_preserve),.o_rrx(alu_rrx));
+    assign shifted=straight?operand[1]:direct_rm?rotated_alu:rotated;
+    assign shift_carry=direct_rm?alu_carry:value_carry;
     // synthesis translate_off
     logic [31:0] check_shift;
     logic check_carry,check_preserve,check_rrx;
@@ -304,6 +313,9 @@ module arm925t_execute #(
         assert ({shifted,shift_carry,carry_preserve,rrx}==
                 {check_shift,check_carry,check_preserve,check_rrx})
             else $fatal(1,"Prepared shift differs from forwarding Rm");
+        if(direct_rm)
+            assert ({alu_preserve,alu_rrx}=={carry_preserve,rrx})
+                else $fatal(1,"Inconsistent ALU rotation mode");
         if(i_forward_grant[1][3]&&i_load_owner[1])
             assert (straight) else $fatal(1,"Forwarded W word needed a rotation");
     end

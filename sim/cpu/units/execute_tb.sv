@@ -252,7 +252,7 @@ module execute_tb;
     end
     arm925t_execute #(.DIRECT_PORTS(1)) dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_advance_a_tag('0),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
         .i_return_next_tag(normal_return_tag),
-        .i_return_ready(|normal_return_select),.i_return_s_match(normal_s_match),.i_load_wait(1'b0),.i_ready(ready_m),.i_mw_tag(real_tag),.i_mw_value(real_value),.i_mw_valid(real_write),
+        .i_return_ready(|normal_return_select),.i_return_s_match(normal_s_match),.i_load_wait(1'b0),.i_ready(ready_m),.i_mw_tag(real_tag),.i_mw_value(real_value),.i_w_alu_data(real_value[1][0]),.i_mw_valid(real_write),
 .o_valid(raw_o_valid),.o_pc(raw_o_pc),.o_instruction(raw_o_instruction),.o_cpsr(raw_o_cpsr),.o_cpsr_next(raw_o_cpsr_next),.o_kind(raw_o_kind),.o_thumb(raw_o_thumb),.o_fault(raw_o_fault),.o_first(raw_o_first),.o_last(raw_o_last),.o_condition_pass(raw_o_condition_pass),.o_dest(raw_o_dest),.o_result(raw_o_result),.o_write(raw_o_write),.o_write_flags(raw_o_write_flags),.o_pc_write(raw_o_pc_write),.o_memory(raw_o_memory),.o_store(raw_o_store),.o_address(raw_o_address),.o_store_data(raw_o_store_data),.o_psr_source(raw_o_psr_source),.o_saved_psr(raw_o_saved_psr),.o_original_base(raw_o_original_base),.o_next_pc(raw_o_next_pc),.o_prediction_target(raw_o_prediction_target),.o_spsr_tag(raw_o_spsr_tag),.o_predicted(raw_o_predicted),.*);
     wire unused=&{1'b0,o_ready_payload,o_btb_pc,o_btb_thumb,o_record_pointer,o_record_count,o_record_pred_hit,o_record_thumb,o_record_pred_state,i_mw_tag[1],i_mw_value[1],o_a_load,o_predicted,o_psr_source,o_saved_psr,o_original_base,o_next_pc,o_prediction_target,o_spsr_tag,o_btb_update,o_btb_taken,o_btb_hit,o_btb_target,o_btb_state,o_btb_kind,o_a_can_finish,o_s_write,o_ready,o_valid,o_pc,o_instruction,o_cpsr,o_cpsr_next,o_kind,o_thumb,o_fault,o_first,o_last,o_condition_pass,o_dest,o_result,o_write,o_write_flags,o_pc_write,o_memory,o_store,o_address,o_store_data,o_flags,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action,o_a_valid,o_a_dest,o_a_write,o_shift_wait,o_multiply_wait};
     int checks=0,cycles=0;
@@ -391,6 +391,21 @@ module execute_tb;
                 check(o_write==2'(op<8||op>=12),"test operations do not write Rd");
             end else check(o_write==0&&!o_write_flags&&o_flags==f,"failed condition has no writes");
         end
+        // MOVS with every immediate shift, including LSR/ASR #32
+        // and RRX. Put stale values in the register file and behind M.
+        for(int src=0;src<2;src++)for(int mode=0;mode<4;mode++)
+            for(int amount=0;amount<32;amount++)for(int carry=0;carry<2;carry++)begin
+                f={2'b00,carry[0],1'b1};reset_case(f);
+                i_instruction=32'he1b0a001|(mode<<5)|(amount<<7);i_used=2;
+                manual_producers=1;i_value[1]=rnd();
+                #1;expected=arithmetic(0,ref_shift,13,f[1:0],ref_carry);
+                i_mw_valid[1][0]=1;i_mw_tag[1][0]=1;i_mw_value[1][0]=~i_value[1];
+                i_mw_valid[src][0]=1;i_mw_tag[src][0]=1;i_mw_value[src][0]=i_value[1];
+                i_value[1]=~i_value[1];start=cycles;
+                send();receive();
+                check(cycles-start==2,"immediate ALU shift without a prepare clock");
+                check(o_write_flags&&{o_flags,o_result[0]}==expected,"forwarded shift word and flags");
+            end
         for(int long_n=0;long_n<2;long_n++)for(int signed_n=0;signed_n<2;signed_n++)
             for(int acc=0;acc<2;acc++)for(int sample=0;sample<256;sample++)begin
                 reset_case(4'hb);i_kind=long_n!=0?14:13;
