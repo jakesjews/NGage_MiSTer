@@ -10843,6 +10843,9 @@ module arm925t_predict (
 	localparam [1:0] RETURN = 2;
 	reg [(8 + TAG_W) + 36:0] write_entry;
 	wire [(8 + TAG_W) + 36:0] read_entry;
+	wire [(8 + TAG_W) + 36:0] stored_entry;
+	wire [(8 + TAG_W) + 36:0] forwarded_entry;
+	wire forward;
 	reg [7:0] stamp;
 	reg resetting;
 	reg [INDEX_W - 1:0] cursor;
@@ -10879,7 +10882,7 @@ module arm925t_predict (
 	wire write_enable = ((i_update && !i_reset) && !i_clear) && (i_update_hit || i_update_taken);
 	wire [INDEX_W - 1:0] rd_index = i_pc[INDEX_W:1] ^ i_pc[2 * INDEX_W:INDEX_W + 1];
 	wire [INDEX_W - 1:0] wr_index = i_update_pc[INDEX_W:1] ^ i_update_pc[2 * INDEX_W:INDEX_W + 1];
-	wire unused = &{1'b0, i_pc[0], i_update_pc[0], i_pc_redirect, i_pc_sequential, i_sel_redirect, i_sel_predicted};
+	wire unused = &{1'b0, read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)], read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))], read_entry[36], i_pc[0], i_update_pc[0], i_pc_redirect, i_pc_sequential, i_sel_redirect, i_sel_predicted};
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -10902,7 +10905,9 @@ module arm925t_predict (
 		.i_wr_data((sweeping ? {(((8 + TAG_W) + 36) >= 0 ? (8 + TAG_W) + 37 : 1 - ((8 + TAG_W) + 36)) {1'b0}} : write_entry)),
 		.i_wr_addr((sweeping ? cursor : wr_index)),
 		.i_rd_addr(rd_index),
-		.o_rd_data(read_entry)
+		.o_rd_data(stored_entry),
+		.o_fwd_data(forwarded_entry),
+		.o_forward(forward)
 	);
 	reg read_valid;
 	always @(posedge i_clk) begin
@@ -10915,26 +10920,38 @@ module arm925t_predict (
 		else if (i_lookup)
 			read_valid <= !sweeping;
 	end
-	assign o_hit = ((read_valid && (read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
-	assign o_taken = o_hit && read_entry[3];
+	(* keep *) wire stored_hit = ((read_valid && (stored_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (stored_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (stored_entry[36] == read_thumb);
+	(* keep *) wire forwarded_hit = ((read_valid && (forwarded_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (forwarded_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (forwarded_entry[36] == read_thumb);
+	assign read_entry = (forward ? forwarded_entry : stored_entry);
+	assign o_hit = (forward ? forwarded_hit : stored_hit);
+	assign o_taken = (forward ? forwarded_hit && forwarded_entry[3] : stored_hit && stored_entry[3]);
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
 	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
 	wire [7:0] at_current = 8'b00000001 << pointer;
 	wire repair_pop = (i_repair_action == RETURN) && (i_repair_count != 0);
-	wire [7:0] read_slot = (!i_repair ? {at_current[1:0], at_current[7:2]} : (repair_pop ? {at_repair[1:0], at_repair[7:2]} : {at_repair[0], at_repair[7:1]}));
+	wire [7:0] pop_slot = {at_current[1:0], at_current[7:2]};
+	wire [7:0] repair_slot = (repair_pop ? {at_repair[1:0], at_repair[7:2]} : {at_repair[0], at_repair[7:1]});
 	wire [7:0] written = (push_r_v ? 8'b00000001 << push_ptr_r : (push_a_v ? 8'b00000001 << push_ptr_a : 8'b00000000));
 	wire [31:0] new_link = (push_r_v ? push_link_r : push_link_a);
-	reg [31:0] stack_read;
+	reg [31:0] pop_top;
+	reg [31:0] repair_top;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		stack_read = new_link & {32 {|(read_slot & written)}};
+		pop_top = 0;
+		repair_top = new_link & {32 {|(repair_slot & written)}};
 		begin : sv2v_autoblock_1
 			reg signed [31:0] k;
 			for (k = 0; k < 8; k = k + 1)
-				stack_read = stack_read | (stack[k] & {32 {read_slot[k] && !written[k]}});
+				begin
+					pop_top = pop_top | (stack[k] & {32 {pop_slot[k]}});
+					repair_top = repair_top | (stack[k] & {32 {repair_slot[k] && !written[k]}});
+				end
 		end
 	end
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	always @(posedge i_clk) begin
 		begin : sv2v_autoblock_2
 			reg signed [31:0] k;
@@ -10961,7 +10978,7 @@ module arm925t_predict (
 		else if (i_repair) begin
 			pointer <= i_repair_pointer;
 			count <= i_repair_count;
-			ras_top <= stack_read;
+			ras_top <= repair_top;
 			case (i_repair_action)
 				CALL: begin
 					ras_top <= i_repair_link;
@@ -10995,7 +11012,7 @@ module arm925t_predict (
 				end
 				RETURN:
 					if (count != 0) begin
-						ras_top <= stack_read;
+						ras_top <= pop_top;
 						pointer <= pointer - 1'b1;
 						count <= count - 1'b1;
 					end
@@ -11011,7 +11028,9 @@ module arm925t_ram_nopipe (
 	i_wr_data,
 	i_wr_addr,
 	i_rd_addr,
-	o_rd_data
+	o_rd_data,
+	o_fwd_data,
+	o_forward
 );
 	parameter [31:0] WIDTH = 32'd60;
 	parameter [31:0] DEPTH = 32'd256;
@@ -11022,6 +11041,8 @@ module arm925t_ram_nopipe (
 	input wire [$clog2(DEPTH) - 1:0] i_wr_addr;
 	input wire [$clog2(DEPTH) - 1:0] i_rd_addr;
 	output wire [WIDTH - 1:0] o_rd_data;
+	output wire [WIDTH - 1:0] o_fwd_data;
+	output wire o_forward;
 	reg [WIDTH - 1:0] mem [DEPTH - 1:0];
 	initial begin : sv2v_autoblock_1
 		reg signed [31:0] i;
@@ -11050,7 +11071,9 @@ module arm925t_ram_nopipe (
 			buffer_ff <= i_wr_data;
 		end
 	assign hazard_ff = concurrent_ff && (rd_addr_ff == wr_addr_ff);
-	assign o_rd_data = (hazard_ff ? buffer_ff : mem_rd_data);
+	assign o_rd_data = mem_rd_data;
+	assign o_fwd_data = buffer_ff;
+	assign o_forward = hazard_ff;
 endmodule
 module arm925t_ram (
 	i_clk,

@@ -12,10 +12,8 @@
 // repair's action, or the fetch accepted and predicted taken), and the
 // stack's 256 flip-flops sat behind that decision. Both possible writes are
 // registered whole in every clock, the decision leaves a flag for each, and
-// the stack takes the write a clock later; stack_read gives an entry read
-// from the stack with that write in, which is what the stack was in every
-// clock, and every read goes through it (the staged write chosen behind the
-// read's own multiplexer, not in front of it eight times).
+// the stack takes the write a clock later. Repair reads include the new entry
+// even on the edge when the write reaches the stack.
 module arm925t_predict #(
     parameter integer ENTRIES = 4096,
     localparam integer INDEX_W = $clog2(ENTRIES),
@@ -52,7 +50,8 @@ module arm925t_predict #(
         logic [31:0] target; // bit 0 is target instruction state
         logic [1:0] state, kind;
     } entry_t;
-    entry_t write_entry, read_entry;
+    entry_t write_entry, read_entry, stored_entry, forwarded_entry;
+    logic forward;
     // The table starts with stamp zero everywhere. Advance once per
     // reset or clear. Before reusing a stamp, clear one entry per clock.
     // During that sweep fetch can still run, with every lookup a miss.
@@ -91,7 +90,8 @@ module arm925t_predict #(
     wire write_enable = i_update && !i_reset && !i_clear && (i_update_hit || i_update_taken);
     wire [INDEX_W-1:0] rd_index = i_pc[INDEX_W:1] ^ i_pc[2*INDEX_W:INDEX_W+1];
     wire [INDEX_W-1:0] wr_index = i_update_pc[INDEX_W:1] ^ i_update_pc[2*INDEX_W:INDEX_W+1];
-    wire unused = &{1'b0,i_pc[0],i_update_pc[0],i_pc_redirect,i_pc_sequential,i_sel_redirect,i_sel_predicted};
+    wire unused = &{1'b0,read_entry.stamp,read_entry.tag,read_entry.thumb,
+                    i_pc[0],i_update_pc[0],i_pc_redirect,i_pc_sequential,i_sel_redirect,i_sel_predicted};
 
     always_comb begin
         update_state = i_update_hit ? i_update_state : 2'b01;
@@ -104,7 +104,7 @@ module arm925t_predict #(
     arm925t_ram_nopipe #(.WIDTH($bits(entry_t)), .DEPTH(ENTRIES)) u_entries (
         .i_clk(i_clk), .i_wr_en(sweeping || write_enable), .i_rd_en(i_lookup),
         .i_wr_data(sweeping ? {$bits(entry_t){1'b0}} : write_entry), .i_wr_addr(sweeping ? cursor : wr_index), .i_rd_addr(rd_index),
-        .o_rd_data(read_entry)
+        .o_rd_data(stored_entry), .o_fwd_data(forwarded_entry), .o_forward(forward)
     );
     logic read_valid;
     always_ff @(posedge i_clk) begin
@@ -115,30 +115,44 @@ module arm925t_predict #(
         if (i_reset || i_clear) read_valid <= 0;
         else if (i_lookup) read_valid <= !sweeping;
     end
-    assign o_hit = read_valid && read_entry.stamp == stamp &&
-                   read_entry.tag == read_pc[31:INDEX_W+1] && read_entry.thumb == read_thumb;
-    assign o_taken = o_hit && read_entry.state[1];
+    // Check the stored and forwarded tags in parallel. A same-edge
+    // write replaces the stored entry even when its tag does not match.
+    (* keep *) wire stored_hit = read_valid && stored_entry.stamp == stamp &&
+        stored_entry.tag == read_pc[31:INDEX_W+1] && stored_entry.thumb == read_thumb;
+    (* keep *) wire forwarded_hit = read_valid && forwarded_entry.stamp == stamp &&
+        forwarded_entry.tag == read_pc[31:INDEX_W+1] && forwarded_entry.thumb == read_thumb;
+    assign read_entry = forward ? forwarded_entry : stored_entry;
+    assign o_hit = forward ? forwarded_hit : stored_hit;
+    assign o_taken = forward ? forwarded_hit && forwarded_entry.state[1] :
+                              stored_hit && stored_entry.state[1];
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
-    // A late repair chooses a checkpoint. Decode its pointer once,
-    // then rotate the one-hot word to select the entry before it,
-    // or two entries before it for a pop. Keep ras_top registered
-    // so neither this mux nor a staged push delays the next fetch.
+    // Compute the speculative pop independently of a repair. In the
+    // speculative case a pending push wrote pointer - 1, so it cannot
+    // affect the word two entries down. A repair can name any slot.
     wire [7:0] at_repair = 8'b1 << i_repair_pointer;
     wire [7:0] at_current = 8'b1 << pointer;
     wire repair_pop = i_repair_action == RETURN && i_repair_count != 0;
-    wire [7:0] read_slot = !i_repair ? {at_current[1:0], at_current[7:2]} :
-                           repair_pop ? {at_repair[1:0], at_repair[7:2]} :
-                                        {at_repair[0], at_repair[7:1]};
+    wire [7:0] pop_slot = {at_current[1:0], at_current[7:2]};
+    wire [7:0] repair_slot = repair_pop ? {at_repair[1:0], at_repair[7:2]} :
+                                         {at_repair[0], at_repair[7:1]};
     wire [7:0] written = push_r_v ? 8'b1 << push_ptr_r :
                          push_a_v ? 8'b1 << push_ptr_a : 8'b0;
     wire [31:0] new_link = push_r_v ? push_link_r : push_link_a;
-    logic [31:0] stack_read;
+    logic [31:0] pop_top, repair_top;
     always_comb begin
-        stack_read = new_link & {32{|(read_slot & written)}};
-        for (int k = 0; k < 8; k++)
-            stack_read |= stack[k] & {32{read_slot[k] && !written[k]}};
+        pop_top = 0;
+        repair_top = new_link & {32{|(repair_slot & written)}};
+        for (int k = 0; k < 8; k++) begin
+            pop_top |= stack[k] & {32{pop_slot[k]}};
+            repair_top |= stack[k] & {32{repair_slot[k] && !written[k]}};
+        end
     end
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset)
+        assert (!(|(pop_slot & written)))
+            else $fatal(1, "Pending return-stack write at the pop target");
+    // synthesis translate_on
     always_ff @(posedge i_clk) begin
         for (int k = 0; k < 8; k++)
             if (written[k]) stack[k] <= new_link;
@@ -164,7 +178,7 @@ module arm925t_predict #(
         end else if (i_repair) begin
             pointer <= i_repair_pointer;
             count <= i_repair_count;
-            ras_top <= stack_read;
+            ras_top <= repair_top;
             case (i_repair_action)
                 CALL: begin
                     ras_top <= i_repair_link;
@@ -188,7 +202,7 @@ module arm925t_predict #(
                     if (count != 8) count <= count + 1'b1;
                 end
                 RETURN: if (count != 0) begin
-                    ras_top <= stack_read;
+                    ras_top <= pop_top;
                     pointer <= pointer - 1'b1;
                     count <= count - 1'b1;
                 end

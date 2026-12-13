@@ -45,7 +45,9 @@ module arm925t_ram_nopipe #(
 
         // Read address and data.
         input logic [$clog2(DEPTH)-1:0]      i_rd_addr,
-        output logic [WIDTH-1:0]             o_rd_data
+        output logic [WIDTH-1:0]             o_rd_data,
+        output logic [WIDTH-1:0]             o_fwd_data,
+        output logic                         o_forward
 );
 
 /////////////////////////////////
@@ -88,8 +90,11 @@ always_ff @(posedge i_clk) begin
 end
 assign hazard_ff = concurrent_ff && rd_addr_ff == wr_addr_ff;
 
-// And forward it to the output in case of hazard.
-assign o_rd_data = hazard_ff ? buffer_ff : mem_rd_data;
+// Expose both candidates. The predictor can compare each tag
+// independently while the collision comparison is in progress.
+assign o_rd_data = mem_rd_data;
+assign o_fwd_data = buffer_ff;
+assign o_forward = hazard_ff;
 
 endmodule
 
