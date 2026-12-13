@@ -107,16 +107,21 @@ end
 // the RAMs read the candidate row. Their OLD_DATA output and this owner
 // are both from before the committing writes. A discarded read needs
 // neither result, since previous_value already captured those writes.
-(* dont_retime *) logic [3:0][1:0] read_bank;
+// Start the owner lookup with just the low four row bits.
+// The registered high bits choose one of the three groups while
+// the synchronous RAMs present their data.
+(* dont_retime *) logic [3:0][2:0][1:0] group_owner;
 (* dont_retime *) logic [3:0][2:0] collision;
 (* dont_retime *) logic [2:0][31:0] committed_data;
 always_ff @(posedge i_clk)begin
         committed_data<={held_data_c,held_data_b,held_data_a};
         if(i_reset)begin
-                read_bank<='1;
+                group_owner<='1;
                 collision<=0;
         end else for(int port=0;port<4;port++)begin
-                read_bank[port]<=latest[i_rd_row[port]];
+                group_owner[port][0]<=latest[{2'b00,i_rd_row[port][3:0]}];
+                group_owner[port][1]<=latest[{2'b01,i_rd_row[port][3:0]}];
+                group_owner[port][2]<=latest[{3'b100,i_rd_row[port][2:0]}];
                 collision[port][0]<=held_any_a&&held_index_a==i_rd_row[port];
                 collision[port][1]<=held_any_b&&held_index_b==i_rd_row[port];
                 collision[port][2]<=held_any_c&&held_index_c==i_rd_row[port];
@@ -165,8 +170,15 @@ for(genvar port=0;port<4;port++)begin : g_read
                 .i_clk(i_clk),.i_clken(1'b1),.i_wr_en({4{held_any_c}}),
                 .i_wr_addr(held_index_c),.i_wr_data(held_data_c),
                 .i_rd_addr(i_rd_row[port]),.o_rd_data(bank_c_q));
+        logic [1:0] read_bank;
         always_comb begin
-                case(read_bank[port])
+                casez(ram_index[port][5:3])
+                        3'b00?:read_bank=group_owner[port][0];
+                        3'b01?:read_bank=group_owner[port][1];
+                        3'b100:read_bank=group_owner[port][2];
+                        default:read_bank=2'b11;
+                endcase
+                case(read_bank)
                         0:read_value[port]=bank_a_q;
                         1:read_value[port]=bank_b_q;
                         2:read_value[port]=bank_c_q;

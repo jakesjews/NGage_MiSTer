@@ -11660,20 +11660,22 @@ module arm925t_register_file (
 						held_c[r] = held_any_c && (held_index_c == sv2v_cast_6_signed(r));
 					end
 			end
-			(* dont_retime *) reg [7:0] read_bank;
+			(* dont_retime *) reg [23:0] group_owner;
 			(* dont_retime *) reg [11:0] collision;
 			(* dont_retime *) reg [95:0] committed_data;
 			always @(posedge i_clk) begin
 				committed_data <= {held_data_c, held_data_b, held_data_a};
 				if (i_reset) begin
-					read_bank <= 1'sb1;
+					group_owner <= 1'sb1;
 					collision <= 0;
 				end
 				else begin : sv2v_autoblock_3
 					reg signed [31:0] port;
 					for (port = 0; port < 4; port = port + 1)
 						begin
-							read_bank[port * 2+:2] <= latest[i_rd_row[port * 6+:6] * 2+:2];
+							group_owner[(port * 3) * 2+:2] <= latest[{2'b00, i_rd_row[(port * 6) + 3-:4]} * 2+:2];
+							group_owner[((port * 3) + 1) * 2+:2] <= latest[{2'b01, i_rd_row[(port * 6) + 3-:4]} * 2+:2];
+							group_owner[((port * 3) + 2) * 2+:2] <= latest[{3'b100, i_rd_row[(port * 6) + 2-:3]} * 2+:2];
 							collision[port * 3] <= held_any_a && (held_index_a == i_rd_row[port * 6+:6]);
 							collision[(port * 3) + 1] <= held_any_b && (held_index_b == i_rd_row[port * 6+:6]);
 							collision[(port * 3) + 2] <= held_any_c && (held_index_c == i_rd_row[port * 6+:6]);
@@ -11764,10 +11766,17 @@ module arm925t_register_file (
 					.i_rd_addr(i_rd_row[port * 6+:6]),
 					.o_rd_data(bank_c_q)
 				);
+				reg [1:0] read_bank;
 				always @(*) begin
 					if (_sv2v_0)
 						;
-					case (read_bank[port * 2+:2])
+					casez (ram_index[(port * 6) + 5-:3])
+						3'b00z: read_bank = group_owner[(port * 3) * 2+:2];
+						3'b01z: read_bank = group_owner[((port * 3) + 1) * 2+:2];
+						3'b100: read_bank = group_owner[((port * 3) + 2) * 2+:2];
+						default: read_bank = 2'b11;
+					endcase
+					case (read_bank)
 						0: read_value[port * 32+:32] = bank_a_q;
 						1: read_value[port * 32+:32] = bank_b_q;
 						2: read_value[port * 32+:32] = bank_c_q;
