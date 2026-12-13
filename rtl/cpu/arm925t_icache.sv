@@ -393,7 +393,8 @@ u_tlb (
         .o_hit_ok_short (),
         /* verilator lint_on PINCONNECTEMPTY */
         .o_cacheable    (tlb_cacheable),
-        .o_busy         (tlb_busy),
+        .o_busy         (),
+        .o_access_busy  (tlb_busy),
         .o_idle_store_ok(),
         .o_hit_ready    (),
         .o_wb_stb_nxt   (wb_stb[2]),

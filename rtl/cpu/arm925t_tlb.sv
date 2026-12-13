@@ -91,6 +91,7 @@ output  logic            o_cacheable,
 output  logic            o_bufferable,
 output  logic            o_wt,          // ARM925T: write-through page (C=1 B=0).
 output  logic            o_busy,
+output  logic            o_access_busy,
 output logic             o_idle_store_ok,
 output logic             o_hit_ready,
 output  logic            o_hit_ok,      // ARM925T: registered check, independent of walker IDLE.
@@ -595,6 +596,19 @@ always_ff @(posedge i_clk)
         else if (!i_hold) check_stale <= 1'b0;
 
 assign o_busy = fsm_busy || ((check_stale || !walk_go) && walk && i_mmu_en);
+
+// Resolve a request's retry before the fetch stage can cancel it.
+// An outstanding walk always waits. A new walk either starts at an
+// idle cache or waits for permission. During a fill the walk cannot
+// start, but a stale check or a closed walk gate still blocks it.
+// Keep the actual access on the FSM's start, fault and update paths.
+wire walk_permitted = CHECK_WALK || (walk_ok_q1 && walk_ok_q2 && !answered_q);
+assign o_access_busy = fsm_waiting ||
+                       (i_mmu_en && walk && (i_idle || check_stale || !walk_permitted));
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && (i_idle || i_access))
+        assert (o_access_busy == o_busy) else $fatal(1,"Incorrect retry before fetch cancellation");
+// synthesis translate_on
 
 // With the cache idle and translation enabled, a walk blocks the
 // request even if it is stale. A non-walk checks the FSR in IDLE and

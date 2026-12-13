@@ -569,6 +569,7 @@ u_tlb (
         .o_wt           (tlb_wt),
         .o_bufferable   (tlb_bufferable),
         .o_busy         (tlb_busy),
+        .o_access_busy  (),
         .o_idle_store_ok(tlb_idle_store_ok),
         .o_hit_ready    (tlb_hit_ready),
         .o_hit_ok       (tlb_hit_ok),

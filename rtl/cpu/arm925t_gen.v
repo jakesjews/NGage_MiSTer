@@ -5870,6 +5870,7 @@ module arm925t_dcache (
 		.o_wt(tlb_wt),
 		.o_bufferable(tlb_bufferable),
 		.o_busy(tlb_busy),
+		.o_access_busy(),
 		.o_idle_store_ok(tlb_idle_store_ok),
 		.o_hit_ready(tlb_hit_ready),
 		.o_hit_ok(tlb_hit_ok),
@@ -10522,7 +10523,8 @@ module arm925t_icache (
 		.o_hit_ok(tlb_fill_ok),
 		.o_hit_ok_short(),
 		.o_cacheable(tlb_cacheable),
-		.o_busy(tlb_busy),
+		.o_busy(),
+		.o_access_busy(tlb_busy),
 		.o_idle_store_ok(),
 		.o_hit_ready(),
 		.o_wb_stb_nxt(wb_stb[2]),
@@ -13057,6 +13059,7 @@ module arm925t_tlb (
 	o_bufferable,
 	o_wt,
 	o_busy,
+	o_access_busy,
 	o_idle_store_ok,
 	o_hit_ready,
 	o_hit_ok,
@@ -13105,6 +13108,7 @@ module arm925t_tlb (
 	output wire o_bufferable;
 	output wire o_wt;
 	output wire o_busy;
+	output wire o_access_busy;
 	output wire o_idle_store_ok;
 	output wire o_hit_ready;
 	output wire o_hit_ok;
@@ -13658,6 +13662,11 @@ module arm925t_tlb (
 		else if (!i_hold)
 			check_stale <= 1'b0;
 	assign o_busy = fsm_busy || (((check_stale || !walk_go) && walk) && i_mmu_en);
+	wire walk_permitted = CHECK_WALK || ((walk_ok_q1 && walk_ok_q2) && !answered_q);
+	assign o_access_busy = fsm_waiting || ((i_mmu_en && walk) && ((i_idle || check_stale) || !walk_permitted));
+	always @(posedge i_clk)
+		if (!i_reset && (i_idle || i_access))
+			;
 	assign o_idle_store_ok = (i_mmu_en ? o_hit_ready && store_ok : cacheable && !fsm_waiting);
 	always @(posedge i_clk)
 		if (!i_reset && !i_mmu_en)
