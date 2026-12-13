@@ -444,7 +444,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     (* dont_retime *) logic return_valid;
     logic [3:0] d_return_match;
     logic [1:0][31:0] operand_return_data;
-    logic [1:0] forward_load;
     // Normal completion is qualified against the lock installed on its
     // accepting edge. A miss ACK installs a lock, not a usable data word.
     assign return_next_valid=wb_complete&&w.memory&&w.load_writer&&!wb_exception;
@@ -647,15 +646,15 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // Decide those grants without waiting for either redirect. The
     // actual M valid bit below still requires a_valid.
     wire advance_offer=use_skid||(a_a_can_finish&&a_condition_pass);
-    wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
     wire possible_load=use_skid ? skid.load_writer : a_reads_memory;
     wire [1:0] possible_write=use_skid ?
         skid.writes|{1'b0,skid.load_writer} : {a_updates_base,a_writes_result||a_reads_memory};
-    wire advance_m_load=advance_live&&possible_load;
     wire drop_w=done_forward&&((resume_pair&&!quick_forward)||memory_state==ABORT);
-    assign forward_load=wb_flush ? 2'b0 : forward_advance ? {m.load_writer,advance_m_load} :
-        {w.load_writer&&!drop_w,m.load_writer};
     // synthesis translate_off
+    wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
+    wire advance_m_load=advance_live&&possible_load;
+    wire [1:0] forward_load=wb_flush ? 2'b0 : forward_advance ? {m.load_writer,advance_m_load} :
+        {w.load_writer&&!drop_w,m.load_writer};
     wire [1:0] advance_m_write={2{advance_live}}&possible_write;
     always @(posedge i_clk) if (!i_reset) begin
         assert (wb_flush||a_redirect||advance_offer==advance_live)
@@ -1220,7 +1219,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     );
     arm925t_execute u_execute (
         .i_pending(d_pending),.i_admit(backend_ready),.i_load_wait(d_load_wait),
-        .i_load_owner({w.load_writer,m.load_writer}),.i_next_load_owner(forward_load),
+        .i_load_owner({w.load_writer,m.load_writer}),
         .i_load_hit(w_hit_candidate&&i_data_short_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
         .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),
         .i_return_next_tag(w.dest[0]),

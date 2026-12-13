@@ -6,7 +6,7 @@ module execute_tb;
     logic i_valid,i_admit;
     logic [3:0] i_pending;
     logic manual_producers,i_load_hit;
-    logic [1:0] i_load_owner,i_next_load_owner;
+    logic [1:0] i_load_owner;
     logic [1:0][63:0] i_return_select;
     logic [1:0][31:0] i_return_data;
     logic [63:0] normal_return_select;
@@ -245,7 +245,7 @@ module execute_tb;
             end
         end
     end
-    arm925t_execute #(.DIRECT_PORTS(1)) dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_drop_w(1'b0),.i_advance_a_tag('0),.i_advance_skid_tag('0),.i_advance_skid(1'b0),.i_w_load_data(real_value[1][0]),.i_w_alu_data(real_value[1][0]),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_next_load_owner(i_next_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
+    arm925t_execute #(.DIRECT_PORTS(1)) dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_drop_w(1'b0),.i_advance_a_tag('0),.i_advance_skid_tag('0),.i_advance_skid(1'b0),.i_w_load_data(real_value[1][0]),.i_w_alu_data(real_value[1][0]),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
         .i_return_next_tag(normal_return_tag),
         .i_return_ready(|normal_return_select),.i_return_s_match(normal_s_match),.i_load_wait(1'b0),.i_ready(ready_m),.i_mw_tag(real_tag),.i_mw_value(real_value),.i_mw_valid(real_write),
 .o_valid(raw_o_valid),.o_pc(raw_o_pc),.o_instruction(raw_o_instruction),.o_cpsr(raw_o_cpsr),.o_cpsr_next(raw_o_cpsr_next),.o_kind(raw_o_kind),.o_thumb(raw_o_thumb),.o_fault(raw_o_fault),.o_first(raw_o_first),.o_last(raw_o_last),.o_condition_pass(raw_o_condition_pass),.o_dest(raw_o_dest),.o_result(raw_o_result),.o_write(raw_o_write),.o_write_flags(raw_o_write_flags),.o_pc_write(raw_o_pc_write),.o_memory(raw_o_memory),.o_store(raw_o_store),.o_address(raw_o_address),.o_store_data(raw_o_store_data),.o_psr_source(raw_o_psr_source),.o_saved_psr(raw_o_saved_psr),.o_original_base(raw_o_original_base),.o_next_pc(raw_o_next_pc),.o_prediction_target(raw_o_prediction_target),.o_spsr_tag(raw_o_spsr_tag),.o_predicted(raw_o_predicted),.*);
@@ -281,7 +281,7 @@ module execute_tb;
         i_first='0;
         i_last='0;
         i_kind='0;
-        manual_producers=0;i_load_hit=0;i_load_owner=0;i_next_load_owner=0;
+        manual_producers=0;i_load_hit=0;i_load_owner=0;
         i_condition='0;i_pending=0;i_return_select=0;i_return_data=0;
         i_tag='0;
         i_used='0;
@@ -577,22 +577,22 @@ module execute_tb;
         // Two successive loads to one register: the older W hit/return must
         // not release the consumer of the younger M load (firmware startup).
         reset_case();manual_producers=1;i_pending=1;
-        i_mw_valid=4'b0101;i_mw_tag=0;i_load_owner=3;i_next_load_owner=3;i_load_hit=1;
+        i_mw_valid=4'b0101;i_mw_tag=0;i_load_owner=3;i_load_hit=1;
         i_mw_value[1][0]=32'h80006680;i_value[1]=6;send();
         check(!raw_o_valid,"younger M load shadows older W hit");
         i_return_select[0]=64'd1;i_return_data[0]=32'h80006680;tick();i_return_select=0;tick();
         check(!raw_o_valid,"older W return cannot repair younger load operand");
-        i_return_select=0;i_mw_valid=4'b0100;i_next_load_owner=2;
+        i_return_select=0;i_mw_valid=4'b0100;
         // Advance the precomputed token before dropping the manually driven
         // M ownership; real M/W registers and this token move on one edge.
         i_mw_value[1][0]=100;tick();i_load_owner=2;
         #1;check(!raw_o_valid,"W load goes through the operand register");
-        i_next_load_owner=0;i_mw_valid=0;tick();i_load_owner=0;receive();
+        i_mw_valid=0;tick();i_load_owner=0;receive();
         check(o_result[0]==106,"younger load hit supplies late operand");
         // The youngest writer can also be an ALU result. A stale pending
         // bit from an older load must not deadlock its ready replacement.
         reset_case();manual_producers=1;i_pending=1;
-        i_mw_valid=4'b0101;i_mw_tag=0;i_load_owner=2;i_next_load_owner=2;
+        i_mw_valid=4'b0101;i_mw_tag=0;i_load_owner=2;
         i_mw_value[0][0]=100;i_mw_value[1][0]=32'h80006680;i_value[1]=6;send();receive();
         check(o_result[0]==106,"ready M ALU supersedes pending older load");
         // Older exception/restore clears all younger slots and restores flags.

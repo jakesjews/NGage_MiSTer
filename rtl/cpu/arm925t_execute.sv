@@ -47,7 +47,7 @@ module arm925t_execute #(
     input logic i_flags_refresh,
     output logic o_serial_continue,
     input logic [3:0] i_pending,
-    input logic [1:0] i_load_owner,i_next_load_owner,
+    input logic [1:0] i_load_owner,
     input logic i_load_hit,
     // i_load_trust: the cache accepts W's short hit now (not a departing
     // line, not the fill-end clock). i_self_dep: the S record writes a
@@ -159,7 +159,7 @@ module arm925t_execute #(
         logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
     (* dont_retime *) a_t a;
-    (* dont_retime *) logic a_valid,prepared,holding,multiply_accumulate,multiply_product_ready;
+    (* dont_retime *) logic a_valid,prepared,holding;
     (* dont_retime *) logic [3:0] flags;
     // I/F follows executed same-mode MSRs, independently of retirement.
     // Real bank/mode changes remain fenced until the W recovery.
@@ -359,8 +359,12 @@ module arm925t_execute #(
     endfunction
     wire mul_z32=a.ins[21]?zero_sum32(product_saved[31:0],store_a):product[31:0]==0;
     wire mul_z64=a.ins[21]?zero_sum64(product_saved,{left_a,store_a}):product==0;
-    assign product_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&!multiply_product_ready;
-    assign mac_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&multiply_product_ready&&a.ins[21]&&!multiply_accumulate;
+    // Capture both DSP phases at S/A. A two-cycle multiply has a
+    // product slot followed by execution. Accumulation uses the extra
+    // saved product slot. Neither phase depends on the backend grant.
+    (* dont_retime *) logic start_product,save_product;
+    assign product_phase=a_valid&&start_product;
+    assign mac_phase=a_valid&&save_product;
     assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
     assign o_multiply_wait=product_phase||mac_phase;
     // Bcc +0 skips one ARM or Thumb instruction. When the fetch stream
@@ -377,8 +381,12 @@ module arm925t_execute #(
     // the payload. A blocked S, a register shift or an empty decode
     // slot can leave a bubble but never need to preserve that data.
     wire operands_ready=!(|a_w)&&!(|a_block);
-    wire a_ready=operands_ready&&!product_phase&&!mac_phase;
+    wire a_ready=operands_ready&&!start_product&&!save_product;
     (* keep, maxfan = 32 *) wire a_space=!a_valid||(a_ready&&i_ready);
+    always_ff @(posedge i_clk)begin
+        start_product<=a_space&&(i_kind==MUL||i_kind==MULL);
+        save_product<=product_phase&&a.ins[21];
+    end
     // Rn already receives the W word at the S/A edge. On a trusted
     // hit it can enter the address register here. A still uses a
     // registered base, and Rm still waits if it needs a rotation.
@@ -582,7 +590,7 @@ module arm925t_execute #(
     // without the flush, and every reader of it is gated by a valid bit.
     always_ff @(posedge i_clk)begin
         if(i_reset)begin
-            a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+            a_valid<=0;holding<=0;prepared<=0;s_pending<=0;
             o_redirect<=0;o_btb_pc<=0;o_btb_thumb<=0;
             o_btb_update<=0;o_btb_taken<=0;o_btb_hit<=0;o_btb_target<=0;o_btb_state<=0;o_btb_kind<=0;
             flags<=i_cpsr[31:28];interrupt_mask<=i_cpsr[7:6];o_serial_continue<=0;a<=a_t'(0);held<=0;held_amount<=0;held_rot<=0;block_base<=0;
@@ -642,10 +650,7 @@ module arm925t_execute #(
                 o_btb_kind<=a.kind==SUFFIX||(a.kind==BR&&a.ins[24])?2'd1:
                     a.kind==BX&&a.ins[3:0]==14?2'd2:2'd0;
             end
-            if(product_phase)begin
-                multiply_product_ready<=1;
-            end
-            if(mac_phase)begin product_saved<=product;multiply_accumulate<=1;end
+            if(mac_phase)product_saved<=product;
             if(finish)begin
                 a_valid<=0;flags<=next_flags;
                 o_serial_continue<=a.kind==MSR&&!a.ins[22]&&a.ins[16]&&msr_same_mode&&!a.fault;
@@ -659,7 +664,7 @@ module arm925t_execute #(
                     condition_pass&&a.kind==BX&&a.ins[3:0]==14?2'd2:2'd0;
             end
             if(accept)begin
-                a_valid<=!annul;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a_valid<=!annul;holding<=0;prepared<=0;s_pending<=0;
             end
             if(a_space)begin
                 a.short_skip<=i_kind==BR&&!i_fault&&!i_direct&&!i_predicted&&i_instruction[24:0]==0;
@@ -675,10 +680,11 @@ module arm925t_execute #(
                 a.shift_carry<=shift_carry;a.carry_preserve<=carry_preserve;a.rrx<=rrx;a.wb_offset<=i_writeback_offset;
                 a.tag<=i_tag;
                 for(int src=0;src<4;src++)begin
+                    // Only a source with no live match can consume the
+                    // saved wait. M and W test the current load owners
+                    // directly. If the owner leaves before returning the
+                    // word, the held-record update saves that wait.
                     a.pending[src]<=i_used[src]&&!i_early[src]&&s_wait[src];
-                    for(int prod=0;prod<2;prod++)
-                        if(i_used[src]&&!i_early[src]&&i_next_load_owner[prod]&&enter_match[transition][src][prod][0])
-                            a.pending[src]<=1;
                     a.late_used[src]<=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
                     {a.track_m[src],a.track_w[src],a.track_pending[src]}<=enter_track[transition][src];
                     a.take[src]<=enter_pick[transition][src];
@@ -709,7 +715,7 @@ module arm925t_execute #(
             end
             if(o_redirect)begin a_valid<=0;holding<=0;prepared<=0;end
             if(i_flush)begin
-                a_valid<=0;holding<=0;prepared<=0;s_pending<=0;multiply_accumulate<=0;multiply_product_ready<=0;
+                a_valid<=0;holding<=0;prepared<=0;s_pending<=0;
                 o_redirect<=0;o_btb_update<=0;o_serial_continue<=0;
                 flags<=i_cpsr[31:28];interrupt_mask<=i_cpsr[7:6];
             end
