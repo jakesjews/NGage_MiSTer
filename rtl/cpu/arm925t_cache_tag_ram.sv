@@ -28,7 +28,7 @@
 // depending on the cache controller.
 //
 // ARM925T: WAYS ways (1 or 2). Each way is a tag RAM and a data RAM of
-// CACHE_SIZE/WAYS bytes, all read together at the set index of
+// 16 KiB, all read together at the set index of
 // i_address_nxt. The hit (o_cache_hit) and the way of interest
 // (o_cache_way: the way holding i_lookup_address, else the way a fill
 // would take: an invalid way, else the least recently used) are found
@@ -71,12 +71,8 @@ parameter logic ACCEPTED_HIT_UPDATE = 1'b0,
 // the RAM address registers' own edge, not compared after them.
 parameter logic REG_COLLISION = 1'b0,
 parameter logic TRACK_DIRTY = 1'b1, // The instruction cache is read-only.
-parameter logic [31:0] CACHE_SIZE = 32'd1024, // Bytes, all ways together.
 parameter logic [31:0] CACHE_LINE = 32'd16,
 parameter logic [31:0] WAYS       = 32'd2,    // ARM925T: 1 or 2.
-// ARM925T: capacity visible to software's by-index maintenance loops.
-// Larger physical caches visit every set colour for each reported index.
-parameter logic [31:0] INDEX_SIZE = CACHE_SIZE,
 // ARM925T: the sets of a way that share a live flag and a word of the valid
 // RAM (a lane each): a power of two. The flags are read through a
 // multiplexer from the set index before the RAMs' read edge, LINES /
@@ -185,9 +181,11 @@ input logic                               i_wb_ack
 `include "arm925t_localparams.svh"
 
 // ARM925T: lines of a way (sets), lines of all ways, and their widths.
-localparam [31:0] LINES     = CACHE_SIZE / WAYS / CACHE_LINE;
-localparam [31:0] LINES_ALL = CACHE_SIZE / CACHE_LINE;
-localparam [31:0] INDEX_LINES = INDEX_SIZE / WAYS / CACHE_LINE;
+localparam [31:0] LINES     = `ARM925T_CACHE_BYTES / WAYS / CACHE_LINE;
+localparam [31:0] LINES_ALL = `ARM925T_CACHE_BYTES / CACHE_LINE;
+// CP15 reports 256 D-cache sets per way. For each index visit the
+// four physical sets with matching address bits [11:4].
+localparam [31:0] INDEX_LINES = TRACK_DIRTY ? 32'd256 : LINES;
 localparam [31:0] INDEX_MASK = INDEX_LINES - 32'd1;
 localparam [31:0] SET_W     = $clog2(LINES);
 localparam [31:0] WAY_W     = WAYS > 1 ? $clog2(WAYS) : 32'd1;
@@ -979,7 +977,7 @@ begin:blk1
                         rd_flat_nxt         = flat ( i_line_way, i_line_addr[`ARM925T_VA__CACHE_INDEX] );
                         // By-VA names an actual line. By-index names a
                         // reported set: start with its first physical colour.
-                        if (!i_line_va && INDEX_SIZE < CACHE_SIZE)
+                        if (!i_line_va && INDEX_LINES < LINES)
                                 rd_flat_nxt = flat (i_line_way,
                                     i_line_addr[`ARM925T_VA__CACHE_INDEX] & INDEX_MASK[SET_W-1:0]);
                         line_mode_nxt       = 1'd1;
@@ -1035,7 +1033,7 @@ begin:blk1
                 // Its index loop must clean/invalidate added sets too.
                 // Reuse the maintenance read/write pipeline, preserving the
                 // selected way and low set bits. No live hit-path logic.
-                if (!i_line_va && INDEX_SIZE < CACHE_SIZE &&
+                if (!i_line_va && INDEX_LINES < LINES &&
                     (rd_flat_ff & FLAT_W'(LINES - INDEX_LINES)) != FLAT_W'(LINES - INDEX_LINES))
                 begin
                         rd_flat_nxt   = rd_flat_ff + FLAT_W'(INDEX_LINES);

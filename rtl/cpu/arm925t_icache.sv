@@ -26,7 +26,6 @@
 
 module arm925t_icache #( // INSTRUCTION CACHE
 
-parameter [31:0] CACHE_SIZE             = 32'd16384,
 parameter [31:0] SPAGE_TLB_ENTRIES      = 32'd256,
 parameter [31:0] SPAGE_TLB_WAYS         = 32'd2,   // ARM925T: ways of the small-page TLB (arm925t_tlb).
 parameter [31:0] LPAGE_TLB_ENTRIES      = 32'd32,
@@ -164,7 +163,7 @@ assign wb_cti[2] = CTI_EOB;
 assign unused = |{wb_err[1]};
 
 // Basic cache FSM - serves as manager 0.
-arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
+arm925t_icache_fsm #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
         .i_clk                  (i_clk),
         .i_reset                (i_reset),
         .i_address              (i_address),
@@ -247,7 +246,7 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
 // index can be recovered by XORing the same bits again. Only the
 // read-only cache uses this permutation. The TLB, fill comparison and
 // bus still see the unmodified virtual or physical address.
-localparam integer TAG_LSB = $clog2(CACHE_SIZE / WAYS);
+localparam integer TAG_LSB = $clog2(`ARM925T_CACHE_BYTES / WAYS);
 localparam integer OFFSET = $clog2(CACHE_LINE);
 localparam integer MIX = TAG_LSB - OFFSET < 4 ? TAG_LSB - OFFSET : 4;
 function automatic logic [31:0] cache_index(input logic [31:0] va);
@@ -264,7 +263,7 @@ always @(posedge i_clk) if (!i_reset && idle && !i_wr)
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
-arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0),
+arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0),
                    .VALID_GROUP(32'd16), .REG_COLLISION(1'b1)) u_cache_tag_ram     (
         .i_clk                  (i_clk),
         .i_accepted_hit         (1'b0),

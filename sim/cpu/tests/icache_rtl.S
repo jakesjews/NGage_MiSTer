@@ -1,8 +1,8 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
 @ The two-way instruction cache. Rewrite code in RAM behind the cache.
 @ A hit still runs the old code, a miss sees the new one. Three lines
-@ 256 KiB apart have the same set after folding the tag, for either
-@ 8 KiB or 16 KiB ways. Check LRU and whole-cache invalidation, then
+@ 256 KiB apart have the same set after folding the tag into the
+@ 16 KiB ways. Check LRU and whole-cache invalidation, then
 @ exercise three tags whose low bits place them in different sets.
 @@ qemu: no
 	.include "test.inc"

@@ -27,12 +27,7 @@
 // clk_sys is 104 MHz, 4 x 26 MHz, the phone's reference: the MCU, flash,
 // timer and MMC clocks divide from it exactly.
 
-module emu #(
-	// the CPU's cache sizes in bytes: 32 KB each (rtl/cpu/arm925t.sv).
-	// Parameters for tests with other sizes only.
-	parameter int ICACHE_SIZE = 32768,
-	parameter int DCACHE_SIZE = 32768
-) (
+module emu (
 	`include "sys/emu_ports.vh"
 );
 
@@ -747,7 +742,7 @@ wire  [3:0] cpu_dbg_dcache;   // load fills, store fills, write-backs, uncached 
 wire [31:0] tr_d_va, tr_d_wdata, tr_d_rdata;
 wire  [3:0] tr_d_sel;
 
-arm925t #(.ICACHE_SIZE(ICACHE_SIZE), .DCACHE_SIZE(DCACHE_SIZE)) arm925t
+arm925t arm925t
 (
 	.clk(clk_sys),
 	.reset(cpu_reset),

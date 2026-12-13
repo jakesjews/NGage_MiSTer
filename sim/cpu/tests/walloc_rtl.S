@@ -2,7 +2,7 @@
 @ Count real arm925t debug events. A cold 16-byte-per-iteration store
 @ stream allocates 64 lines, then explicit cleaning writes back 64 lines.
 @ Also check read allocation, warm stores, dirty eviction, targeted clean,
-@ invalidate-only, WT bypass and uncached events. Works at 8/16 KB, two ways.
+@ invalidate-only, WT bypass and uncached events.
 @@ qemu: no
 	.include "test.inc"
 	.include "mmu.inc"

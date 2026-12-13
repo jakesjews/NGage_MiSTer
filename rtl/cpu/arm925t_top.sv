@@ -66,7 +66,6 @@ parameter logic [31:0] DATA_LPAGE_TLB_ENTRIES   =  32'd32,    // Large page TLB 
 parameter logic [31:0] DATA_SPAGE_TLB_ENTRIES   =  32'd256,   // Small page TLB entries.
 parameter logic [31:0] DATA_SPAGE_TLB_WAYS      =  32'd2,     // ARM925T: small page TLB ways, each of that many entries.
 parameter logic [31:0] DATA_FPAGE_TLB_ENTRIES   =  32'd64,   // Tiny page TLB entries.
-parameter logic [31:0] DATA_CACHE_SIZE          =  32'd8192, // Cache size in bytes.
 parameter logic [31:0] DATA_CACHE_LINE          =  32'd16,   // Cache line size in bytes.
 parameter logic [31:0] DATA_CACHE_WAYS          =  32'd2,    // ARM925T: 1 or 2.
 
@@ -78,15 +77,13 @@ parameter logic [31:0] CODE_LPAGE_TLB_ENTRIES   =  32'd32,    // Large page TLB 
 parameter logic [31:0] CODE_SPAGE_TLB_ENTRIES   =  32'd256,   // Small page TLB entries.
 parameter logic [31:0] CODE_SPAGE_TLB_WAYS      =  32'd2,     // ARM925T: small page TLB ways.
 parameter logic [31:0] CODE_FPAGE_TLB_ENTRIES   =  32'd64,   // Fine page TLB entries.
-parameter logic [31:0] CODE_CACHE_SIZE          =  32'd16384, // Cache size in bytes.
 parameter logic [31:0] CODE_CACHE_LINE          =  32'd16,   // Ccahe line size in bytes.
 parameter logic [31:0] CODE_CACHE_WAYS          =  32'd2,    // ARM925T: 1 or 2.
 
 // ----------------------------------
 // ARM925T identification; see docs/CPU.md.
 // ----------------------------------
-parameter logic [31:0] CP15_ID      = 32'h54029252,  // c0 main ID (TI config O = 0).
-parameter logic [31:0] CP15_CTYPE   = 32'h05109149  // c0 cache type (0: made from the cache parameters).
+parameter logic [31:0] CP15_ID      = 32'h54029252  // c0 main ID (TI config O = 0).
 
 )(
         // --------------------------------------
@@ -272,14 +269,8 @@ arm925t_core #(
         .RAS_DEPTH(RAS_DEPTH),
         .RESET_VECTOR(RESET_VECTOR),
         .CPSR_INIT(CPSR_INIT),
-        .DATA_CACHE_SIZE(DATA_CACHE_SIZE),
-        .DATA_CACHE_LINE(DATA_CACHE_LINE),
-        .DATA_CACHE_WAYS(DATA_CACHE_WAYS),
-        .CODE_CACHE_SIZE(CODE_CACHE_SIZE),
-        .CODE_CACHE_LINE(CODE_CACHE_LINE),
         .CPSR_MODE(ARM925T_CPSR_MODE),
-        .CP15_ID(CP15_ID),
-        .CP15_CTYPE(CP15_CTYPE)
+        .CP15_ID(CP15_ID)
 ) u_core
 (
 // ARM925T: debug trace taps.
@@ -467,7 +458,6 @@ arm925t_core #(
 
 
 arm925t_dcache #(
-        .CACHE_SIZE(DATA_CACHE_SIZE),
         .SPAGE_TLB_ENTRIES(DATA_SPAGE_TLB_ENTRIES),
         .SPAGE_TLB_WAYS(DATA_SPAGE_TLB_WAYS),
         .LPAGE_TLB_ENTRIES(DATA_LPAGE_TLB_ENTRIES),
@@ -570,7 +560,6 @@ u_data_cache (
 );
 
 arm925t_icache #(
-.CACHE_SIZE(CODE_CACHE_SIZE),
 .SPAGE_TLB_ENTRIES(CODE_SPAGE_TLB_ENTRIES),
 .SPAGE_TLB_WAYS(CODE_SPAGE_TLB_WAYS),
 .LPAGE_TLB_ENTRIES(CODE_LPAGE_TLB_ENTRIES),

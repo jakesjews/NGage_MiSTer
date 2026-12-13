@@ -65,7 +65,7 @@ tb = '''`include "arm925t_defines.svh"
 module test #(parameter CFG=0, parameter VG=16)(output logic done);
 localparam WAYS=2;
 localparam CACHE_LINE=16;
-localparam CACHE_SIZE=32768;
+localparam CACHE_SIZE=`ARM925T_CACHE_BYTES;
 localparam SET_W=$clog2(CACHE_SIZE/WAYS/CACHE_LINE);
 localparam VG_W=$clog2(VG);
 ''' + decl + f'''
@@ -73,9 +73,9 @@ gold_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.SMALL_SIZE(CACHE_SIZE)
     .TRACK_DIRTY(CFG==0),.REG_COLLISION(CFG==0),.ACCEPTED_HIT_UPDATE(CFG==0),
     .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE)) gold (.i_small(1'b0),
 {con('ref')});
-arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),
+arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_LINE(CACHE_LINE),
     .TRACK_DIRTY(CFG==0),.REG_COLLISION(1'b1),.ACCEPTED_HIT_UPDATE(CFG==0),
-    .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE),.VALID_GROUP(VG)) dut (
+    .VALID_GROUP(VG)) dut (
 {con('dut')});
 integer rng=32'h0d0e+CFG*16+VG,cycle;
 integer hits=0,held=0,cleans=0,clears=0,lines=0,hum=0,collisions=0,high=0,revived=0,stale=0,beside=0,disabled=0;

@@ -360,9 +360,9 @@ prepare_k:
 	streq	r7, [r6, #0x3C]
 	streq	r7, [r6, #0x40]
 1:	cmp	r1, #3
-	addeq	r0, r12, #0x2000	@ the other way of the PC/SPSR line's set
+	addeq	r0, r12, #0x4000	@ the other way of the PC/SPSR line's set
 	ldreq	r0, [r0]
-	add	r4, r12, #0x4000	@ the evictor (same set)
+	add	r4, r12, #0x8000	@ the evictor (same set)
 	ldr	r0, =TPTR
 	ldr	r0, [r0]
 	mov	r3, #0

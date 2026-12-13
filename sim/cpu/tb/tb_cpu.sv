@@ -6,12 +6,7 @@
 // commits at the next rising edge, and the register file and CPSR as they
 // are; main.cpp turns them into a retirement trace. They work on both the
 // generated netlist (rtl/cpu/arm925t_gen.v) and the SystemVerilog sources.
-module tb_cpu #(
-	// the caches' sizes, as arm925t's (tests with other sizes:
-	// -GICACHE_SIZE=16384 -GDCACHE_SIZE=8192 builds the phone's)
-	parameter int ICACHE_SIZE = 32768,
-	parameter int DCACHE_SIZE = 32768
-) (
+module tb_cpu (
     input  logic          clk,
 	input  logic          reset,
 	input  logic          irq,
@@ -112,14 +107,9 @@ module tb_cpu #(
 	output logic [3:0]    p_mult_state
 );
 
-	// Apart from the cache sizes the CPU has one configuration
-	// (rtl/cpu/arm925t.sv, constants there); the bench's checks use these
-	// of its values.
-	localparam int DCACHE_WAYS    = 2;
-	localparam int CACHE_LINE     = 16;
+	localparam int CACHE_LINE = 16;
 
-
-	arm925t #(.ICACHE_SIZE(ICACHE_SIZE), .DCACHE_SIZE(DCACHE_SIZE)) dut (
+	arm925t dut (
 		.clk       (clk),
 		.reset     (reset),
 		.irq       (irq),
@@ -324,7 +314,7 @@ module tb_cpu #(
 	`define DT dut.u_top.u_data_cache.u_cache_tag_ram
 	`define TC dut.u_top.u_data_cache.u_tlb.u_tlb_check
 	localparam int DLINE_W = $clog2(CACHE_LINE);
-	localparam int DSET_W = $clog2(DCACHE_SIZE / DCACHE_WAYS / CACHE_LINE);
+	localparam int DSET_W = 10; // 1024 sets per way
 	// The lock decision runs in parallel with the victim and store decisions.
 	// Check the actual clean/fill dispatch independently of that logic.
 	assert property (@(posedge clk) disable iff (reset)

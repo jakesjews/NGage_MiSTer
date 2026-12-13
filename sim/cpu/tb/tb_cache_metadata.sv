@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 `include "arm925t_defines.svh"
-module tb_cache_metadata #(
-    parameter integer CACHE_SIZE = 8192
-);
+module tb_cache_metadata;
+    localparam integer CACHE_SIZE = `ARM925T_CACHE_BYTES;
     localparam integer CACHE_LINE = 16, WAYS = 2;
     localparam integer SETS = CACHE_SIZE / WAYS / CACHE_LINE;
     localparam integer WAY_BYTES = CACHE_SIZE / WAYS;
@@ -23,8 +22,8 @@ module tb_cache_metadata #(
     logic [31:0] bus_addr, bus_data;
     logic [2:0] bus_cti;
     int beats=0;
-    arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS),
-        .ACCEPTED_HIT_UPDATE(1'b1)) dut (
+    arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS),
+        .VALID_GROUP(16), .REG_COLLISION(1'b1), .ACCEPTED_HIT_UPDATE(1'b1)) dut (
         .i_clk(clk), .i_reset(reset), .i_hold(hold), .i_cache_en(enabled),
         .i_address_nxt(next_address), .i_address(address), .i_lookup_address(lookup),
         .i_access(access_en), .i_idle(idle), .i_accepted_hit(accepted),

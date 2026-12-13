@@ -103,15 +103,12 @@ needs looking at again under the original NOS before it is worked on.
 - [ ] **Benchmark runs**: all nine SPMark04 tests once from a fresh C: for
   each candidate core (no second run of the 3D set, no file checks).
 
-## Speed fidelity (the core is faster than the phone here)
+## Performance on hardware
 
-- [ ] The core is faster than any phone by design since 2026-12-07: the
-  caches are 32 KB each and nothing else (SPMark04's 3D Game 9.69
-  against the phone's 8.05 fps, PolyCount 37.5 against 27.5, as the
-  menu's "CPU caches: 32 KB" measured it before the option went). The
-  aims are to meet timing at 104 MHz and to be fast; the phone's pace is
-  not pursued, and the entries of this section are a record of where
-  the two differ.
+- [ ] Keep one 104 MHz build that meets timing at all corners and keeps
+  up with the phone in applications and games. Both caches are fixed at
+  32 KiB. Compare the same RBF against the phone using SPMark04 and
+  QDProbe. Check the ported QDBench workloads and gameplay on MiSTer.
 - [x] **The phone's own figures** (2026-11-30): QDProbe ran on a real QD
   and on the released core. Table in docs/CPU.md (Differences from a real
   ARM925T), all of it in the log entry of that day; the entries below

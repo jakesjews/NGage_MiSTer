@@ -28,7 +28,6 @@
 `include "arm925t_defines.svh"
 
 module arm925t_icache_fsm   #(
-        parameter logic [31:0] CACHE_SIZE    = 32'd16384,  // Bytes.
         parameter logic [31:0] CACHE_LINE    = 32'd16,
         parameter logic [31:0] WAYS          = 32'd2      // ARM925T: ways (arm925t_cache_tag_ram).
 )
@@ -249,7 +248,7 @@ wire [31:LINE_BIT] fill_line = state_ff == IDLE ? i_address[31:LINE_BIT] : addre
 // the current line on the usual edge. On a retry issue the held
 // miss immediately, so the new burst overlaps refetching the PC.
 // Every request still follows the ordinary TLB and permission tests.
-localparam integer SET_TOP = $clog2(CACHE_SIZE / WAYS);
+localparam integer SET_TOP = $clog2(`ARM925T_CACHE_BYTES / WAYS);
 // The same tag folds the same bits into both set numbers, so
 // installing the old line cannot turn this miss into a hit.
 logic held_miss;

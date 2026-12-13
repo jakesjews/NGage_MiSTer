@@ -24,18 +24,15 @@ clocks before and after the fix. Keep the speculative instruction walk
 guard and the `arm9_itlb_spec_rtl` regression.
 
 The bench runs the core's cache RTL and checks that the MMU and both
-caches are enabled. It uses synthetic memory waits. The release defaults
-are 32 KiB for instructions and 32 KiB for data, even though CP15 reports
-the phone's 16 KiB and 8 KiB. Changing `--profile` only changes waits.
+caches are enabled. It uses synthetic memory waits. Both the board and
+the bench have 32 KiB each for instructions and data. CP15 reports the
+phone's 16 KiB and 8 KiB. Changing `--profile` only changes waits.
 
 In the [historical December 12 baseline](../../../docs/PROGRESS-LOG.md#application-code-in-simulation),
 13 of 15 workloads had zero line fills in all five measured windows at
 both wait settings. Check `rows[].windows[].lines` after the two warmups.
-At `2:9`, `matrix4` took 18,212 clocks with zero fills. Changing only the
-`arm925t` instance in `tb.v` to `.ICACHE_SIZE(16384)` and `.DCACHE_SIZE(8192)`
-raised that to 35,875 clocks and 694 fills per window. Both are simulations.
-Use matching cache sizes for CPU comparisons and board runs for claims
-about game speed or performance relative to the phone.
+At `2:9`, `matrix4` took 18,212 clocks with zero fills. This says little
+about speed in a game. Use board runs for performance comparisons.
 
 ## Run
 

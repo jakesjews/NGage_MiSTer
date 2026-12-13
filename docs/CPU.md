@@ -30,8 +30,7 @@ ARM925T, how it is tested, and the FPGA numbers.
 ## Files
 
 - `rtl/cpu/arm925t.sv`: the top, which the rest of the core instantiates.
-  It holds the core's configuration: constants and the two cache sizes,
-  its only parameters.
+  Its configuration is fixed.
 - `rtl/cpu/arm925t_top.sv`: the pipeline, the two caches with their MMUs,
   the interrupt synchroniser and the bus merger.
 - `arm925t_core.sv` with `arm925t_fetch`, `arm925t_front_decode`,
@@ -59,10 +58,8 @@ ARM925T, how it is tested, and the FPGA numbers.
   `FREE_SELECT` or `REG_DONE` in comments and in docs/PROGRESS-LOG.md
   label parts of the design; the head of the file that holds a part says
   what it is.
-- Nothing in the sources exists only for simulation: no behavioural RAMs,
-  no reference models, no assertions (two checks of the cache parameters'
-  ranges are all that is left). The RAMs are Altera's megafunctions,
-  which the benches model (`sim/stubs`), and the checks are the benches'.
+- The RAMs are Altera megafunctions. The benches model them in
+  `sim/stubs`. Assertions check cache geometry and bus ownership.
 - `rtl/cpu/arm925t_gen.v`: the Verilog-2005 netlist Quartus compiles,
   made by `tools/gen_cpu.sh` (sv2v, plus the Quartus fix described in
   the script). `make cpu-gen` regenerates it and
@@ -78,30 +75,17 @@ ARM925T, how it is tested, and the FPGA numbers.
 `arm925t` has one clock, a synchronous active-high reset, two interrupt
 inputs and one memory bus master.
 
-Configuration. `arm925t` has two parameters, the cache sizes in bytes
-(`ICACHE_SIZE`, `DCACHE_SIZE`, 32 KB each; `emu` in `NGage.sv` and the CPU
-bench pass them on), kept for tests with other sizes: a bench takes
-`VEXTRA=-GDCACHE_SIZE=16384`, a Quartus build a changed default in
-`NGage.sv`. It has no settings. Everything else is one configuration,
-constants in `arm925t.sv`, so that no build and no test runs with another:
+The CPU has one configuration for all builds and tests.
 
 - The reset value of control bit V, the ARM925T's HIVECS pin, is 0
   (vectors and reset address at 0; the N-Gage boots from CS0 at 0).
-- The caches are 2-way with 16-byte lines and 32 KB each, 1024 sets a
-  way, where the phone's are 16 KB for instructions and 8 KB for data.
-  Since 2026-12-07 that is the one geometry: the core is built to meet
-  its timing and to be fast, not to keep the phone's pace. They were
-  32 KB each from 2026-11-09 to NGage_20261114 too, the phone's sizes
-  from 2026-11-16, and from 2026-11-27 to 2026-12-07 either by a menu
-  option ("CPU caches") that made the 32 KB cache behave as the smaller
-  one: a mask on every set index and on the tag compare, which is gone
-  with it.
-- The cache type register reports the phone's 16 KB and 8 KB all the
-  same; an operation by index then visits the four sets of the D-cache
-  that share the reported index. The caches are VIVT and rely on the firmware's
-  alias and DMA maintenance, as the phone's do; the
-  [capacity analysis](consults/2026-10-23-codex-dcache-report.md) of
-  2026-10-23 has what a larger D-cache would cost and need.
+- Both caches hold 32 KiB with 1024 sets, two ways and 16-byte lines.
+  The RTL and benches use the same capacity in `arm925t_defines.svh`.
+- CP15 reports the phone's 16 KiB I-cache and 8 KiB D-cache so that
+  firmware uses its usual maintenance loops. An indexed operation visits
+  all four D-cache sets that share bits [11:4]. An operation by virtual
+  address uses the full set index [13:4]. Both caches are VIVT and rely
+  on the firmware's alias and DMA maintenance.
 - The small-page TLBs have two ways of 256 entries; the section, large-page
   and tiny-page buffers are 64, 32 and 64 entries, one way.
 
@@ -610,7 +594,7 @@ here; `make -C sim/cpu all` runs them on the Verilator machine instead
 (`remote`), runs QEMU (`qemu`) and compares (`diff`). `make -C sim/cpu
 units` runs the unit benches of the pipeline's parts and the proofs: the
 D-cache's lock summary, the cache metadata against its last reviewed
-form, the 32 KB cache told to be the phone's against the phone's, and
+form at 32 KiB, and
 the checks of the timing changes of 2026-12-02 below.
 Results land in `sim/cpu/build/`.
 
@@ -622,8 +606,7 @@ before the change, read from git at 631b6a0, in every clock:
   of sixteen, eight and four sets, its dirty writes in their new order
   and the RAMs' write enables, against the unit before: every output and
   the registered metadata, the D-cache's and the I-cache's configurations,
-  each as the phone's cache and at 32 KB, 600,000 clocks of random
-  requests a pair with resets in the run.
+  each at 32 KiB for 600,000 clocks of random requests including resets.
 - `fetch_queue_miter.py` and `return_stack_miter.py` compare fetch and
   prediction with the earlier designs for three million clocks each.
   The fetch check compares every queue slot, the head, the pointers
@@ -646,16 +629,9 @@ them). `sim/harness/mdi_miter.py` (`make -C sim mdi-miter`) does the same
 for `upp_mdi`'s running flag, and the peripheral bench asserts the flag
 against the control word in every clock.
 
-Every test and bench runs the CPU in the core's configuration: the
-modules' own defaults, with nothing overridden. The two cache-size
-parameters are for trials on a build or a bench run of their own
-(`VEXTRA`), not for tests.
-
-The cache unit without the size setting (removed 2026-12-07) is held to
-the reviewed unit with it, built without a smaller cache, by
-`sim/cpu/units/valid_group_miter.py`: every output and the registered
-metadata in every clock of 600,000 of random requests, for the D-cache's
-and the I-cache's configurations.
+Every build and test uses two 32 KiB caches. The reference RTL used by
+the cache tests is also fixed at 32 KiB per cache. The D-cache checks
+keep the 256 firmware-visible indices per way.
 
 ### Bench
 
@@ -683,7 +659,7 @@ check the exact stall and forwarding behaviour of short sequences.
 At `0:3` and `2:9` they also exercise variable memory latency.
 `arm9_texel` records every pixel on two passes for comparison with QEMU.
 
-The default simulated caches hold 32 KiB each. Warm loops and synthetic
+The simulated caches hold 32 KiB each. Warm loops and synthetic
 bus waits can mask or exaggerate a change in game performance. Run the
 [ported kernels](../tools/phonebench/build.sh) on MiSTer with QDBench.
 Use the same app on the QD for a phone comparison. Check
@@ -734,7 +710,9 @@ on hardware. Use Quartus reports for setup and hold slack.
   rewritten behind the buffer, and sequential code across a 4 KB page end
   into a page mapped elsewhere (poison at the contiguous address) and up to
   an unmapped page. Exact results, loose cycle shape.
-- `cache`, `cache_rtl`: 64 KB through the 8 KB D-cache (evictions and
+- `dcsize_rtl` checks both ways of all four D-cache sets behind a single
+  firmware index, including clean, invalidate and the kernel’s index sweep.
+- `cache`, `cache_rtl`: 64 KiB through the 32 KiB D-cache (evictions and
   write-backs), bytes and halfwords in cached lines, loads of every size
   and unaligned loads that miss, LDM/STM across lines,
   clean and flush by VA and by index with uncached aliases, write-through
@@ -946,10 +924,9 @@ The goal is ARM9TDMI cycle counts at 104 MHz, without changing behaviour.
    ARM9TDMI time. Where the pipeline is faster it waits; where it is
    slower (mispredicted branches) the debt is paid back later. The
    peripherals see accesses at times close to the real phone's.
-3. Real cache geometry: done, both caches 2-way with LRU, so that hit
-   rates (and so the time between bus accesses) match and the index
-   operations address real ways. Still unlike the part: a cache turned off loses its contents (a
-   store miss no longer allocates when W is set, see above).
+3. The core uses the phone's two-way LRU policy. The 32 KiB caches
+   can keep more code and data resident than the phone. CP15 still
+   reports the phone's geometry. Disabling a cache discards its contents.
 4. Measure with QDProbe against the phone's result
    (`tools/phoneprobe/results`) and against known firmware timing loops
    (the boot's delay loops, the kernel's tick calibration), then tune.

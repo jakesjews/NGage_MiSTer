@@ -32,16 +32,9 @@ module arm925t_cp15
 #(
 
         parameter logic [31:0] PHY_REGS          = 32'd40,
-        parameter logic [31:0] CODE_CACHE_LINE   = 32'd16,
-        parameter logic [31:0] DATA_CACHE_LINE   = 32'd16,
-        parameter logic [31:0] CODE_CACHE_SIZE   = 32'd16384,
-        parameter logic [31:0] DATA_CACHE_SIZE   = 32'd8192,
-        parameter logic [31:0] DATA_CACHE_WAYS   = 32'd2,     // ARM925T: 1 or 2 (arm925t_cache_tag_ram).
-
         // ARM925T options (see arm925t_top). The TI925T register set is
         // described in research/arm925t/CP15.md and docs/CPU.md.
         parameter logic [31:0] CP15_ID           = 32'h54029252,
-        parameter logic [31:0] CP15_CTYPE        = 32'h05109149,
 
         localparam type t_cp_instruction =
                         struct packed   {
@@ -210,19 +203,6 @@ logic [31:0] ti_rd_data;  // MRC result
 logic [2:0]  cp_op1;      // opcode_1 of the current instruction
 logic        line_both;   // ARM925T: index op on both "ways" (TI config C = 0)
 
-// ARM925T: line address for an index operand (the set); with one way the
-// operand's way w selects one of the two lines that stand in for a set.
-function automatic [31:0] index_line ( input [31:0] d, input logic w );
-        logic [31:0] a;
-        a = '0;
-        a[DLINE_LO +: DSET_W] = d[DLINE_LO +: DSET_W];
-        if ( DATA_CACHE_WAYS == 1 )
-        begin
-                a[DLINE_LO + DSET_W] = w;
-        end
-        return a;
-endfunction
-
 // ---------------------------------------------
 // Localparams
 // ---------------------------------------------
@@ -244,12 +224,6 @@ localparam [3:0] WFI                  = 12; // ARM925T: wait for interrupt.
 localparam [3:0] LINE_D               = 13; // ARM925T: single-line D-cache operation.
 localparam [3:0] LINE_GAP             = 14; // ARM925T: between the two ways' lines.
 
-// ARM925T: index operands (TI format: way in bit 31, set from bit
-// log2(line) up, the part's 256 sets of two ways). With two ways the way
-// goes out as o_dcache_line_way; with one, into the line index.
-localparam [31:0] DLINE_LO = $clog2(DATA_CACHE_LINE);
-localparam [31:0] DSET_W   = $clog2(DATA_CACHE_SIZE / 2 / DATA_CACHE_LINE);
-
 // Register numbers.
 localparam [3:0] FSR_REG              = 5;
 localparam [3:0] FAR_REG              = 6;
@@ -268,78 +242,9 @@ localparam [6:0] CASE_FLUSH_ID_TLB         = 7'b00?_0111;
 localparam [6:0] CASE_FLUSH_I_TLB          = 7'b00?_0101;
 localparam [6:0] CASE_FLUSH_D_TLB          = 7'b00?_0110;
 
-logic [1:0][11:0] xCACHE_TYPE_WORD;
-logic [31:0]      CACHE_TYPE_WORD ; // Provides cache info.
-logic [31:0]      CTYPE_BUILT;      // ARM925T: built from the cache parameters.
-
-assign xCACHE_TYPE_WORD[0][1:0]  = CODE_CACHE_LINE == 16 ? 2'd1 :
-                                   CODE_CACHE_LINE == 32 ? 2'd2 : 2'd3;
-
-assign xCACHE_TYPE_WORD[0][2]    = 1'd0;
-
-assign xCACHE_TYPE_WORD[0][5:3]  = '0;
-
-always_comb
-begin
-        case(CODE_CACHE_SIZE)
-        512  : xCACHE_TYPE_WORD[0][8:6] = 3'd0;
-        1024 : xCACHE_TYPE_WORD[0][8:6] = 3'd1;
-        2048 : xCACHE_TYPE_WORD[0][8:6] = 3'd2;
-        4096 : xCACHE_TYPE_WORD[0][8:6] = 3'd3;
-        8192 : xCACHE_TYPE_WORD[0][8:6] = 3'd4;
-        16384: xCACHE_TYPE_WORD[0][8:6] = 3'd5;
-        32768: xCACHE_TYPE_WORD[0][8:6] = 3'd6;
-        65536: xCACHE_TYPE_WORD[0][8:6] = 3'd7;
-        default:
-        begin
-                // Cannot happen - assign X to OPTIMIZE. OK to do for FPGA synth.
-                xCACHE_TYPE_WORD[0][8:6] = {3{1'dx}};
-                $fatal(2, "Code cache size not in range.");
-        end
-        endcase
-end
-
-assign xCACHE_TYPE_WORD[0][11:9] = '0;
-
-assign xCACHE_TYPE_WORD[1][1:0]  = DATA_CACHE_LINE == 16 ? 2'd1 :
-                                   DATA_CACHE_LINE == 32 ? 2'd2 : 2'd3;
-
-assign xCACHE_TYPE_WORD[1][2]    = 1'd0;
-
-assign xCACHE_TYPE_WORD[1][5:3]  = '0;
-
-always_comb
-begin
-        case(DATA_CACHE_SIZE)
-        512  : xCACHE_TYPE_WORD[1][8:6] = 3'd0;
-        1024 : xCACHE_TYPE_WORD[1][8:6] = 3'd1;
-        2048 : xCACHE_TYPE_WORD[1][8:6] = 3'd2;
-        4096 : xCACHE_TYPE_WORD[1][8:6] = 3'd3;
-        8192 : xCACHE_TYPE_WORD[1][8:6] = 3'd4;
-        16384: xCACHE_TYPE_WORD[1][8:6] = 3'd5;
-        32768: xCACHE_TYPE_WORD[1][8:6] = 3'd6;
-        65536: xCACHE_TYPE_WORD[1][8:6] = 3'd7;
-        default:
-        begin
-                // Cannot happen - assign X to OPTIMIZE. OK to do for FPGA synth.
-                xCACHE_TYPE_WORD[1][8:6] = {3{1'dx}};
-                $fatal(2, "Data cache size not in range.");
-        end
-        endcase
-end
-
-assign xCACHE_TYPE_WORD[1][11:9] = '0;
-
-////////////////////////////////////////////////////////////////////////////
-
-// Build the CACHE_TYPE word.
-assign CTYPE_BUILT[23:0]         = xCACHE_TYPE_WORD;
-assign CTYPE_BUILT[24]           = 1'd1;     // S = 1, split cache.
-assign CTYPE_BUILT[31:25]        = 7'h1;     // Block replacement policy = 0x1.
-
-// ARM925T: CP15_CTYPE, when given, is reported instead (the ARM925T's
-// 0x05109149: 2-way, 16-byte lines, 16 KB I, 8 KB D).
-assign CACHE_TYPE_WORD           = CP15_CTYPE != 32'd0 ? CP15_CTYPE : CTYPE_BUILT;
+// The firmware reads the TI925T cache type (16 KiB I, 8 KiB D).
+// The physical arrays each hold 32 KiB.
+localparam logic [31:0] CACHE_TYPE_WORD = 32'h05109149;
 
 assign cp_op1 = i_cp_word[23:21];
 
@@ -685,11 +590,11 @@ begin
                                         o_dcache_line_op   <= { i_cp_word.ARM925T_CRM[2],     // 0110, 1110: flush
                                                                 i_cp_word.ARM925T_CRM[3] };   // 1010, 1110: clean
                                         o_dcache_line_va   <= i_cp_word.ARM925T_OPCODE_2[0];
+                                        // TI index operands select the way in bit 31. The
+                                        // tag RAM walks all four sets sharing bits [11:4].
                                         o_dcache_line_addr <= i_cp_word.ARM925T_OPCODE_2[0] ? i_reg_rd_data :
-                                                              index_line ( i_reg_rd_data,
-                                                                           ti_config[2] ? i_reg_rd_data[31] : 1'd0 );
-                                        o_dcache_line_way  <= DATA_CACHE_WAYS == 1 ? 1'd0 :
-                                                              ti_config[2] ? i_reg_rd_data[31] : 1'd0;
+                                                              {18'd0, i_reg_rd_data[13:4], 4'd0};
+                                        o_dcache_line_way  <= ti_config[2] ? i_reg_rd_data[31] : 1'd0;
                                         line_both          <= !i_cp_word.ARM925T_OPCODE_2[0] && !ti_config[2];
                                         o_dcache_line_req  <= 1'd1;
                                         state              <= LINE_D;
@@ -853,14 +758,7 @@ begin
                                 begin
                                         // and the other way's line
                                         line_both <= 1'd0;
-                                        if ( DATA_CACHE_WAYS == 1 )
-                                        begin
-                                                o_dcache_line_addr[DLINE_LO + DSET_W] <= 1'd1;
-                                        end
-                                        else
-                                        begin
-                                                o_dcache_line_way <= 1'd1;
-                                        end
+                                        o_dcache_line_way <= 1'd1;
                                         state     <= LINE_GAP;
                                 end
                                 else

@@ -14,8 +14,7 @@
 #   make all       bins, remote, qemu, diff
 #   make T=alu ... restrict to some tests
 #   VEXTRA=..      extra Verilator options (with MODEL_DIR=... for a model
-#                  of its own), e.g. -GDCACHE_SIZE=16384: the two cache
-#                  sizes are the CPU's only parameters
+#                  of its own)
 #   RAND_SEEDS=..  the random tests rand<seed>, trand<seed> (Thumb) and
 #                  crand/ctrand<seed> (caches on), tools/gen_random.py
 #   gba_*          jsmolka/gba-tests (ext/gba-tests), translated by

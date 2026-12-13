@@ -23,12 +23,6 @@
 // REDIRECT_EQ: W's redirect compares each load-word source with the
 // predicted target in parallel and selects the result.
 module arm925t_core #(
-        parameter logic [31:0] DATA_CACHE_SIZE = 8192,
-        parameter logic [31:0] CODE_CACHE_SIZE = 16384,
-        parameter logic [31:0] DATA_CACHE_LINE = 16,
-        parameter logic [31:0] DATA_CACHE_WAYS = 2,     // ARM925T
-        parameter logic [31:0] CODE_CACHE_LINE = 16,
-
         // Reset vector. Safe to not override.
         parameter logic [31:0] RESET_VECTOR     = 32'd0,
 
@@ -48,8 +42,7 @@ module arm925t_core #(
         parameter logic [31:0] CPSR_MODE        = 32'd4,
 
         // ARM925T options (see arm925t_top).
-        parameter logic [31:0] CP15_ID          = 32'h54029252,
-        parameter logic [31:0] CP15_CTYPE       = 32'h05109149
+        parameter logic [31:0] CP15_ID          = 32'h54029252
 )
 (
 
@@ -1474,13 +1467,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
 arm925t_cp15 #(
 .PHY_REGS(40),
-.CP15_ID(CP15_ID),
-.CP15_CTYPE(CP15_CTYPE),
-.DATA_CACHE_SIZE(DATA_CACHE_SIZE),
-.CODE_CACHE_SIZE(CODE_CACHE_SIZE),
-.DATA_CACHE_LINE(DATA_CACHE_LINE),
-.DATA_CACHE_WAYS(DATA_CACHE_WAYS),
-.CODE_CACHE_LINE(CODE_CACHE_LINE)
+.CP15_ID(CP15_ID)
 ) u_cp15 (
         .i_clk                  (i_clk),
         .i_reset                (i_reset),
