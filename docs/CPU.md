@@ -164,17 +164,17 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | F2 | Cache compare, way selection and permission; the raw instruction word goes into the fetch queue with its PC, state and prediction. |
 | D1 | Expand Thumb, classify the instruction, sequence LDM/STM and launch the register bank reads. |
 | D2 | Select the register values, check pending destinations and resolve unconditional direct branches. |
-| S | Forward operands, rotate the shift input and capture address operands. Start multiplication. |
+| S | Forward operands, rotate shifted inputs and start multiplication. |
 | A | ALU, condition and flags, the effective address, the end of a multiply. Redirects are registered here. |
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-For an indexed address, S captures the base and offset so that the
-address adder in A can start before the ALU selects its operands.
-A plain register address or a post-indexed transfer can use a base
-forwarded directly to A. In the post-indexed case the old base goes to
-the cache and the ALU computes the new one. LDM and STM keep the
-first base for the rest of the block.
+A single transfer can take its base and an unshifted register offset
+directly from the bypasses in A. S still rotates a shifted offset,
+including RRX and shifts by 32. The address adder uses the same
+operands as the ALU. A post-indexed access sends the old base to the
+cache while the ALU computes the new one. LDM and STM keep the first
+base for the rest of the block.
 
 The D-cache formats the two ways and any bytes forwarded from a
 preceding store during M. It registers the selected, merged word
@@ -283,8 +283,9 @@ it, and no clock of the CPU changed (Verification has the checks):
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
   next clock, and a repairing call supplies its link directly. Other
-  repairs read the slot alongside the pending write. When the two
-  addresses match, the return gets the new link on that same edge.
+  repairs read the old top and the entry below it in parallel. A
+  return with a nonempty stack takes the lower entry. A pending
+  write to the selected slot supplies the new link on that edge.
 - The predictor's training fields (`arm925t_execute`, BTB_FREE). They
   load on every clock with a record in A; only `o_btb_update` waits for
   A's finish, and the predictor reads the fields under it alone.
@@ -315,7 +316,10 @@ Derived from ZAP's (rtl/cpu/NOTICE):
   start a fresh burst at installation while fetch retries the PC. Each
   burst gets its own valid bits and error checks.
   The D-cache keeps each line's physical address, so cleaning needs no
-  table walk. A way's valid bits are a live
+  table walk. The bus address and data are ready alongside the
+  strobe. During write-back only the word index changes on an
+  acknowledgement. The strobe determines which beats are valid.
+  A way's valid bits are a live
   flag for every sixteen sets (flip-flops, cleared in one clock by an
   invalidate) and a block RAM with a lane a set, which the first install
   into a dead group rewrites whole; its dirty bits are the same by
@@ -420,11 +424,12 @@ ZAP's own pipeline, which is gone, are in git history):
   checked in the current mode.
 - A cache line write-back could change its address in the middle of the
   burst (found by the bench's bus checker).
-- Data accesses are permission-checked in the mode carried with the
-  access, not the mode at the time of the check, which a younger MOVS PC
-  or MSR may already have changed (found by the full-core boot bench: the
-  flash driver's FIQ handler writes through a privileged-only section and
-  returns to user mode two instructions later).
+- A records the effective privilege for each data access. User mode
+  and the unprivileged forms such as LDRT and STRT select user access.
+  A replay keeps that bit even if a younger MOVS PC or MSR changes
+  the mode. The flash driver's FIQ handler writes to a privileged
+  section and returns to user mode two instructions later. See
+  `fiq_perm.S` and `mmu_sect.S`.
 
 Timing changes in the caches (no change in behaviour; the first two cost
 cycles):
