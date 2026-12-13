@@ -141,21 +141,26 @@ module arm925t_decode  (
         logic [1:0][5:0] dest;
         logic [1:0] writes;
         logic [31:0] target;
-        logic direct, reg_shift, first, last, redirected;
+        logic direct, reg_shift, first, last;
         logic [4:0] left;
         logic [15:0] remaining;
         logic [3:0] transfer_reg;
         logic signed [7:0] offset, wb_offset;
     } decoded_t;
     typedef struct packed {
-        logic valid, thumb;
+        logic thumb;
         logic [31:0] target, link;
         logic [2:0] pointer;
         logic [3:0] count;
         logic [1:0] action;
     } redirect_t;
-    (* dont_retime *) redirect_t redirect_ff;
-    (* dont_retime *) logic redirect_in_d2;
+    // Each candidate gets its own register. A wrong target comparison
+    // now drives only validity. The existing age bit selects the packet
+    // after the edge, including its link and return stack checkpoint.
+    (* dont_retime *) logic redirect_valid,redirect_in_d2;
+    (* dont_retime *) redirect_t admit_redirect,issue_redirect;
+    redirect_t redirect_ff;
+    assign redirect_ff=redirect_in_d2?admit_redirect:issue_redirect;
     (* dont_retime, ramstyle = "logic" *) packet_t d1[0:1];
     (* dont_retime *) logic tail;
     (* dont_retime *) logic [1:0] head_select;
@@ -222,7 +227,7 @@ module arm925t_decode  (
     logic load_hazard;
     (* dont_retime *) logic fenced;
     logic unused;
-    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, issued.redirected, i_rf_value, fast_arm_twos[31], fast_thumb_twos[31]};
+    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, i_rf_value, fast_arm_twos[31], fast_thumb_twos[31]};
 
     // Three small truth tables and a carry-save reduction avoid four serial
     // carry-propagating population-count additions after the queue mux.
@@ -717,14 +722,14 @@ module arm925t_decode  (
     assign next_register=first16(d2.remaining[14:0]);
     assign taken_match=d2.p.pred_target=={d2.target[31:1],d2.p.thumb};
     assign fallthrough_match=d2.p.pred_target=={d2.p.next_pc[31:1],d2.p.thumb};
-    assign kill_younger=i_flush||redirect_ff.valid;
+    assign kill_younger=i_flush||redirect_valid;
     assign o_ready=count<2&&!kill_younger;
     assign accept=i_valid&&o_ready;
     assign fast_select=count==0&&!i_fault&&i_fast_branch;
     assign shortcut=accept&&fast_select&&(!d2_valid||(step&&d2.last));
     assign push=accept&&!shortcut;
     // PAYLOAD_FREE: the same terms without kill_younger (or step's i_flush).
-    wire allow_issue=!redirect_ff.valid||redirect_in_d2;
+    wire allow_issue=!redirect_valid||redirect_in_d2;
     wire d2_replace=!d2_valid||(d2.last&&allow_issue&&(!out_valid||i_ready_payload));
     wire head_ready=count!=0||(i_valid&&count<2&&fast_select);
     (* keep *) wire offer_head=head_ready&&d2_replace;
@@ -733,8 +738,27 @@ module arm925t_decode  (
     wire d1_load=count<2;
     assign new_d2=pop||shortcut;
     assign admitted=fast_select?fast_branch:decoded;
-    assign late_redirect=step&&d2.direct&&!d2.redirected&&(!d2.p.predicted||!taken_match);
-    wire d2_late=d2_valid&&d2.direct&&!d2.redirected&&(!d2.p.predicted||!taken_match);
+    always_ff @(posedge i_clk)begin
+        admit_redirect<={admitted.p.thumb,admitted.target,{admitted.p.next_pc[31:1],admitted.p.thumb},
+            admitted.p.ras_pointer,admitted.p.ras_count,
+            admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0};
+        issue_redirect<={d2.p.thumb,d2.target,{d2.p.next_pc[31:1],d2.p.thumb},
+            d2.p.ras_pointer,d2.p.ras_count,
+            d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0};
+    end
+    // An unpredicted direct branch redirects on entry. If an older
+    // correction wins that edge, it kills this slot before issue.
+    // Only a predicted branch can need a correction on leaving D2.
+    assign late_redirect=step&&d2.direct&&d2.p.predicted&&!taken_match;
+    // synthesis translate_off
+    logic sent_at_admit;
+    always_ff @(posedge i_clk)begin
+        if(new_d2)sent_at_admit<=admitted.direct&&!admitted.p.predicted&&!late_redirect;
+        if(!i_reset&&step&&d2.direct)
+            assert (sent_at_admit==!d2.p.predicted)
+                else $fatal(1,"Direct branch admission lost its redirect");
+    end
+    // synthesis translate_on
     // Only operands consumed before the S/A edge need the early ALU lock.
     // Plain ALU inputs and store data can use A's precomputed late token.
     assign early_used=d2.early;
@@ -774,7 +798,7 @@ module arm925t_decode  (
     assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&is_locked(d2.tag[0])) ||
         (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])) ||
         early_hazard);
-    assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
+    assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
     // Every MCR issues under a fence and redirects at retirement, even
     // on a failed condition. Keep the fourth address at its source tag
@@ -874,7 +898,7 @@ module arm925t_decode  (
                 matches_taken<=taken_match;matches_fallthrough<=fallthrough_match;
     always_ff @(posedge i_clk) begin
         if(i_reset) begin
-            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;redirect_ff.valid<=0;redirect_in_d2<=0;
+            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;redirect_valid<=0;redirect_in_d2<=0;
             d2_owner<=0;
             previous_prefix<=0;prefix_valid<=0;previous_next_pc<=0;prefix_target<=0;
             o_pending<=0;
@@ -882,10 +906,8 @@ module arm925t_decode  (
             if(payload_en)begin
                 `S_ENTRY_PAYLOAD
             end
-            redirect_ff.target<=0;redirect_ff.thumb<=0;redirect_ff.link<=0;
-            redirect_ff.pointer<=0;redirect_ff.count<=0;redirect_ff.action<=0;
         end else begin
-            redirect_ff.valid<=0;redirect_in_d2<=0;
+            redirect_valid<=0;redirect_in_d2<=0;
             if(i_ready)out_valid<=0;
             if(d2_valid&&d2.kind==K_BL_PREFIX)prefix_target<=d2.target;
             if(i_serial_continue)fenced<=0;
@@ -929,12 +951,7 @@ module arm925t_decode  (
                     d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
                     d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
-                if(late_redirect)begin
-                    redirect_ff.valid<=1;redirect_ff.target<=d2.target;redirect_ff.thumb<=d2.p.thumb;
-                    redirect_ff.link<={d2.p.next_pc[31:1],d2.p.thumb};
-                    redirect_ff.pointer<=d2.p.ras_pointer;redirect_ff.count<=d2.p.ras_count;
-                    redirect_ff.action<=d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0;
-                end
+                if(late_redirect)redirect_valid<=1;
             end
             if(d2_load)begin
                 d2_q<=admitted;
@@ -943,27 +960,15 @@ module arm925t_decode  (
             if(new_d2)begin
                 d2_valid<=1;
                 if(admitted.direct&&!admitted.p.predicted&&!late_redirect)begin
-                    d2_q.redirected<=1;redirect_in_d2<=1;
-                    redirect_ff.valid<=1;redirect_ff.target<=admitted.target;redirect_ff.thumb<=admitted.p.thumb;
-                    redirect_ff.link<={admitted.p.next_pc[31:1],admitted.p.thumb};
-                    redirect_ff.pointer<=admitted.p.ras_pointer;redirect_ff.count<=admitted.p.ras_count;
-                    redirect_ff.action<=admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0;
+                    redirect_in_d2<=1;
+                    redirect_valid<=1;
                 end
             end
             if(kill_younger)begin
                 count<=0;head_select<=2'b01;tail<=0;previous_prefix<=0;prefix_valid<=0;
                 if(i_flush||!redirect_in_d2)d2_valid<=0;
             end
-            if(i_flush)begin fenced<=0;out_valid<=0;redirect_ff.valid<=0;end
-            // A valid redirect is set only by the late (step) or the admit
-            // (new_d2) branch; d2_late chooses between them without step.
-            redirect_ff.target<=d2_late?d2.target:admitted.target;
-            redirect_ff.thumb<=d2_late?d2.p.thumb:admitted.p.thumb;
-            redirect_ff.link<=d2_late?{d2.p.next_pc[31:1],d2.p.thumb}:{admitted.p.next_pc[31:1],admitted.p.thumb};
-            redirect_ff.pointer<=d2_late?d2.p.ras_pointer:admitted.p.ras_pointer;
-            redirect_ff.count<=d2_late?d2.p.ras_count:admitted.p.ras_count;
-            redirect_ff.action<=d2_late?(d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0):
-                (admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0);
+            if(i_flush)begin fenced<=0;out_valid<=0;redirect_valid<=0;end
         end
     end
     assign o_held={1'b0,count}+{2'd0,d2_valid}+{2'd0,out_valid};
@@ -981,7 +986,7 @@ module arm925t_decode  (
     assign o_predicted=issued.p.predicted;assign o_pred_hit=issued.p.pred_hit;assign o_pred_target=issued.p.pred_target;
     assign o_pred_state=issued.p.pred_state;assign o_pred_kind=issued.p.pred_kind;
     assign o_ras_pointer=issued.p.ras_pointer;assign o_ras_count=issued.p.ras_count;
-    assign o_redirect=redirect_ff.valid;
+    assign o_redirect=redirect_valid;
     assign o_redirect_thumb=redirect_ff.thumb;
     assign o_redirect_target=redirect_ff.target;
     assign o_redirect_link=redirect_ff.link;
