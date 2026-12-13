@@ -129,6 +129,14 @@ module tb_cpu (
 		.dbg_dcache (p_dcache)
 	);
 
+	// Exercise the registered D-cache response with real tag hits.
+	// Suppress only the shortcut. The cache, normal ACK and data
+	// still run unchanged, including background returns.
+	initial if ($test$plusargs("late-dcache")) begin
+		force dut.u_top.dc_ack_fast = 1'b0;
+		force dut.u_top.dc_err_fast = 1'b0;
+	end
+
 	assign p_lock  = dut.u_top.dc_lock_any ? 64'd1 << dut.u_top.dc_lock_tag : 64'd0;
 	assign p_stall = dut.u_top.o_dbg_stall;
 	assign p_dreq  = dut.u_top.cpu_dc_stb;
