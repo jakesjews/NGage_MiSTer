@@ -205,7 +205,6 @@ localparam [3:0] RELOOKUP2            = 4'd13;
 localparam [31:0] NUMBER_OF_STATES    = 32'd14;
 
 localparam [31:0] ADR_PAD              =  32'd32 - $clog2(CACHE_LINE/4) - 32'd1;
-localparam [31:0] ADR_PAD_MINUS_2      =  ADR_PAD - 32'd2;
 
 // ----------------------------------------------------------------------------
 // Variables
@@ -244,7 +243,6 @@ logic                                     take;
 logic [$clog2(CACHE_LINE/4):0]            adr_ctr_inc;
 logic                                     beat_cur_ok, beat_inc_ok;
 logic [2:0]                               cti_cur, cti_inc;
-logic [31:0]                              wb_adr_cur, wb_adr_inc;       // the write-back's beats
 logic [31:0]                              fetch_adr_cur, fetch_adr_inc; // the fill's beats
 // ARM925T: count beats independently of their word positions. Only the
 // 16-byte ARM925T line uses wrap-four; other geometries retain linear fills.
@@ -256,8 +254,6 @@ assign beat_cur_ok   = {{ADR_PAD{1'd0}}, adr_ctr_ff}  <= ((CACHE_LINE/4) - 1);
 assign beat_inc_ok   = {{ADR_PAD{1'd0}}, adr_ctr_inc} <= ((CACHE_LINE/4) - 1);
 assign cti_cur       = ({{ADR_PAD{1'd0}}, adr_ctr_ff}  != ((CACHE_LINE/4) - 1)) ? CTI_BURST : CTI_EOB;
 assign cti_inc       = ({{ADR_PAD{1'd0}}, adr_ctr_inc} != ((CACHE_LINE/4) - 1)) ? CTI_BURST : CTI_EOB;
-assign wb_adr_cur    = {cache_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'd0}}} + ({{ADR_PAD_MINUS_2{1'd0}}, adr_ctr_ff,  2'd0});
-assign wb_adr_inc    = {cache_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'd0}}} + ({{ADR_PAD_MINUS_2{1'd0}}, adr_ctr_inc, 2'd0});
 assign fetch_word_cur = adr_ctr_ff[$clog2(CACHE_LINE/4)-1:0] +
                         ((CACHE_LINE == 16) ? address[$clog2(CACHE_LINE)-1:2] : '0);
 assign fetch_word_inc = adr_ctr_inc[$clog2(CACHE_LINE/4)-1:0] +
@@ -758,11 +754,36 @@ assign o_wb_stb_nxt =
         ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 assign o_wb_cyc_nxt = o_wb_stb_nxt;
 
-// Payload clearing is independent of the parallel request control above.
-task automatic kill_bus_payload;
+// The grant samples a payload only with STB. Select the address
+// and data by source in parallel with the last-beat test. A write-back
+// never crosses its line, so only the word index can change on ACK.
+// UNLOCK_REG can start the first write-back beat during installation.
+wire [$clog2(CACHE_LINE/4)-1:0] clean_word = take ?
+        adr_ctr_inc[$clog2(CACHE_LINE/4)-1:0] : adr_ctr_ff[$clog2(CACHE_LINE/4)-1:0];
+wire [31:0] clean_address = {cache_tag[`ARM925T_CACHE_TAG__PA], clean_word, 2'b00};
+wire [31:0] clean_data = take ? clean_single_d(cache_line, adr_ctr_inc) :
+                                clean_single_d(cache_line, adr_ctr_ff);
+wire [31:0] first_address = {cache_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'b0}}};
+always_comb begin
+        o_wb_adr_nxt = ({32{state_ff[UNCACHEABLE_PREPARE]}} & phy_addr) |
+                       ({32{state_ff[UNCACHEABLE]}} & o_wb_adr_ff) |
+                       ({32{state_ff[CLEAN_SINGLE]}} & clean_address) |
+                       ({32{state_ff[FETCH_SINGLE]}} & (take ? fetch_adr_inc : fetch_adr_cur)) |
+                       ({32{state_ff[UNLOCK_REG]}} & first_address);
+        o_wb_dat_nxt = ({32{state_ff[UNCACHEABLE_PREPARE]}} & din) |
+                       ({32{state_ff[UNCACHEABLE]}} & o_wb_dat_ff) |
+                       ({32{state_ff[CLEAN_SINGLE]}} & clean_data) |
+                       ({32{state_ff[UNLOCK_REG]}} & cache_line[31:0]);
+end
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset)
+        assert ($onehot(state_ff))
+                else $fatal(1, "D-cache bus source is not one-hot");
+// synthesis translate_on
+
+// Leave the control outputs idle as soon as a transfer ends.
+task automatic kill_bus_control;
         o_wb_wen_nxt = 1'b0;
-        o_wb_adr_nxt = 32'b0;
-        o_wb_dat_nxt = 32'b0;
         o_wb_sel_nxt = 4'b0;
         o_wb_cti_nxt = CTI_EOB;
 endtask
@@ -778,8 +799,6 @@ begin:next_state_logic
 
         state_nxt               = state_ff;
         adr_ctr_nxt             = adr_ctr_ff;
-        o_wb_adr_nxt            = o_wb_adr_ff;
-        o_wb_dat_nxt            = o_wb_dat_ff;
         o_wb_cti_nxt            = o_wb_cti_ff;
         o_wb_wen_nxt            = o_wb_wen_ff;
         o_wb_sel_nxt            = o_wb_sel_ff;
@@ -807,7 +826,7 @@ begin:next_state_logic
 
         state_ff[IDLE]:
         begin
-                kill_bus_payload();
+                kill_bus_control();
 
                 if ( !i_rd && !i_wr )
                 begin
@@ -898,10 +917,8 @@ begin:next_state_logic
 
                 // Launch only the request captured after the IDLE fault,
                 // walk and posted-store checks. The TLB can stay off this mux.
-                o_wb_adr_nxt    = phy_addr;
                 o_wb_wen_nxt    = wr;
                 o_wb_cti_nxt    = CTI_EOB;
-                o_wb_dat_nxt    = din;
                 o_wb_sel_nxt    = ben;
         end
 
@@ -914,7 +931,7 @@ begin:next_state_logic
                         state_nxt[UNCACHEABLE] = 1'd0;
                         state_nxt[UNC_DONE]    = 1'd1;
 
-                        kill_bus_payload();
+                        kill_bus_control();
                 end
         end
 
@@ -936,7 +953,7 @@ begin:next_state_logic
                         end
                         // Write-through hit updates are driven by saved_write above.
 
-                        kill_bus_payload();
+                        kill_bus_control();
                 end
         end
 
@@ -950,15 +967,13 @@ begin:next_state_logic
                 begin
                         // Sync up with memory. Use PA in cache tag itself.
                         o_wb_wen_nxt = 1'd1;
-                        o_wb_dat_nxt = take ? clean_single_d(cache_line, adr_ctr_inc) : clean_single_d(cache_line, adr_ctr_ff);
-                        o_wb_adr_nxt = take ? wb_adr_inc : wb_adr_cur;
-                       o_wb_cti_nxt = take ? cti_inc : cti_cur;
-                       o_wb_sel_nxt =  4'b1111;
+                        o_wb_cti_nxt = take ? cti_inc : cti_cur;
+                        o_wb_sel_nxt = 4'b1111;
                 end
                 else
                 begin
                         // Move to wait state
-                        kill_bus_payload();
+                        kill_bus_control();
 
                         adr_ctr_nxt = 0;
 
@@ -989,14 +1004,12 @@ begin:next_state_logic
                         // Fetch line from memory
                         o_wb_wen_nxt = 1'b0;
                         o_wb_sel_nxt = 4'b1111;
-                        o_wb_adr_nxt = take ? fetch_adr_inc : fetch_adr_cur;
                         o_wb_cti_nxt = take ? cti_inc : cti_cur;
-                        o_wb_dat_nxt = 32'b0;
                 end
                 else
                 begin:blk12
                         // Register the final beat before the exclusive RAM write.
-                        kill_bus_payload();
+                        kill_bus_control();
 
                         state_nxt[FETCH_SINGLE] = 1'd0;
                         state_nxt[UNLOCK_REG]   = 1'd1;
@@ -1021,8 +1034,6 @@ begin:next_state_logic
                         // line and PA come from the saved victim registers;
                         // there is no RAM port collision or extra bus bubble.
                         o_wb_wen_nxt = 1'b1;
-                        o_wb_dat_nxt = cache_line[31:0];
-                        o_wb_adr_nxt = {cache_tag[`ARM925T_CACHE_TAG__PA], {$clog2(CACHE_LINE){1'b0}}};
                         o_wb_sel_nxt = 4'b1111;
                         o_wb_cti_nxt = CTI_BURST;
                 end else begin
@@ -1119,8 +1130,6 @@ begin:next_state_logic
         begin
                 state_nxt               = 'x;
                 adr_ctr_nxt             = 'x;
-                o_wb_adr_nxt            = 'x;
-                o_wb_dat_nxt            = 'x;
                 o_wb_cti_nxt            = 'x;
                 o_wb_wen_nxt            = 'x;
                 o_wb_sel_nxt            = 'x;

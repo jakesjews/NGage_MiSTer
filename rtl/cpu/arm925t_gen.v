@@ -4518,7 +4518,6 @@ module arm925t_dcache_fsm (
 	localparam [3:0] RELOOKUP2 = 4'd13;
 	localparam [31:0] NUMBER_OF_STATES = 32'd14;
 	localparam [31:0] ADR_PAD = (32'd32 - $clog2(CACHE_LINE / 4)) - 32'd1;
-	localparam [31:0] ADR_PAD_MINUS_2 = ADR_PAD - 32'd2;
 	wire cache_dirty;
 	reg defer_writeback;
 	wire victim_alias = i_victim_alias;
@@ -4547,8 +4546,6 @@ module arm925t_dcache_fsm (
 	wire beat_inc_ok;
 	wire [2:0] cti_cur;
 	wire [2:0] cti_inc;
-	wire [31:0] wb_adr_cur;
-	wire [31:0] wb_adr_inc;
 	wire [31:0] fetch_adr_cur;
 	wire [31:0] fetch_adr_inc;
 	wire [$clog2(CACHE_LINE / 4) - 1:0] fetch_word_cur;
@@ -4559,8 +4556,6 @@ module arm925t_dcache_fsm (
 	assign beat_inc_ok = {{ADR_PAD {1'd0}}, adr_ctr_inc} <= ((CACHE_LINE / 4) - 1);
 	assign cti_cur = ({{ADR_PAD {1'd0}}, adr_ctr_ff} != ((CACHE_LINE / 4) - 1) ? CTI_BURST : CTI_EOB);
 	assign cti_inc = ({{ADR_PAD {1'd0}}, adr_ctr_inc} != ((CACHE_LINE / 4) - 1) ? CTI_BURST : CTI_EOB);
-	assign wb_adr_cur = {cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], {$clog2(CACHE_LINE) {1'd0}}} + {{ADR_PAD_MINUS_2 {1'd0}}, adr_ctr_ff, 2'd0};
-	assign wb_adr_inc = {cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], {$clog2(CACHE_LINE) {1'd0}}} + {{ADR_PAD_MINUS_2 {1'd0}}, adr_ctr_inc, 2'd0};
 	assign fetch_word_cur = adr_ctr_ff[$clog2(CACHE_LINE / 4) - 1:0] + (CACHE_LINE == 16 ? address[$clog2(CACHE_LINE) - 1:2] : {$clog2(CACHE_LINE / 4) {1'sb0}});
 	assign fetch_word_inc = adr_ctr_inc[$clog2(CACHE_LINE / 4) - 1:0] + (CACHE_LINE == 16 ? address[$clog2(CACHE_LINE) - 1:2] : {$clog2(CACHE_LINE / 4) {1'sb0}});
 	assign fetch_adr_cur = {phy_addr[31:$clog2(CACHE_LINE)], fetch_word_cur, 2'b00};
@@ -4898,15 +4893,8 @@ module arm925t_dcache_fsm (
 	always @(posedge i_clk) o_idle <= state_nxt[IDLE];
 	assign o_wb_stb_nxt = ((state_ff[UNCACHEABLE_PREPARE] || (state_ff[UNLOCK_REG] && o_writeback_busy)) || ((state_ff[UNCACHEABLE] && o_wb_stb_ff) && !(i_wb_ack || i_wb_err))) || ((state_ff[CLEAN_SINGLE] || state_ff[FETCH_SINGLE]) && (take ? beat_inc_ok : beat_cur_ok));
 	assign o_wb_cyc_nxt = o_wb_stb_nxt;
-	task automatic kill_bus_payload;
-		begin
-			o_wb_wen_nxt = 1'b0;
-			o_wb_adr_nxt = 32'b00000000000000000000000000000000;
-			o_wb_dat_nxt = 32'b00000000000000000000000000000000;
-			o_wb_sel_nxt = 4'b0000;
-			o_wb_cti_nxt = CTI_EOB;
-		end
-	endtask
+	wire [$clog2(CACHE_LINE / 4) - 1:0] clean_word = (take ? adr_ctr_inc[$clog2(CACHE_LINE / 4) - 1:0] : adr_ctr_ff[$clog2(CACHE_LINE / 4) - 1:0]);
+	wire [31:0] clean_address = {cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], clean_word, 2'b00};
 	function automatic [31:0] clean_single_d;
 		input [(CACHE_LINE * 8) - 1:0] cl;
 		input [$clog2(CACHE_LINE / 4):0] sh;
@@ -4917,13 +4905,29 @@ module arm925t_dcache_fsm (
 			{dummy, clean_single_d} = cl >> shamt;
 		end
 	endfunction
+	wire [31:0] clean_data = (take ? clean_single_d(cache_line, adr_ctr_inc) : clean_single_d(cache_line, adr_ctr_ff));
+	wire [31:0] first_address = {cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], {$clog2(CACHE_LINE) {1'b0}}};
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		o_wb_adr_nxt = (((({32 {state_ff[UNCACHEABLE_PREPARE]}} & phy_addr) | ({32 {state_ff[UNCACHEABLE]}} & o_wb_adr_ff)) | ({32 {state_ff[CLEAN_SINGLE]}} & clean_address)) | ({32 {state_ff[FETCH_SINGLE]}} & (take ? fetch_adr_inc : fetch_adr_cur))) | ({32 {state_ff[UNLOCK_REG]}} & first_address);
+		o_wb_dat_nxt = ((({32 {state_ff[UNCACHEABLE_PREPARE]}} & din) | ({32 {state_ff[UNCACHEABLE]}} & o_wb_dat_ff)) | ({32 {state_ff[CLEAN_SINGLE]}} & clean_data)) | ({32 {state_ff[UNLOCK_REG]}} & cache_line[31:0]);
+	end
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
+	task automatic kill_bus_control;
+		begin
+			o_wb_wen_nxt = 1'b0;
+			o_wb_sel_nxt = 4'b0000;
+			o_wb_cti_nxt = CTI_EOB;
+		end
+	endtask
 	always @(*) begin : next_state_logic
 		if (_sv2v_0)
 			;
 		state_nxt = state_ff;
 		adr_ctr_nxt = adr_ctr_ff;
-		o_wb_adr_nxt = o_wb_adr_ff;
-		o_wb_dat_nxt = o_wb_dat_ff;
 		o_wb_cti_nxt = o_wb_cti_ff;
 		o_wb_wen_nxt = o_wb_wen_ff;
 		o_wb_sel_nxt = o_wb_sel_ff;
@@ -4937,7 +4941,7 @@ module arm925t_dcache_fsm (
 		o_dat = (state_ff[UNC_DONE] ? unc_dat_ff : i_cache_word);
 		case (1'd1)
 			state_ff[IDLE]: begin
-				kill_bus_payload;
+				kill_bus_control;
 				if (!i_rd && !i_wr) begin
 					if (i_cache_inv) begin
 						state_nxt[IDLE] = 1'd0;
@@ -4982,17 +4986,15 @@ module arm925t_dcache_fsm (
 			state_ff[UNCACHEABLE_PREPARE]: begin
 				state_nxt[UNCACHEABLE_PREPARE] = 1'd0;
 				state_nxt[UNCACHEABLE] = 1'd1;
-				o_wb_adr_nxt = phy_addr;
 				o_wb_wen_nxt = wr;
 				o_wb_cti_nxt = CTI_EOB;
-				o_wb_dat_nxt = din;
 				o_wb_sel_nxt = ben;
 			end
 			state_ff[UNCACHEABLE]:
 				if (i_wb_ack | i_wb_err) begin
 					state_nxt[UNCACHEABLE] = 1'd0;
 					state_nxt[UNC_DONE] = 1'd1;
-					kill_bus_payload;
+					kill_bus_control;
 				end
 			state_ff[UNC_DONE]: begin
 				state_nxt[UNC_DONE] = 1'd0;
@@ -5001,19 +5003,17 @@ module arm925t_dcache_fsm (
 					o_fsr[3:0] = EXT_ABORT_FS;
 					o_far = i_va;
 				end
-				kill_bus_payload;
+				kill_bus_control;
 			end
 			state_ff[CLEAN_SINGLE]: begin
 				adr_ctr_nxt = (take ? adr_ctr_inc : adr_ctr_ff);
 				if ((take ? beat_inc_ok : beat_cur_ok)) begin
 					o_wb_wen_nxt = 1'd1;
-					o_wb_dat_nxt = (take ? clean_single_d(cache_line, adr_ctr_inc) : clean_single_d(cache_line, adr_ctr_ff));
-					o_wb_adr_nxt = (take ? wb_adr_inc : wb_adr_cur);
 					o_wb_cti_nxt = (take ? cti_inc : cti_cur);
 					o_wb_sel_nxt = 4'b1111;
 				end
 				else begin
-					kill_bus_payload;
+					kill_bus_control;
 					adr_ctr_nxt = 0;
 					state_nxt[CLEAN_SINGLE] = 1'd0;
 					if (defer_writeback) begin
@@ -5030,12 +5030,10 @@ module arm925t_dcache_fsm (
 				if ((take ? beat_inc_ok : beat_cur_ok)) begin
 					o_wb_wen_nxt = 1'b0;
 					o_wb_sel_nxt = 4'b1111;
-					o_wb_adr_nxt = (take ? fetch_adr_inc : fetch_adr_cur);
 					o_wb_cti_nxt = (take ? cti_inc : cti_cur);
-					o_wb_dat_nxt = 32'b00000000000000000000000000000000;
 				end
 				else begin : blk12
-					kill_bus_payload;
+					kill_bus_control;
 					state_nxt[FETCH_SINGLE] = 1'd0;
 					state_nxt[UNLOCK_REG] = 1'd1;
 				end
@@ -5046,8 +5044,6 @@ module arm925t_dcache_fsm (
 					adr_ctr_nxt = 0;
 					state_nxt[CLEAN_SINGLE] = 1'b1;
 					o_wb_wen_nxt = 1'b1;
-					o_wb_dat_nxt = cache_line[31:0];
-					o_wb_adr_nxt = {cache_tag[(31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1):((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1], {$clog2(CACHE_LINE) {1'b0}}};
 					o_wb_sel_nxt = 4'b1111;
 					o_wb_cti_nxt = CTI_BURST;
 				end
@@ -5108,8 +5104,6 @@ module arm925t_dcache_fsm (
 			default: begin
 				state_nxt = 1'sbx;
 				adr_ctr_nxt = 1'sbx;
-				o_wb_adr_nxt = 1'sbx;
-				o_wb_dat_nxt = 1'sbx;
 				o_wb_cti_nxt = 1'sbx;
 				o_wb_wen_nxt = 1'sbx;
 				o_wb_sel_nxt = 1'sbx;
