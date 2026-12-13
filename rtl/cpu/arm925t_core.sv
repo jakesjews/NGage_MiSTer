@@ -1251,7 +1251,16 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     //   the background return, which overwrote it (the handle lookup's r2
     //   at 0x503CBDC6, the user data abort at 25 s). Require a trusted hit
     //   for every short bypass while M and W are using the pair.
-    wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust;
+    // A matching tag can still wait for the bus response. D2 takes
+    // its operand from write-through only when W actually writes.
+    // Until then keep the reader pending for the registered return.
+    wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust&&ack_early;
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!wb_flush&&w_load_hit&&
+            w.valid&&w.load_writer&&w_mem_immediate)
+        assert (wb_valid&&wb_pair&&wb_tag1==w.dest[0]&&wb_data1==i_data_short_data)
+            else $fatal(1,"Short load bypass without a matching write");
+    // synthesis translate_on
     // An older base update leaving the bypass pair may still be
     // waiting for its bus access. Supply its value to a new S reader
     // now. Only retirement may write the register file. Any abort

@@ -162,9 +162,13 @@ base for the rest of the block.
 
 The D-cache formats both ways and the preceding store during M.
 Four byte enables select the forwarded store bytes. The cache registers
-the merged word at M/W. A trusted W hit can feed the ALU or a store
-on that clock. If the word is missing, A keeps the operand pending
-until its own return arrives.
+the merged word at M/W. A trusted hit can feed the ALU or a store
+when the cache also acknowledges the load in W. If the tag matches
+before that acknowledgment, a reader entering S can miss both the
+bypass and the register write. It keeps the operand pending until its
+own return arrives. [The late-hit test](../sim/cpu/tests/arm9_late_hit.S)
+runs with the normal cache and forces replies through the registered
+path in the CPU bench.
 
 For an immediate shift of a primary ALU result, a second rotator in S
 takes the M or W result directly. It selects the word and carry together.

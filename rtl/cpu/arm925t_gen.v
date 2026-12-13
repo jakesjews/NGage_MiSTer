@@ -2700,7 +2700,10 @@ module arm925t_core (
 	wire [63:0] load_commit = 0;
 	wire [31:0] load_value = load_data;
 	wire unused = &{2'b01, BP_ENTRIES, FIFO_DEPTH, RAS_DEPTH, CP, UND, SWI, MRS, BR, PREFIX, MUL, MULL, i_instr_data_early, i_instr_hit, cp_seen, d_ready, d_raw, d_mode, d_reg_count, d_transfer_reg, d_pred_kind, a_cpsr_next, a_flags, a_write_flags, a_store, a_btb_kind, a_predicted, a_psr_source, a_saved_psr, a_spsr_tag, d_early, data_pc8, pc, ins, ex_result, load_capture, load_commit, load_value};
-	wire w_load_hit = (w_hit_candidate && i_data_short_hit) && i_data_short_trust;
+	wire w_load_hit = ((w_hit_candidate && i_data_short_hit) && i_data_short_trust) && ack_early;
+	always @(posedge i_clk)
+		if (((((!i_reset && !wb_flush) && w_load_hit) && w[513]) && w[499]) && w_mem_immediate)
+			;
 	wire retiring_base = (w[513] && w[507]) && w[27];
 	arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode(
 		.i_w_load_hit(w_load_hit),
