@@ -311,6 +311,20 @@ module upp_bus #(
 	logic [3:0]  rd_pend = 4'd0;         // read words still to come
 	wire         sdr_free = !sdr_req;
 
+	// Only wrap-4 stays in this 16-byte block after word 3. Decide on
+	// the ACK edge, then hold the decision through any downstream stall.
+	wire         wr_cross = wb_adr[3:2] == 2'd3 && wb_bte != 2'b01;
+	logic        wr_new_block;
+
+`ifndef SYNTHESIS
+	always_ff @(posedge clk) if (!reset && state == S_SDR_WR && wb_cyc) begin
+		if (ack_q && burst)
+			assert (wr_cross == (adr_n[31:4] != blk)) else $fatal(1, "SDRAM burst boundary");
+		if (!ack_q && wb_stb && sdr_free)
+			assert (wr_new_block == (wb_adr[31:4] != blk)) else $fatal(1, "SDRAM gathered block");
+	end
+`endif
+
 	// The read-ahead line: the second 16 bytes of a pair read, as the SDRAM
 	// held them when they were read. Requests are carried out in order and a
 	// read is only asked for with no write waiting, so they stay true until
@@ -665,23 +679,26 @@ module upp_bus #(
 					if (!wb_cyc || !burst) begin
 						sdr_req <= 1'b1;
 						state   <= S_IDLE;
-					end else if (adr_n[31:4] != blk) begin
-						sdr_req <= 1'b1;            // this block is done; the next follows
+					end else begin
+						wr_new_block <= wr_cross;
+						if (wr_cross) sdr_req <= 1'b1;
 					end
 				end else if (!wb_cyc) begin
 					if (sdr_wbe != 16'd0 && !sdr_req) sdr_req <= 1'b1;
 					state <= S_IDLE;
 				end else if (wb_stb && sdr_free) begin
 					// the next beat
-					if (wb_adr[31:4] != blk) begin
+					if (wr_new_block) begin
 						blk      <= wb_adr[31:4];
 						sdr_addr <= sdr_word(wb_adr, blk_oc);
 						sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 					end else begin
 						sdr_wbe  <= sdr_wbe | (16'(wb_sel) << (4 * wb_adr[3:2]));
 					end
+					// A new block starts with a fresh byte mask. A disabled
+					// byte stays masked until a beat supplies its data.
 					for (int i = 0; i < 4; i++)
-						if (wb_sel[i] || wb_adr[31:4] != blk) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
+						if (wb_sel[i]) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
 					ack_q <= 1'b1;
 				end
 			end
