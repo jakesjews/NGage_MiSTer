@@ -265,7 +265,12 @@ wire reset = reset_slow;
 // The date block (pmm_date) also reads; it is the only loader reader.
 wire        ld_busy, ld_we, ld_rd, ld_valid, dl_we, fs_we, tr_we, kt_we, pm_we, pd_we, pd_rd;
 wire  [1:0] dl_loaded;
-wire        nem4 /* verilator public_flat_rd */;
+// The CS0 image size selects the model on the last download clock.
+// The flash download keeps memory in reset through the following
+// clock, so distribute the selection from local registers in reset.
+wire        loaded_nem4;
+(* maxfan = 24 *) reg nem4 /* verilator public_flat_rd */ = 1'b0;
+always @(posedge clk_sys) nem4 <= loaded_nem4;
 wire        profile_match;
 wire  [7:0] ld_be, dl_be, fs_be, tr_be, kt_be, pm_be, pd_be;
 wire [28:0] ld_addr, dl_addr, fs_addr, tr_addr, kt_addr, pm_addr, pd_addr;
@@ -312,7 +317,7 @@ ddram_loader ddram_loader
 	.ddram_rd(),
 	.loaded(dl_loaded),
 	.profile_match(profile_match),
-	.nem4(nem4)
+	.nem4(loaded_nem4)
 );
 
 assign DDRAM_CLK = clk_sys;
@@ -676,6 +681,14 @@ end endgenerate
 // Main sends it once, after the launcher's files.
 localparam int RTC_WAIT_CLKS = 312_000_000;
 wire        images_in /* verilator public_flat_rd */ = (&dl_loaded) && profile_match;
+reg         images_ready = 0;
+always @(posedge clk_sys) images_ready <= images_in;
+// synthesis translate_off
+always @(posedge clk_sys) if (!sys_reset && !mem_reset && !reset) begin
+	assert (images_in == images_ready);
+	assert (nem4 == loaded_nem4);
+end
+// synthesis translate_on
 reg  [28:0] rtc_timer = 0;
 reg         rtc_wait = 1'b1;
 always @(posedge clk_sys) begin
@@ -711,7 +724,7 @@ pmm_date pmm_date (
 	.ld_busy(ld_busy || ld_own != LD_DATE), .ld_valid(ld_valid), .ld_data(ld_data)
 );
 
-always @(posedge clk_sys) cpu_reset <= mem_reset | ~images_in | rtc_wait |
+always @(posedge clk_sys) cpu_reset <= mem_reset | ~images_ready | rtc_wait |
 	(cpu_reset && pd_wanted && !pd_done) | pd_start | pd_busy;
 wire unused_pd = &{1'b0, pd_patched};
 

@@ -88,7 +88,15 @@ module upp_pcm #(
     wire [31:1] fadr = (b ? addr1 : addr0) + (stereo ? {p[29:0], 1'b0} : p[30:0]);
 
     wire run_set = wr && off == 8'h04 && wdata[0] && !run;
-    wire [15:0] rate_w = (wdata < 32'd4000) ? 16'd4000 : (wdata > 32'd48000) ? 16'd48000 : wdata[15:0];
+    // Only upp_dsp_pcm writes this port. CHECK stops the renderer
+    // before FORMAT and RATE. START resets the phase for the new
+    // stream, so no rate comparison feeds the phase accumulator.
+    // synthesis translate_off
+    always @(posedge clk)
+        if (!reset && enabled && wr && off == 8'h0C)
+            assert (!run && (wdata == 32'd8000 || wdata == 32'd16000))
+                else $fatal(1, "invalid PCM rate transition");
+    // synthesis translate_on
 
     // the sample-read request: one deep, the latest frame
     reg rq_v, rq_play, rq_st;
@@ -138,10 +146,7 @@ module upp_pcm #(
                     end
                 end
                 8'h08:   stereo <= wdata[0];
-                8'h0C: begin
-                    if (rate_w != rate && run) facc <= {FW{1'b0}};
-                    rate <= rate_w;
-                end
+                8'h0C:   rate <= wdata[15:0];
                 8'h10:   addr0 <= wdata[31:1];
                 8'h14:   addr1 <= wdata[31:1];
                 8'h18: begin

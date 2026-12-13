@@ -22,26 +22,30 @@ module arm925t_rotate  (
     end
     wire [31:0] left_mask=32'hffffffff<<i_amount[4:0];
     wire [31:0] right_mask=32'hffffffff>>i_amount[4:0];
+    // Prepare the output mask in parallel with the barrel shifter.
+    // Immediate LSR/ASR #0 encode #32. A zero register shift keeps
+    // the value and flags. RRX takes C through the late flag path.
+    wire zero = i_amount == 0;
+    wire full = (zero && !i_register) || (|i_amount[7:5]);
+    logic [31:0] mask;
     always_comb begin
-        o_preserve=0;o_rrx=0;
-        case(i_type)
-            0:begin o_value=stage[5]&left_mask;o_carry=stage[5][0];end
-            1:begin o_value=stage[5]&right_mask;o_carry=stage[5][31];end
-            2:begin o_value=(stage[5]&right_mask)|({32{i_value[31]}}&~right_mask);o_carry=stage[5][31];end
-            default:begin o_value=stage[5];o_carry=stage[5][31];end
+        case (i_type)
+            0: mask = (|i_amount[7:5]) ? '0 : left_mask;
+            1,2: mask = full ? '0 : right_mask;
+            default: mask = o_rrx ? '0 : '1;
         endcase
-        if(i_amount==0)begin
-            o_value=i_value;o_carry=i_carry;o_preserve=1;
-            if(!i_register)case(i_type)
-                1:begin o_value=0;o_carry=i_value[31];o_preserve=0;end
-                2:begin o_value={32{i_value[31]}};o_carry=i_value[31];o_preserve=0;end
-                3:begin o_value={i_carry,i_value[31:1]};o_carry=i_value[0];o_preserve=0;o_rrx=1;end
-                default:;
-            endcase
-        end else if(i_type!=3&&|i_amount[7:5])begin
-            o_value=i_type==2 ? {32{i_value[31]}} : 32'd0;
-            o_carry=i_type==2 ? i_value[31] : i_amount==32 ?
-                    (i_type==0 ? i_value[0] : i_value[31]) : 1'b0;
-        end
+    end
+    assign o_rrx = i_type == 3 && zero && !i_register;
+    assign o_preserve = zero && (i_register || i_type == 0);
+    assign o_value = (stage[5] & mask) |
+                     ({32{i_type == 2 && i_value[31]}} & ~mask) |
+                     ({32{o_rrx}} & {i_carry,i_value[31:1]});
+    always_comb begin
+        if(o_preserve) o_carry=i_carry;
+        else if(o_rrx) o_carry=i_value[0];
+        else if(i_type==3) o_carry=stage[5][31];
+        else if(!full) o_carry=i_type==0 ? stage[5][0] : stage[5][31];
+        else if(i_type==2 || zero) o_carry=i_value[31];
+        else o_carry=i_amount==32 && (i_type==0 ? i_value[0] : i_value[31]);
     end
 endmodule

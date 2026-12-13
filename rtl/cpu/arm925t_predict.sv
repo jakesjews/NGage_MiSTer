@@ -12,7 +12,7 @@
 // repair's action, or the fetch accepted and predicted taken), and the
 // stack's 256 flip-flops sat behind that decision. Both possible writes are
 // registered whole in every clock, the decision leaves a flag for each, and
-// the stack takes the write a clock later; staged_over gives an entry read
+// the stack takes the write a clock later; stack_read gives an entry read
 // from the stack with that write in, which is what the stack was in every
 // clock, and every read goes through it (the staged write chosen behind the
 // read's own multiplexer, not in front of it eight times).
@@ -120,15 +120,28 @@ module arm925t_predict #(
     assign o_taken = o_hit && read_entry.state[1];
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
-    function automatic logic [31:0] staged_over(input logic [2:0] at, input logic [31:0] entry);
-        staged_over = (push_r_v && push_ptr_r == at) ? push_link_r :
-                      (push_a_v && push_ptr_a == at) ? push_link_a : entry;
-    endfunction
-    wire [2:0] repair_top = 3'(i_repair_pointer - 1'b1), repair_under = 3'(i_repair_pointer - 2'd2),
-               under = 3'(pointer - 2'd2);
+    // A late repair chooses a checkpoint. Decode its pointer once,
+    // then rotate the one-hot word to select the entry before it,
+    // or two entries before it for a pop. Keep ras_top registered
+    // so neither this mux nor a staged push delays the next fetch.
+    wire [7:0] at_repair = 8'b1 << i_repair_pointer;
+    wire [7:0] at_current = 8'b1 << pointer;
+    wire repair_pop = i_repair_action == RETURN && i_repair_count != 0;
+    wire [7:0] read_slot = !i_repair ? {at_current[1:0], at_current[7:2]} :
+                           repair_pop ? {at_repair[1:0], at_repair[7:2]} :
+                                        {at_repair[0], at_repair[7:1]};
+    wire [7:0] written = push_r_v ? 8'b1 << push_ptr_r :
+                         push_a_v ? 8'b1 << push_ptr_a : 8'b0;
+    wire [31:0] new_link = push_r_v ? push_link_r : push_link_a;
+    logic [31:0] stack_read;
+    always_comb begin
+        stack_read = new_link & {32{|(read_slot & written)}};
+        for (int k = 0; k < 8; k++)
+            stack_read |= stack[k] & {32{read_slot[k] && !written[k]}};
+    end
     always_ff @(posedge i_clk) begin
-        if (push_r_v) stack[push_ptr_r] <= push_link_r;
-        else if (push_a_v) stack[push_ptr_a] <= push_link_a;
+        for (int k = 0; k < 8; k++)
+            if (written[k]) stack[k] <= new_link;
         push_ptr_r  <= i_repair_pointer;
         push_link_r <= i_repair_link;
         push_ptr_a  <= pointer;
@@ -151,7 +164,7 @@ module arm925t_predict #(
         end else if (i_repair) begin
             pointer <= i_repair_pointer;
             count <= i_repair_count;
-            ras_top <= staged_over(repair_top, stack[repair_top]);
+            ras_top <= stack_read;
             case (i_repair_action)
                 CALL: begin
                     ras_top <= i_repair_link;
@@ -159,7 +172,6 @@ module arm925t_predict #(
                     count <= i_repair_count == 8 ? 4'd8 : i_repair_count + 1'b1;
                 end
                 RETURN: if (i_repair_count != 0) begin
-                    ras_top <= staged_over(repair_under, stack[repair_under]);
                     pointer <= i_repair_pointer - 1'b1;
                     count <= i_repair_count - 1'b1;
                 end
@@ -176,7 +188,7 @@ module arm925t_predict #(
                     if (count != 8) count <= count + 1'b1;
                 end
                 RETURN: if (count != 0) begin
-                    ras_top <= staged_over(under, stack[under]);
+                    ras_top <= stack_read;
                     pointer <= pointer - 1'b1;
                     count <= count - 1'b1;
                 end

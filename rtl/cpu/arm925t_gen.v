@@ -7460,25 +7460,12 @@ module arm925t_execute (
 		shift_amount = (prepared && i_reg_shift ? held_amount : i_shift_pre[13:6]);
 		shift_rot = (prepared && i_reg_shift ? held_rot : i_shift_pre[5:1]);
 	end
-	reg [31:0] operand1_nw;
-	reg [31:0] shift_input_nw;
-	wire [4:0] grant1 = i_forward_grant[5+:5];
 	wire op1_imm = i_shift_pre[18];
-	wire op1_pc = i_shift_pre[17];
-	wire op1_psr = i_shift_pre[16];
-	wire w_take = (((i_load_owner[1] && grant1[3]) && !op1_pc) && !op1_psr) && !op1_imm;
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		operand1_nw = ((((i_mw_value[32+:32] & {32 {grant1[0]}}) | (i_mw_value[0+:32] & {32 {grant1[1]}})) | (i_mw_value[96+:32] & {32 {grant1[2]}})) | (i_w_alu_data & {32 {grant1[3] && !i_load_owner[1]}})) | ((holding ? held[32+:32] : i_value[32+:32]) & {32 {grant1[4]}});
-		if (op1_pc)
-			operand1_nw = (i_reg_shift ? i_pc_base + 32'd4 : i_pc_base);
-		if (op1_psr)
-			operand1_nw = {flags, i_cpsr[27:8], interrupt_mask, i_cpsr[5:0]};
-		shift_input_nw = operand1_nw;
-		if (op1_imm)
-			shift_input_nw = {24'd0, i_instruction[7:0]};
-	end
+	wire op1_pc = (i_shift_pre[17] && !i_shift_pre[16]) && !op1_imm;
+	wire op1_psr = i_shift_pre[16] && !op1_imm;
+	wire [4:0] grant1 = i_forward_grant[5+:5] & {5 {!(|i_shift_pre[18:16])}};
+	wire w_take = i_load_owner[1] && grant1[3];
+	wire [31:0] shift_input_nw = (((((((((i_mw_value[32+:32] & {32 {grant1[0]}}) | (i_mw_value[0+:32] & {32 {grant1[1]}})) | (i_mw_value[96+:32] & {32 {grant1[2]}})) | (i_w_alu_data & {32 {grant1[3] && !i_load_owner[1]}})) | (i_value[32+:32] & {32 {grant1[4] && !holding}})) | (held[32+:32] & {32 {grant1[4] && holding}})) | (i_pc_base & {32 {op1_pc && !i_reg_shift}})) | ((i_pc_base + 32'd4) & {32 {op1_pc && i_reg_shift}})) | ({flags, i_cpsr[27:8], interrupt_mask, i_cpsr[5:0]} & {32 {op1_psr}})) | ({24'd0, i_instruction[7:0]} & {32 {op1_imm}});
 	wire [31:0] shifted_main;
 	wire [31:0] shifted_w;
 	wire carry_main;
@@ -10931,23 +10918,30 @@ module arm925t_predict (
 	assign o_hit = ((read_valid && (read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
 	assign o_taken = o_hit && read_entry[3];
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
-	function automatic [31:0] staged_over;
-		input reg [2:0] at;
-		input reg [31:0] entry;
-		staged_over = (push_r_v && (push_ptr_r == at) ? push_link_r : (push_a_v && (push_ptr_a == at) ? push_link_a : entry));
-	endfunction
-	wire [2:0] repair_top = i_repair_pointer - 1'b1;
-	function automatic [2:0] sv2v_cast_3;
-		input reg [2:0] inp;
-		sv2v_cast_3 = inp;
-	endfunction
-	wire [2:0] repair_under = sv2v_cast_3(i_repair_pointer - 2'd2);
-	wire [2:0] under = sv2v_cast_3(pointer - 2'd2);
+	wire [7:0] at_repair = 8'b00000001 << i_repair_pointer;
+	wire [7:0] at_current = 8'b00000001 << pointer;
+	wire repair_pop = (i_repair_action == RETURN) && (i_repair_count != 0);
+	wire [7:0] read_slot = (!i_repair ? {at_current[1:0], at_current[7:2]} : (repair_pop ? {at_repair[1:0], at_repair[7:2]} : {at_repair[0], at_repair[7:1]}));
+	wire [7:0] written = (push_r_v ? 8'b00000001 << push_ptr_r : (push_a_v ? 8'b00000001 << push_ptr_a : 8'b00000000));
+	wire [31:0] new_link = (push_r_v ? push_link_r : push_link_a);
+	reg [31:0] stack_read;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		stack_read = new_link & {32 {|(read_slot & written)}};
+		begin : sv2v_autoblock_1
+			reg signed [31:0] k;
+			for (k = 0; k < 8; k = k + 1)
+				stack_read = stack_read | (stack[k] & {32 {read_slot[k] && !written[k]}});
+		end
+	end
 	always @(posedge i_clk) begin
-		if (push_r_v)
-			stack[push_ptr_r] <= push_link_r;
-		else if (push_a_v)
-			stack[push_ptr_a] <= push_link_a;
+		begin : sv2v_autoblock_2
+			reg signed [31:0] k;
+			for (k = 0; k < 8; k = k + 1)
+				if (written[k])
+					stack[k] <= new_link;
+		end
 		push_ptr_r <= i_repair_pointer;
 		push_link_r <= i_repair_link;
 		push_ptr_a <= pointer;
@@ -10967,7 +10961,7 @@ module arm925t_predict (
 		else if (i_repair) begin
 			pointer <= i_repair_pointer;
 			count <= i_repair_count;
-			ras_top <= staged_over(repair_top, stack[repair_top]);
+			ras_top <= stack_read;
 			case (i_repair_action)
 				CALL: begin
 					ras_top <= i_repair_link;
@@ -10976,7 +10970,6 @@ module arm925t_predict (
 				end
 				RETURN:
 					if (i_repair_count != 0) begin
-						ras_top <= staged_over(repair_under, stack[repair_under]);
 						pointer <= i_repair_pointer - 1'b1;
 						count <= i_repair_count - 1'b1;
 					end
@@ -11002,7 +10995,7 @@ module arm925t_predict (
 				end
 				RETURN:
 					if (count != 0) begin
-						ras_top <= staged_over(under, stack[under]);
+						ras_top <= stack_read;
 						pointer <= pointer - 1'b1;
 						count <= count - 1'b1;
 					end
@@ -11450,10 +11443,10 @@ module arm925t_rotate (
 	input wire [4:0] i_rot;
 	input wire i_register;
 	input wire i_carry;
-	output reg [31:0] o_value;
+	output wire [31:0] o_value;
 	output reg o_carry;
-	output reg o_preserve;
-	output reg o_rrx;
+	output wire o_preserve;
+	output wire o_rrx;
 	wire [31:0] stage [0:5];
 	assign stage[0] = i_value;
 	genvar _gv_sa_rot_stage_1;
@@ -11469,59 +11462,36 @@ module arm925t_rotate (
 	endgenerate
 	wire [31:0] left_mask = 32'hffffffff << i_amount[4:0];
 	wire [31:0] right_mask = 32'hffffffff >> i_amount[4:0];
+	wire zero = i_amount == 0;
+	wire full = (zero && !i_register) || |i_amount[7:5];
+	reg [31:0] mask;
 	always @(*) begin
 		if (_sv2v_0)
 			;
-		o_preserve = 0;
-		o_rrx = 0;
 		case (i_type)
-			0: begin
-				o_value = stage[5] & left_mask;
-				o_carry = stage[5][0];
-			end
-			1: begin
-				o_value = stage[5] & right_mask;
-				o_carry = stage[5][31];
-			end
-			2: begin
-				o_value = (stage[5] & right_mask) | ({32 {i_value[31]}} & ~right_mask);
-				o_carry = stage[5][31];
-			end
-			default: begin
-				o_value = stage[5];
-				o_carry = stage[5][31];
-			end
+			0: mask = (|i_amount[7:5] ? {32 {1'sb0}} : left_mask);
+			1, 2: mask = (full ? {32 {1'sb0}} : right_mask);
+			default: mask = (o_rrx ? {32 {1'sb0}} : {32 {1'sb1}});
 		endcase
-		if (i_amount == 0) begin
-			o_value = i_value;
+	end
+	assign o_rrx = ((i_type == 3) && zero) && !i_register;
+	assign o_preserve = zero && (i_register || (i_type == 0));
+	assign o_value = ((stage[5] & mask) | ({32 {(i_type == 2) && i_value[31]}} & ~mask)) | ({32 {o_rrx}} & {i_carry, i_value[31:1]});
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		if (o_preserve)
 			o_carry = i_carry;
-			o_preserve = 1;
-			if (!i_register)
-				case (i_type)
-					1: begin
-						o_value = 0;
-						o_carry = i_value[31];
-						o_preserve = 0;
-					end
-					2: begin
-						o_value = {32 {i_value[31]}};
-						o_carry = i_value[31];
-						o_preserve = 0;
-					end
-					3: begin
-						o_value = {i_carry, i_value[31:1]};
-						o_carry = i_value[0];
-						o_preserve = 0;
-						o_rrx = 1;
-					end
-					default:
-						;
-				endcase
-		end
-		else if ((i_type != 3) && |i_amount[7:5]) begin
-			o_value = (i_type == 2 ? {32 {i_value[31]}} : 32'd0);
-			o_carry = (i_type == 2 ? i_value[31] : (i_amount == 32 ? (i_type == 0 ? i_value[0] : i_value[31]) : 1'b0));
-		end
+		else if (o_rrx)
+			o_carry = i_value[0];
+		else if (i_type == 3)
+			o_carry = stage[5][31];
+		else if (!full)
+			o_carry = (i_type == 0 ? stage[5][0] : stage[5][31]);
+		else if ((i_type == 2) || zero)
+			o_carry = i_value[31];
+		else
+			o_carry = (i_amount == 32) && (i_type == 0 ? i_value[0] : i_value[31]);
 	end
 	initial _sv2v_0 = 0;
 endmodule
