@@ -7753,11 +7753,12 @@ module arm925t_execute (
 		if (a[95])
 			right_a[31] = flags[1];
 	end
-	wire [31:0] base = ((a[277-:4] == BLOCK) && !a[266] ? block_base : a[230-:32]);
+	(* dont_retime *) reg [31:0] address_base;
+	(* dont_retime *) reg indexed;
+	(* dont_retime *) reg subtract;
 	wire [31:0] offset = {(a[95] ? flags[1] : a[198]), a[197:167]};
-	wire subtract = (a[277-:4] == MEM) && !a[425];
-	wire [31:0] indexed = (base + (offset ^ {32 {subtract}})) + {31'b0000000000000000000000000000000, subtract};
-	wire base_only = (a[277-:4] == SWP) || ((a[277-:4] == MEM) && !a[426]);
+	wire [31:0] delta = {32 {indexed}} & (offset ^ {32 {subtract}});
+	wire [31:0] cache_address = (address_base + delta) + {31'b0000000000000000000000000000000, subtract};
 	wire [31:0] address_sum;
 	arm925t_alu u_alu(
 		.o_sum(address_sum),
@@ -7804,6 +7805,13 @@ module arm925t_execute (
 	assign accept = i_valid && o_ready;
 	assign o_valid = ((a_valid && a_ready) && !i_flush) && !o_redirect;
 	assign finish = o_valid && i_ready;
+	always @(posedge i_clk)
+		if (a_space) begin
+			if (i_valid && (((i_kind == MEM) || (i_kind == SWP)) || ((i_kind == BLOCK) && i_first)))
+				address_base <= operand[0+:32];
+			indexed <= (i_kind == BLOCK) || ((i_kind == MEM) && i_instruction[24]);
+			subtract <= ((i_kind == MEM) && i_instruction[24]) && !i_instruction[23];
+		end
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = (a_valid && a_ready) && i_ready;
 	wire [1:0] writes_lanes = {((i_kind == MULL) || (i_kind == MEM)) || (i_kind == BLOCK), ((((((i_kind == DP) || (i_kind == MRS)) || (i_kind == MUL)) || (i_kind == MULL)) || (i_kind == BR)) || (i_kind == PREFIX)) || (i_kind == SUFFIX)};
@@ -7912,7 +7920,7 @@ module arm925t_execute (
 		o_write = a[232-:2] & {2 {condition_pass && !a[267]}};
 		o_result[0+:32] = (a[32] ? byte_shifted : alu_result);
 		o_result[32+:32] = 0;
-		o_address = (base_only ? base : indexed);
+		o_address = cache_address;
 		o_store_data = store_a;
 		o_memory = ((((a[277-:4] == MEM) || (a[277-:4] == BLOCK)) || (a[277-:4] == SWP)) && condition_pass) && !a[267];
 		o_store = (((a[277-:4] == SWP) || (((a[277-:4] == MEM) || (a[277-:4] == BLOCK)) && !a[422])) && condition_pass) && !a[267];

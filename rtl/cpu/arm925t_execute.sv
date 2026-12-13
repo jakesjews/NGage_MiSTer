@@ -322,14 +322,15 @@ module arm925t_execute #(
         left_a=late_value[0];right_a=late_value[1];special_a=late_value[2];store_a=late_value[3];
         if(a.rrx)right_a[31]=flags[1];
     end
-    // The D-cache index does not need the general bypass or ALU.
-    // S has captured the base and offset, including any shift. An
-    // LDM/STM reuses the first base for all its later transfers.
-    wire [31:0] base = a.kind==BLOCK&&!a.first ? block_base : a.left;
+    // Keep the first base of a block in its own register through
+    // every following transfer. S also decides whether to add, subtract
+    // or pass Rn straight through. A post-indexed operation adds zero
+    // here while its write-back goes through the normal ALU.
+    (* dont_retime *) logic [31:0] address_base;
+    (* dont_retime *) logic indexed,subtract;
     wire [31:0] offset = {a.rrx ? flags[1] : a.right[31],a.right[30:0]};
-    wire subtract = a.kind==MEM&&!a.ins[23];
-    wire [31:0] indexed = base + (offset ^ {32{subtract}}) + {31'b0,subtract};
-    wire base_only = a.kind==SWP || (a.kind==MEM&&!a.ins[24]);
+    wire [31:0] delta = {32{indexed}} & (offset ^ {32{subtract}});
+    wire [31:0] cache_address = address_base + delta + {31'b0,subtract};
     logic [31:0] address_sum;
     arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
@@ -385,6 +386,12 @@ module arm925t_execute #(
     assign accept=i_valid&&o_ready;
     assign o_valid=a_valid&&a_ready&&!i_flush&&!o_redirect;
     assign finish=o_valid&&i_ready;
+    always_ff @(posedge i_clk) if(a_space)begin
+        if(i_valid&&(i_kind==MEM||i_kind==SWP||(i_kind==BLOCK&&i_first)))
+            address_base<=operand[0];
+        indexed<=i_kind==BLOCK||(i_kind==MEM&&i_instruction[24]);
+        subtract<=i_kind==MEM&&i_instruction[24]&&!i_instruction[23];
+    end
     assign o_a_valid=a_valid;
     // Decode uses this only for the next owner's dependencies.
     // o_valid, finish and o_ready still include both cancellations.
@@ -455,7 +462,7 @@ module arm925t_execute #(
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
                 o_result[0]=a.byte_move?byte_shifted:alu_result;o_result[1]=0;
-                o_address=base_only ? base : indexed;
+                o_address=cache_address;
                 o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
@@ -541,7 +548,8 @@ module arm925t_execute #(
         end
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
-        assert (o_address==(base_only ? left_a : address_sum))
+        assert (address_base==left_a) else $fatal(1,"Lost the active address base");
+        assert (o_address==((a.kind==SWP||(a.kind==MEM&&!a.ins[24])) ? left_a : address_sum))
             else $fatal(1,"Registered address operands disagree with ALU");
     end
     always @(posedge i_clk)
