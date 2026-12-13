@@ -266,6 +266,14 @@ media type must be 6, EMediaFlash).
 
 ## NOR flash (CS0, CS1) — `ngage_flash.c`
 
+The experimental RTL bridge uses a synchronous enable at 104/3 MHz for
+the x16 flash bus (Nokia NEM-4 service manual, issue 2, section 7, p. 7-7).
+It models a buffered array word as two flash slots and waits for DDR data
+when necessary. The CPU, SDRAM, DDR capture and NOR busy timers keep their
+104 MHz clock. This cadence is shared with QD in the model. The QD rate
+and the exact access and burst wait states remain unverified. Run
+`make -C sim upp` to check the cadence and chip selection.
+
 | Item | Model | Evidence | Conf. |
 |---|---|---|---|
 | Command set | AMD: unlock `0xAAA`/`0x554` (word `0x555`/`0x2AA`), `0xA0` program, `0x80`…`0x30` sector erase, `0x90` autoselect, `0x98` CFI, `0xF0` reset; Samsung `0x60` block lock/unlock accepted, blocks never locked | bootstrap `0x0C004748` routines; medint.pdd `0x5037FE44`, `0x50380020` | A |
