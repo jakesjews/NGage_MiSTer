@@ -357,22 +357,20 @@ module upp_bus #(
 	wire         rd_tail = sdr_pair && rd_pend <= 4'd4;
 	wire         rd_go   = sdr_free && (rd_pend == 4'd0 || (rd_tail && !pb_hit));
 
-	// tb's block test, word index and next block without nxt's adder on the
-	// bus address. In a clock with ack high the bus shows the beat being
-	// answered, which came from blk's line buffer, so wb_adr[31:4] == blk;
-	// nxt(wb_adr) then stays in blk exactly when it does not cross the
-	// block's end (bits 3:2 at 3 in a burst that is not wrap-4), and the
-	// block it crosses into is blk's successor in the burst's order.
-	wire        tb_cross  = wb_bte != 2'b01 && wb_adr[3:2] == 2'b11;
-	wire        tb_in_blk = ack_q ? !tb_cross : wb_adr[31:4] == blk;
-	wire [1:0]  tb_idx    = wb_adr[3:2] + {1'b0, ack_q};
-	wire [27:0] blk_next  = wb_bte == 2'b10 ? {blk[27:1], ~blk[0]} :
-	                        wb_bte == 2'b11 ? {blk[27:2], blk[1:0] + 2'd1} : blk + 28'd1;
-	wire [31:0] tb_start  = ack_q ? {blk_next, 4'b0000} : wb_adr;   // tb, where a new block starts
+	// Track the requested word against the line buffer. Start with
+	// the accepted address, then advance only as each reply is
+	// registered. A wrap-4 burst stays in its block. Hold the
+	// crossing until the next SDRAM request can be issued.
+	logic       tb_in_blk;
+	logic [1:0] tb_idx, rd_bte;
+	wire [27:0] blk_next = rd_bte == 2'b10 ? {blk[27:1], ~blk[0]} :
+	                       rd_bte == 2'b11 ? {blk[27:2], blk[1:0] + 2'd1} : blk + 28'd1;
+	wire [31:0] tb_start = {blk_next, 4'b0000};
 	wire        tb_have   = lb_v[tb_idx] || (lb_in && sdr_rword == tb_idx);
 	wire [31:0] tb_word   = (lb_in && sdr_rword == tb_idx) ? sdr_rdata : lb[tb_idx];
 `ifndef SYNTHESIS
 	always_ff @(posedge clk) if (!reset && state == S_SDR_RD && tb_ok) begin
+		assert (rd_bte == wb_bte) else $fatal(1, "upp_bus: burst type changed");
 		if (ack_q) assert (wb_adr[31:4] == blk) else $fatal(1, "upp_bus: an answered SDRAM beat outside blk");
 		assert (tb_in_blk == (tb[31:4] == blk)) else $fatal(1, "upp_bus: tb_in_blk");
 		assert (tb_idx == tb[3:2]) else $fatal(1, "upp_bus: tb_idx");
@@ -559,6 +557,9 @@ module upp_bus #(
 		// An idle controller can stage the whole SDRAM request.
 		// Only the request bit has to wait for target selection.
 		if (state == S_IDLE && sdr_free) begin
+			tb_idx    <= wb_adr[3:2];
+			rd_bte    <= wb_bte;
+			tb_in_blk <= 1'b1;
 			sdr_addr <= rd_word;
 			sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 			// The byte enables select the first word. Replication
@@ -681,11 +682,14 @@ module upp_bus #(
 					state <= S_IDLE;
 				end else if (tb_in_blk) begin
 					if (tb_have) begin
+						tb_idx    <= tb_idx + 2'd1;
+						tb_in_blk <= rd_bte == 2'b01 || tb_idx != 2'b11;
 						dat_q <= tb_word;
 						ack_q <= 1'b1;
 					end
 				end else if (sdr_free && rd_pend == 4'd0) begin
 					// the burst runs on into the next block
+					tb_in_blk <= 1'b1;
 					blk      <= tb_start[31:4];
 					lb_v     <= 4'b0000;
 					sdr_req  <= 1'b1;

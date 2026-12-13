@@ -519,6 +519,9 @@ void masked_write_bursts(Bench &b) {
 				for (int i = 0; i < count; i++)
 					x.beats[i].sel = 1u << ((i + i / 4 + off) & 3);
 				b.run(x);
+				// Check the read cursor in the same burst order, even
+				// across a block boundary with the current line still filling.
+				b.run(b.burst(false, base + 4 * off, count, bte, "SDRAM burst order"));
 				b.run(b.burst(false, base, 16, 0, "masked SDRAM readback"));
 			}
 		}
