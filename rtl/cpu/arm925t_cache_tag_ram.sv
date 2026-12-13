@@ -624,41 +624,70 @@ assign first_dirty = 4'(pri_enc(dirty_scan));
 assign dirty_found = dirty_group_live[scan_way] && |dirty_scan;
 always_ff @(posedge i_clk) if (!i_hold || tag_ram_clean || line_clear) dirty_read_bit_ff <= rd_set[3:0];
 
-// ARM925T: metadata uses RAM banks; the short port compares captured
-// descriptors after their RAM-read edge, as the tag/byte data port does.
-// Valid and dirty maintenance enables are deliberately independent.
+// Sample metadata forwarding on the same edges as the banks.
+// The D-cache already compares the addresses on the RAM's input
+// side for the tag and byte lanes. Capture metadata's comparison on
+// its own enables, which also run during maintenance holds. Keep the
+// I-cache address adder and prediction mux clear of this comparison.
 logic [SET_W-1:0] meta_v_read, meta_v_write, meta_v_pending;
-logic [SET_W-1:0] meta_d_write;
+logic [SET_W-1:0] meta_d_write, meta_now_v_write;
 logic [SET_W-5:0] meta_d_read;
-logic [SET_W-1:0] meta_now_v_read, meta_now_v_write, meta_now_d_read, meta_now_d_write;
-logic [WAYS-1:0] meta_now_v_en,meta_now_d_en,meta_pending_en;
-logic meta_now_dirty;
-if (1) begin : g_short_descriptors
-    always_ff @(posedge i_clk) begin
+logic [WAYS-1:0] meta_now_v_en, meta_now_d_en, meta_pending_en;
+logic meta_now_dirty, v_match_q, d_match_q, write_match_q, pending_match_q;
+wire now_v_match = REG_COLLISION ? v_match_q : meta_now_v_write == meta_v_read;
+wire write_match = REG_COLLISION ? write_match_q :
+        meta_v_write[SET_W-1:VG_W] == meta_v_read[SET_W-1:VG_W];
+wire pending_match = REG_COLLISION ? pending_match_q :
+        meta_v_pending[SET_W-1:VG_W] == meta_v_read[SET_W-1:VG_W];
+
+always_ff @(posedge i_clk) begin
         if (!i_hold || tag_ram_clear || line_clear) begin
-            meta_v_read<=rd_set;meta_v_write<=valid_write_set;meta_v_pending<=pend_addr;
-            meta_pending_en<=pend_sel&{WAYS{pend_en}};
-            meta_now_v_read<=rd_set;meta_now_v_write<=tag_ram_wr_addr;
-            meta_now_v_en<=wr_sel&{WAYS{tag_ram_wr_en}};
+                meta_v_read <= rd_set;
+                meta_v_write <= valid_write_set;
+                meta_v_pending <= pend_addr;
+                meta_pending_en <= pend_sel & {WAYS{pend_en}};
+                meta_now_v_write <= tag_ram_wr_addr;
+                meta_now_v_en <= wr_sel & {WAYS{tag_ram_wr_en}};
+                v_match_q <= rd_set == tag_ram_wr_addr;
+                write_match_q <= rd_set[SET_W-1:VG_W] == valid_write_set[SET_W-1:VG_W];
+                pending_match_q <= rd_set[SET_W-1:VG_W] == pend_addr[SET_W-1:VG_W];
         end
         if (!i_hold || tag_ram_clean || line_clear) begin
-            meta_d_read<=dirty_read_group;meta_d_write<=dirty_write_set;
-            meta_now_d_read<=rd_set;meta_now_d_write<=tag_ram_wr_addr;
-            meta_now_d_en<=wr_sel&{WAYS{tag_ram_wr_en}};
-            meta_now_dirty<=i_cache_tag_dirty;
+                meta_d_read <= dirty_read_group;
+                meta_d_write <= dirty_write_set;
+                d_match_q <= rd_set == tag_ram_wr_addr;
+                meta_now_d_en <= wr_sel & {WAYS{tag_ram_wr_en}};
+                meta_now_dirty <= i_cache_tag_dirty;
         end
-        if (i_reset) begin meta_now_v_en<=0;meta_now_d_en<=0;meta_pending_en<=0;end
-    end
-end : g_short_descriptors
+        if (i_reset) begin
+                meta_now_v_en <= 0;
+                meta_now_d_en <= 0;
+                meta_pending_en <= 0;
+        end
+end
 
 for (genvar w=0; w<WAYS; w++) begin : g_metadata
         logic [LINES/VALID_GROUP-1:0] valid_live;
-        // Keep the group selector out of the address adder's clock.
-        // Snapshot the live flags on exactly the metadata RAM's read
-        // edge. The matching registered index selects the pre-write
-        // flag next to the RAM output, with the same collision bypass.
-        logic [LINES/VALID_GROUP-1:0] valid_flags;
-        wire valid_live_q = valid_flags[meta_v_read[SET_W-1:VG_W]];
+        // Split the D-cache live flag mux across the read edge.
+        // Low address bits arrive first. Select one of four adjacent
+        // flags before registering and use only the upper bits after.
+        localparam integer EARLY = REG_COLLISION && SET_W > VG_W + 2 ? 2 : 0;
+        localparam integer ROWS = (LINES/VALID_GROUP) >> EARLY;
+        logic [ROWS-1:0] valid_flags;
+        wire valid_live_q = valid_flags[meta_v_read[SET_W-1:VG_W+EARLY]];
+        for (genvar r=0; r<ROWS; r++) begin : g_row
+                wire [2**EARLY-1:0] flags = valid_live[r*(2**EARLY) +: 2**EARLY];
+                logic selected;
+                if (EARLY == 0) begin : g_all
+                        assign selected = flags[0];
+                end else begin : g_quarter
+                        assign selected = flags[rd_set[VG_W +: 2]];
+                end
+                always_ff @(posedge i_clk) begin
+                        if (!i_hold || tag_ram_clear || line_clear) valid_flags[r] <= selected;
+                        if (i_reset) valid_flags[r] <= 1'b0;
+                end
+        end
         logic [VALID_GROUP-1:0] valid_group_q;
         logic [VG_W-1:0] valid_read_bit;
         always_ff @(posedge i_clk) begin
@@ -666,9 +695,7 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                 else if (pend_en && pend_sel[w]) valid_live[pend_addr[SET_W-1:VG_W]] <= 1'b1;
                 if (!i_hold || tag_ram_clear || line_clear) begin
                         valid_read_bit <= rd_set[VG_W-1:0];
-                        valid_flags <= valid_live;
                 end
-                if (i_reset) valid_flags <= '0;
         end
         logic [VALID_GROUP-1:0] valid_lane_we, valid_lane_wd, valid_lane_q;
         if (1) begin : g_valid_lanes
@@ -696,9 +723,9 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                                 forward_bit <= write_bit;
                         end
                 end
-                assign valid_group_q[b] = collision && meta_v_write[SET_W-1:VG_W]==meta_v_read[SET_W-1:VG_W] ? forward_bit : read_bit;
+                assign valid_group_q[b] = collision && write_match ? forward_bit : read_bit;
         end
-        assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && meta_v_pending[SET_W-1:VG_W]==meta_v_read[SET_W-1:VG_W])) && valid_group_q[valid_read_bit];
+        assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && pending_match)) && valid_group_q[valid_read_bit];
 
         // Sixteen banks preserve the old 16-line-per-clock clean scanner.
         // No serial walk is introduced for clean/test-and-clean. Each bank
@@ -772,8 +799,8 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         end
         assign dirty_s1_raw[w] = dirty_group_live[w] && dirty_group_q[w][dirty_read_bit_ff];
         if (1) begin : g_short
-                assign valid_q[w] = (meta_now_v_en[w] && meta_now_v_write==meta_now_v_read) || valid_s1_raw[w];
-                assign dirty_q[w] = meta_now_d_en[w] && meta_now_d_write==meta_now_d_read ? meta_now_dirty : dirty_s1_raw[w];
+                assign valid_q[w] = (meta_now_v_en[w] && now_v_match) || valid_s1_raw[w];
+                assign dirty_q[w] = meta_now_d_en[w] && d_match_q ? meta_now_dirty : dirty_s1_raw[w];
         end : g_short
 end
 

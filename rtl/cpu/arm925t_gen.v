@@ -989,50 +989,71 @@ module arm925t_cache_tag_ram (
 	reg [SET_W - 1:0] meta_v_write;
 	reg [SET_W - 1:0] meta_v_pending;
 	reg [SET_W - 1:0] meta_d_write;
-	reg [SET_W - 5:0] meta_d_read;
-	reg [SET_W - 1:0] meta_now_v_read;
 	reg [SET_W - 1:0] meta_now_v_write;
-	reg [SET_W - 1:0] meta_now_d_read;
-	reg [SET_W - 1:0] meta_now_d_write;
+	reg [SET_W - 5:0] meta_d_read;
 	reg [WAYS - 1:0] meta_now_v_en;
 	reg [WAYS - 1:0] meta_now_d_en;
 	reg [WAYS - 1:0] meta_pending_en;
 	reg meta_now_dirty;
-	generate
-		if (1) begin : g_short_descriptors
-			always @(posedge i_clk) begin
-				if ((!i_hold || tag_ram_clear) || line_clear) begin
-					meta_v_read <= rd_set;
-					meta_v_write <= valid_write_set;
-					meta_v_pending <= pend_addr;
-					meta_pending_en <= pend_sel & {WAYS {pend_en}};
-					meta_now_v_read <= rd_set;
-					meta_now_v_write <= tag_ram_wr_addr;
-					meta_now_v_en <= wr_sel & {WAYS {tag_ram_wr_en}};
-				end
-				if ((!i_hold || tag_ram_clean) || line_clear) begin
-					meta_d_read <= dirty_read_group;
-					meta_d_write <= dirty_write_set;
-					meta_now_d_read <= rd_set;
-					meta_now_d_write <= tag_ram_wr_addr;
-					meta_now_d_en <= wr_sel & {WAYS {tag_ram_wr_en}};
-					meta_now_dirty <= i_cache_tag_dirty;
-				end
-				if (i_reset) begin
-					meta_now_v_en <= 0;
-					meta_now_d_en <= 0;
-					meta_pending_en <= 0;
-				end
-			end
+	reg v_match_q;
+	reg d_match_q;
+	reg write_match_q;
+	reg pending_match_q;
+	wire now_v_match = (REG_COLLISION ? v_match_q : meta_now_v_write == meta_v_read);
+	wire write_match = (REG_COLLISION ? write_match_q : meta_v_write[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]);
+	wire pending_match = (REG_COLLISION ? pending_match_q : meta_v_pending[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]);
+	always @(posedge i_clk) begin
+		if ((!i_hold || tag_ram_clear) || line_clear) begin
+			meta_v_read <= rd_set;
+			meta_v_write <= valid_write_set;
+			meta_v_pending <= pend_addr;
+			meta_pending_en <= pend_sel & {WAYS {pend_en}};
+			meta_now_v_write <= tag_ram_wr_addr;
+			meta_now_v_en <= wr_sel & {WAYS {tag_ram_wr_en}};
+			v_match_q <= rd_set == tag_ram_wr_addr;
+			write_match_q <= rd_set[SET_W - 1:VG_W] == valid_write_set[SET_W - 1:VG_W];
+			pending_match_q <= rd_set[SET_W - 1:VG_W] == pend_addr[SET_W - 1:VG_W];
 		end
-	endgenerate
+		if ((!i_hold || tag_ram_clean) || line_clear) begin
+			meta_d_read <= dirty_read_group;
+			meta_d_write <= dirty_write_set;
+			d_match_q <= rd_set == tag_ram_wr_addr;
+			meta_now_d_en <= wr_sel & {WAYS {tag_ram_wr_en}};
+			meta_now_dirty <= i_cache_tag_dirty;
+		end
+		if (i_reset) begin
+			meta_now_v_en <= 0;
+			meta_now_d_en <= 0;
+			meta_pending_en <= 0;
+		end
+	end
 	genvar _gv_w_2;
 	generate
 		for (_gv_w_2 = 0; _gv_w_2 < WAYS; _gv_w_2 = _gv_w_2 + 1) begin : g_metadata
 			localparam w = _gv_w_2;
 			reg [(LINES / VALID_GROUP) - 1:0] valid_live;
-			reg [(LINES / VALID_GROUP) - 1:0] valid_flags;
-			wire valid_live_q = valid_flags[meta_v_read[SET_W - 1:VG_W]];
+			localparam integer EARLY = (REG_COLLISION && (SET_W > (VG_W + 2)) ? 2 : 0);
+			localparam integer ROWS = (LINES / VALID_GROUP) >> EARLY;
+			reg [ROWS - 1:0] valid_flags;
+			wire valid_live_q = valid_flags[meta_v_read[SET_W - 1:VG_W + EARLY]];
+			genvar _gv_r_1;
+			for (_gv_r_1 = 0; _gv_r_1 < ROWS; _gv_r_1 = _gv_r_1 + 1) begin : g_row
+				localparam r = _gv_r_1;
+				wire [(2 ** EARLY) - 1:0] flags = valid_live[r * (2 ** EARLY)+:2 ** EARLY];
+				wire selected;
+				if (EARLY == 0) begin : g_all
+					assign selected = flags[0];
+				end
+				else begin : g_quarter
+					assign selected = flags[rd_set[VG_W+:2]];
+				end
+				always @(posedge i_clk) begin
+					if ((!i_hold || tag_ram_clear) || line_clear)
+						valid_flags[r] <= selected;
+					if (i_reset)
+						valid_flags[r] <= 1'b0;
+				end
+			end
 			wire [VALID_GROUP - 1:0] valid_group_q;
 			reg [VG_W - 1:0] valid_read_bit;
 			always @(posedge i_clk) begin
@@ -1040,12 +1061,8 @@ module arm925t_cache_tag_ram (
 					valid_live <= 1'sb0;
 				else if (pend_en && pend_sel[w])
 					valid_live[pend_addr[SET_W - 1:VG_W]] <= 1'b1;
-				if ((!i_hold || tag_ram_clear) || line_clear) begin
+				if ((!i_hold || tag_ram_clear) || line_clear)
 					valid_read_bit <= rd_set[VG_W - 1:0];
-					valid_flags <= valid_live;
-				end
-				if (i_reset)
-					valid_flags <= 1'sb0;
 			end
 			wire [VALID_GROUP - 1:0] valid_lane_we;
 			wire [VALID_GROUP - 1:0] valid_lane_wd;
@@ -1083,9 +1100,9 @@ module arm925t_cache_tag_ram (
 						collision <= write_bank;
 						forward_bit <= write_bit;
 					end
-				assign valid_group_q[b] = (collision && (meta_v_write[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]) ? forward_bit : read_bit);
+				assign valid_group_q[b] = (collision && write_match ? forward_bit : read_bit);
 			end
-			assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && (meta_v_pending[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]))) && valid_group_q[valid_read_bit];
+			assign valid_s1_raw[w] = (valid_live_q || (meta_pending_en[w] && pending_match)) && valid_group_q[valid_read_bit];
 			if (TRACK_DIRTY) begin : g_dirty
 				reg [(LINES / 16) - 1:0] dirty_initialized;
 				reg [(LINES / 16) - 1:0] dirty_flags;
@@ -1164,8 +1181,8 @@ module arm925t_cache_tag_ram (
 			end
 			assign dirty_s1_raw[w] = dirty_group_live[w] && dirty_group_q[(w * 16) + dirty_read_bit_ff];
 			if (1) begin : g_short
-				assign valid_q[w] = (meta_now_v_en[w] && (meta_now_v_write == meta_now_v_read)) || valid_s1_raw[w];
-				assign dirty_q[w] = (meta_now_d_en[w] && (meta_now_d_write == meta_now_d_read) ? meta_now_dirty : dirty_s1_raw[w]);
+				assign valid_q[w] = (meta_now_v_en[w] && now_v_match) || valid_s1_raw[w];
+				assign dirty_q[w] = (meta_now_d_en[w] && d_match_q ? meta_now_dirty : dirty_s1_raw[w]);
 			end
 		end
 	endgenerate
