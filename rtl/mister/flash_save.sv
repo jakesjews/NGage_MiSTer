@@ -177,7 +177,6 @@ module flash_save #(
 	always_ff @(posedge clk) begin
 		note  <= 2'd0;
 		saved <= 1'b0;
-		if (save_now && !forced) force_q <= 1'b1;
 		forced <= save_now;
 
 		// changes
@@ -364,6 +363,9 @@ module flash_save #(
 
 			default: ;
 		endcase
+
+		// A new manual request wins over a pass finishing on this edge.
+		if (save_now && !forced) force_q <= 1'b1;
 
 		// A new mount drops pending work for the old backing file.
 		if (img_mounted) begin

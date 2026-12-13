@@ -486,6 +486,19 @@ int main(int argc, char **argv) {
 	b.run(100);
 	CHECK_EQ(b.saved_pulses, 2, "save now with nothing to save reports at once");
 
+	// Ask for a save on the exact clock the automatic pass checks its
+	// empty queue. The request still needs a completion notification.
+	b.hps.written.clear();
+	b.saved_pulses = 0;
+	b.program(0x380100, 0x5555);
+	while (b.hps.written.empty() && b.cyc < b.last_mark + MAXC) b.tick();
+	CHECK(!b.hps.written.empty(), "automatic write reached the file");
+	b.tick();  // sd_ack fell, the controller advances to the queue check
+	b.t->save_now = 1; b.run(10); b.t->save_now = 0;
+	b.settle(1000000);
+	check_written(b, {0x3801}, "save now as write-back ends");
+	CHECK_EQ(b.saved_pulses, 1, "manual save at the end of automatic write-back");
+
 	// a stream of changes: written back MAX_CLKS after the first at the latest
 	printf("stream of changes\n");
 	b.hps.written.clear();
