@@ -13,7 +13,7 @@ module arm925t_alu  (
     input  logic [3:0]  i_op,
     input  logic [3:0]  i_flags,
     input  logic        i_shift_carry,
-    output logic [31:0] o_result,
+    output logic [31:0] o_result, o_sum,
     output logic [3:0]  o_flags
 );
     logic inv_a, inv_b, cin, arithmetic;
@@ -27,33 +27,30 @@ module arm925t_alu  (
     assign a = i_a ^ {32{inv_a}};
     assign b = i_b ^ {32{inv_b}};
     assign sum = {1'b0, a} + {1'b0, b} + {32'd0, cin};
+    // Each logical bit is a four-entry truth table addressed by {A,B}.
+    // Decode the operation once, independently of the forwarded operands.
+    logic [3:0] truth;
     logic [31:0] logic_result;
-    logic arith_zero, logic_zero;
     always_comb begin
+        arithmetic = 0;
         case (i_op)
-            4'h0, 4'h8: logic_result = i_a & i_b;
-            4'h1, 4'h9: logic_result = i_a ^ i_b;
-            4'hc: logic_result = i_a | i_b;
-            4'he: logic_result = i_a & ~i_b;
-            4'hf: logic_result = ~i_b;
-            default: logic_result = i_b;
+            4'h0, 4'h8: truth = 4'b1000; // AND, TST
+            4'h1, 4'h9: truth = 4'b0110; // EOR, TEQ
+            4'hc: truth = 4'b1110; // ORR
+            4'hd: truth = 4'b1010; // MOV
+            4'he: truth = 4'b0100; // BIC
+            4'hf: truth = 4'b0101; // MVN
+            default: begin truth = 0; arithmetic = 1; end
         endcase
-        arith_zero = (a ^ b) == {a[30:0] | b[30:0], cin};
-        logic_zero = logic_result == 0;
     end
+    for(genvar n=0;n<32;n++)begin : g_bit
+        assign logic_result[n]=truth[{i_a[n],i_b[n]}];
+    end
+    wire arith_zero = (a ^ b) == {a[30:0] | b[30:0], cin};
+    assign o_sum = sum[31:0];
+    assign o_result = arithmetic ? o_sum : logic_result;
     always_comb begin
-        arithmetic = 1'b0;
-        case (i_op)
-            4'h0, 4'h8: o_result = i_a & i_b;
-            4'h1, 4'h9: o_result = i_a ^ i_b;
-            4'hc: o_result = i_a | i_b;
-            4'hd: o_result = i_b;
-            4'he: o_result = i_a & ~i_b;
-            4'hf: o_result = ~i_b;
-            default: begin o_result = sum[31:0]; arithmetic = 1'b1; end
-        endcase
-        o_flags = {o_result[31], o_result == 0, i_shift_carry, i_flags[0]};
-        o_flags[3:2] = {logic_result[31], logic_zero};
+        o_flags = {logic_result[31], logic_result == 0, i_shift_carry, i_flags[0]};
         if (arithmetic) begin
             // Arithmetic NZ does not need to wait for the logical/result mux.
             o_flags[3:2] = {sum[31], arith_zero};

@@ -181,6 +181,7 @@ module arm925t_alu (
 	i_flags,
 	i_shift_carry,
 	o_result,
+	o_sum,
 	o_flags
 );
 	reg _sv2v_0;
@@ -189,7 +190,8 @@ module arm925t_alu (
 	input wire [3:0] i_op;
 	input wire [3:0] i_flags;
 	input wire i_shift_carry;
-	output reg [31:0] o_result;
+	output wire [31:0] o_result;
+	output wire [31:0] o_sum;
 	output reg [3:0] o_flags;
 	wire inv_a;
 	wire inv_b;
@@ -205,41 +207,39 @@ module arm925t_alu (
 	assign a = i_a ^ {32 {inv_a}};
 	assign b = i_b ^ {32 {inv_b}};
 	assign sum = ({1'b0, a} + {1'b0, b}) + {32'd0, cin};
-	reg [31:0] logic_result;
-	reg arith_zero;
-	reg logic_zero;
+	reg [3:0] truth;
+	wire [31:0] logic_result;
 	always @(*) begin
 		if (_sv2v_0)
 			;
+		arithmetic = 0;
 		case (i_op)
-			4'h0, 4'h8: logic_result = i_a & i_b;
-			4'h1, 4'h9: logic_result = i_a ^ i_b;
-			4'hc: logic_result = i_a | i_b;
-			4'he: logic_result = i_a & ~i_b;
-			4'hf: logic_result = ~i_b;
-			default: logic_result = i_b;
-		endcase
-		arith_zero = (a ^ b) == {a[30:0] | b[30:0], cin};
-		logic_zero = logic_result == 0;
-	end
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		arithmetic = 1'b0;
-		case (i_op)
-			4'h0, 4'h8: o_result = i_a & i_b;
-			4'h1, 4'h9: o_result = i_a ^ i_b;
-			4'hc: o_result = i_a | i_b;
-			4'hd: o_result = i_b;
-			4'he: o_result = i_a & ~i_b;
-			4'hf: o_result = ~i_b;
+			4'h0, 4'h8: truth = 4'b1000;
+			4'h1, 4'h9: truth = 4'b0110;
+			4'hc: truth = 4'b1110;
+			4'hd: truth = 4'b1010;
+			4'he: truth = 4'b0100;
+			4'hf: truth = 4'b0101;
 			default: begin
-				o_result = sum[31:0];
-				arithmetic = 1'b1;
+				truth = 0;
+				arithmetic = 1;
 			end
 		endcase
-		o_flags = {o_result[31], o_result == 0, i_shift_carry, i_flags[0]};
-		o_flags[3:2] = {logic_result[31], logic_zero};
+	end
+	genvar _gv_n_1;
+	generate
+		for (_gv_n_1 = 0; _gv_n_1 < 32; _gv_n_1 = _gv_n_1 + 1) begin : g_bit
+			localparam n = _gv_n_1;
+			assign logic_result[n] = truth[{i_a[n], i_b[n]}];
+		end
+	endgenerate
+	wire arith_zero = (a ^ b) == {a[30:0] | b[30:0], cin};
+	assign o_sum = sum[31:0];
+	assign o_result = (arithmetic ? o_sum : logic_result);
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		o_flags = {logic_result[31], logic_result == 0, i_shift_carry, i_flags[0]};
 		if (arithmetic) begin
 			o_flags[3:2] = {sum[31], arith_zero};
 			o_flags[1] = sum[32];
@@ -7589,7 +7589,9 @@ module arm925t_execute (
 		if (a[83])
 			right_a[31] = flags[1];
 	end
+	wire [31:0] address_sum;
 	arm925t_alu u_alu(
+		.o_sum(address_sum),
 		.i_a(left_a),
 		.i_b(right_a),
 		.i_op(a[90-:4]),
@@ -7737,7 +7739,7 @@ module arm925t_execute (
 		o_write = a[220-:2] & {2 {condition_pass && !a[255]}};
 		o_result[0+:32] = (a[32] ? byte_shifted : alu_result);
 		o_result[32+:32] = 0;
-		o_address = alu_result;
+		o_address = ((a[265-:4] == SWP) || ((a[265-:4] == MEM) && !a[414]) ? left_a : address_sum);
 		o_store_data = store_a;
 		o_memory = ((((a[265-:4] == MEM) || (a[265-:4] == BLOCK)) || (a[265-:4] == SWP)) && condition_pass) && !a[255];
 		o_store = (((a[265-:4] == SWP) || (((a[265-:4] == MEM) || (a[265-:4] == BLOCK)) && !a[410])) && condition_pass) && !a[255];
@@ -7757,15 +7759,9 @@ module arm925t_execute (
 				o_result[0+:32] = mult_result[31:0];
 				o_result[32+:32] = mult_result[63:32];
 			end
-			MEM: begin
-				o_address = (a[414] ? alu_result : left_a);
-				o_result[32+:32] = alu_result;
-			end
+			MEM: o_result[32+:32] = address_sum;
 			BLOCK: o_result[32+:32] = left_a + {{24 {a[31]}}, $signed(a[31-:8])};
-			SWP: begin
-				o_address = left_a;
-				o_store_data = right_a;
-			end
+			SWP: o_store_data = right_a;
 			default:
 				;
 		endcase
@@ -7847,6 +7843,9 @@ module arm925t_execute (
 					end
 			end
 	end
+	always @(posedge i_clk)
+		if ((!i_reset && a_valid) && (((a[265-:4] == BLOCK) || (a[265-:4] == MEM)) || (a[265-:4] == SUFFIX)))
+			;
 	always @(posedge i_clk)
 		if ((!i_reset && accept) && annul)
 			;

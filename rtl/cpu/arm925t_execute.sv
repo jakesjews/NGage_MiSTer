@@ -319,7 +319,8 @@ module arm925t_execute  (
         left_a=late_value[0];right_a=late_value[1];special_a=late_value[2];store_a=late_value[3];
         if(a.rrx)right_a[31]=flags[1];
     end
-    arm925t_alu u_alu(.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
+    logic [31:0] address_sum;
+    arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
     // S/A captures multiplier operands. A private first clock registers four
     // half-products from those registers; forwarding never precedes a DSP.
@@ -434,7 +435,11 @@ module arm925t_execute  (
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
                 o_result[0]=a.byte_move?byte_shifted:alu_result;o_result[1]=0;
-                o_address=alu_result;o_store_data=store_a;
+                // Memory and Thumb BL suffixes use only ADD or SUB.
+                // Drive the cache index directly from the carry chain
+                // except for SWP and post-indexed transfers.
+                o_address=a.kind==SWP||(a.kind==MEM&&!a.ins[24]) ? left_a : address_sum;
+                o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
                 o_pc_write=((a.writes[0]&&a.dest[0]==15)||(a.kind==SUFFIX&&!a.direct))&&condition_pass&&!a.fault;
@@ -445,9 +450,9 @@ module arm925t_execute  (
                     PREFIX:o_result[0]=a.target;
                     MUL:o_result[0]=mult_result[31:0];
                     MULL:begin o_result[0]=mult_result[31:0];o_result[1]=mult_result[63:32];end
-                    MEM:begin o_address=a.ins[24]?alu_result:left_a;o_result[1]=alu_result;end
+                    MEM:o_result[1]=address_sum;
                     BLOCK:o_result[1]=left_a+{{24{a.wb_offset[7]}},a.wb_offset};
-                    SWP:begin o_address=left_a;o_store_data=right_a;end
+                    SWP:o_store_data=right_a;
                     default:;
                 endcase
                 o_record_pointer=a.ras_pointer;o_record_count=a.ras_count;
@@ -499,6 +504,9 @@ module arm925t_execute  (
             a_new_m_match[i_advance_skid][src][lane];
     end
     // synthesis translate_off
+    always @(posedge i_clk)
+        if(!i_reset && a_valid && (a.kind==BLOCK || a.kind==MEM || a.kind==SUFFIX))
+            assert(address_sum==alu_result) else $fatal(1,"address selected a logical operation");
     always_ff @(posedge i_clk)
         if(!i_reset && accept && annul)
             assert(finish && wrong_prediction && i_pc==a.next_pc &&

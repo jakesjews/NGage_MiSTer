@@ -72,7 +72,8 @@ verilog = subprocess.check_output(['sv2v', '-I', str(root / 'rtl/cpu'), '--top=a
 end = verilog.index('endmodule', verilog.index('module arm925t_execute'))
 (out / 'execute_proof.v').write_text(verilog[:end] + '\talways @* assert(!btb_differs);\n' + verilog[end:])
 # From any state (no initial values), after one clock: the assertion holds.
-command = 'read_verilog -formal execute_proof.v; prep -top arm925t_execute; flatten; chformal -lower; ' \
+# Yosys can infer a ROM for the logical ALU table. Lower it for SAT.
+command = 'read_verilog -formal execute_proof.v; prep -top arm925t_execute; flatten; memory_map; chformal -lower; ' \
           'sat -seq 2 -prove-asserts -prove-skip 1 -verify'
 with (out / 'proof.log').open('w') as log:
     subprocess.run(['yosys', '-p', command], cwd=out, stdout=log, stderr=subprocess.STDOUT, check=True)
