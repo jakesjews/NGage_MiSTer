@@ -474,7 +474,9 @@ begin
                 line_req_ff             <= line_req_nxt;
                 adr_ctr_ff              <= adr_ctr_nxt;
                 lock_ff                 <= lock_nxt;
-                o_lock_any <= |lock_nxt;
+                // Reduce surviving locks while the TLB/cache decides whether
+                // to install one. An install wins even on a same-index clear.
+                o_lock_any <= lock_set_nxt || (|(lock_ff & ~o_reg_idx));
                 o_lock_owner <= i_lock_owner_move ? owner_advance_locked : owner_held_locked;
                 o_lock_return <= owner_held_locked;
 

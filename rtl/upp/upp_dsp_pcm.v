@@ -31,6 +31,9 @@ module upp_dsp_pcm (
 
     reg [3:0] state;
     reg [4:0] received;
+    // In RX, a frame is partial from its first non-final byte until rx_last.
+    // Keep that flag at the receive edge for the PCM idle command.
+    reg rx_partial;
     reg [7:0] header   [0:23];
     reg opened, first_buffer, requested, requested_half, final_valid, final_half;
     reg [1:0] free_halves;
@@ -71,7 +74,7 @@ module upp_dsp_pcm (
                         !full[half] && (header[11] == 1 || header[11] == 2);
     wire final_done = final_valid && (done[final_half] || (final_frames == 0 && full == 0));
     wire request_due = free_halves != 0 && !requested && !final_valid;
-    wire idle = state == RX && received == 0 && idle_slot && opened;
+    wire idle = state == RX && !rx_partial && idle_slot && opened;
 
     assign rx_ready = state == RX;
     assign tx_valid = state == REPLY;
@@ -160,6 +163,7 @@ module upp_dsp_pcm (
         if (reset) begin
             state             <= RX;
             received          <= 0;
+            rx_partial        <= 0;
             opened            <= 0;
             first_buffer      <= 1;
             requested         <= 0;
@@ -181,6 +185,7 @@ module upp_dsp_pcm (
             case (state)
                 RX: begin
                     if (rx_valid) begin
+                        rx_partial <= !rx_last;
                         if (received < 24) header[received] <= rx_data;
                         if (rx_last) begin
                             if (received >= 9 && received < 24 && header[3] == 8'he8 &&
