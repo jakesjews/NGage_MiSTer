@@ -360,13 +360,9 @@ module arm925t_execute #(
     logic [31:0] address_sum;
     arm925t_alu u_alu(.o_sum(address_sum),.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
-    // S/A captures multiplier operands. A private first clock registers four
-    // half-products from those registers; forwarding never precedes a DSP.
-    // Two carry-save layers and one final sum finish on the next clock.
-    // The full product takes the same edge as the four original partial
-    // products. Let Quartus map the complete multiply, including its sum,
-    // instead of forcing the combining adders after four DSP output flops.
-    // (Two sign bits above the 64 the instructions use.)
+    // The DSP samples the registered S/A operands. Add one sign bit
+    // for each input so the same multiplier handles signed long and
+    // unsigned products. The high two bits are unused.
     /* verilator lint_off UNUSEDSIGNAL */
     (* multstyle="dsp" *) logic signed [65:0] full_product;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -383,8 +379,23 @@ module arm925t_execute #(
     function automatic logic zero_sum64(input logic [63:0] x,y);
         zero_sum64=(x^y)=={x[62:0]|y[62:0],1'b0};
     endfunction
-    wire mul_z32=a.ins[21]?zero_sum32(product_saved[31:0],store_a):product[31:0]==0;
-    wire mul_z64=a.ins[21]?zero_sum64(product_saved,{left_a,store_a}):product==0;
+    // Compute the plain product's Z alongside the DSP. The lowest
+    // set bit of x*y is at the sum of the two lowest set bit positions.
+    // y | -y sets that bit and every higher one (all clear for zero).
+    // Mirrored, it marks the x bits whose product fits in the low word.
+    function automatic logic low_product_zero(input logic [31:0] x,y);
+        logic [31:0] mask,overlap;
+        mask=y | -y;
+        for(int k=0;k<32;k++)overlap[k]=x[k]&&mask[31-k];
+        return !(|overlap);
+    endfunction
+    logic product_z32,product_z64;
+    always_ff @(posedge i_clk) if(product_phase)begin
+        product_z32<=low_product_zero(a.right,a.special);
+        product_z64<=a.right==0||a.special==0;
+    end
+    wire mul_z32=a.ins[21]?zero_sum32(product_saved[31:0],store_a):product_z32;
+    wire mul_z64=a.ins[21]?zero_sum64(product_saved,{left_a,store_a}):product_z64;
     // Capture both DSP phases at S/A. A two-cycle multiply has a
     // product slot followed by execution. Accumulation uses the extra
     // saved product slot. Neither phase depends on the backend grant.
@@ -600,6 +611,10 @@ module arm925t_execute #(
     always @(posedge i_clk) if(!i_reset&&accept&&early_w[0]) begin
         assert ((s_wait[0]||(i_load_hit&&i_load_trust))&&operand[0]==i_mw_value[1][0])
             else $fatal(1,"W did not supply or reserve the early address base");
+    end
+    always @(posedge i_clk) if(!i_reset&&finish&&(a.kind==MUL||a.kind==MULL)) begin
+        assert (product_z32==(product[31:0]==0)&&product_z64==(product==0))
+            else $fatal(1,"Early zero flags disagree with the DSP product");
     end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
         if(late_base)

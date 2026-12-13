@@ -424,6 +424,17 @@ module execute_tb;
                 f=long_n!=0?{product[63],product==0,2'b11}:{product[31],product[31:0]==0,2'b11};
                 check(o_flags==f,"multiply NZ, C/V preserved");
             end
+        // Exercise every combination of trailing zeros. Shifting by
+        // 32 supplies zero. Nonzero factors can also produce a zero low
+        // word while the long product is still nonzero.
+        for(int long_n=0;long_n<2;long_n++)for(int x=0;x<=32;x++)for(int y=0;y<=32;y++)begin
+            reset_case(4'hb);i_kind=long_n!=0?14:13;
+            i_instruction=32'he0100090;i_used=6;
+            i_value[1]=(rnd()|1)<<x;i_value[2]=(rnd()|1)<<y;
+            product={32'b0,i_value[1]}*{32'b0,i_value[2]};
+            send();receive();
+            check(o_flags[2]==(long_n!=0?product==0:product[31:0]==0),"multiply zero boundary");
+        end
         // Dependent unshifted ALU chain: stale RF operands throughout, yet
         // one completed instruction per clock via registered late pickup.
         reset_case();i_instruction=32'he3a00000;i_used=0;i_dest[0]=0;send();
