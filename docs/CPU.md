@@ -176,16 +176,16 @@ forwarded directly to A. In the post-indexed case the old base goes to
 the cache and the ALU computes the new one. LDM and STM keep the
 first base for the rest of the block.
 
-The D-cache formats each word beside the tag comparison. M selects the
-way and registers the word, the mask and the store match together. W
-merges any bytes from the preceding store. A trusted W hit can supply
-an unshifted operand for arithmetic or a store on the same clock. A
-miss keeps the operand pending until the corresponding return.
+The D-cache formats the two ways and any bytes forwarded from a
+preceding store during M. It registers the selected, merged word
+at M/W. A trusted W hit can feed the ALU, a store, the shifter or
+the multiplier. For a shift or multiply the consumer waits in S
+until the word is safe. Other consumers can carry a missing operand
+into A and wait there for the corresponding return.
 
-For an immediate shift of a primary ALU result, a second rotator in S
-takes the M or W result directly. The shift selects the word and carry
+For an immediate shift of a primary result, a second rotator in S
+takes the M or W value directly. The shift selects the word and carry
 together. A shift by a register still needs a clock to read the amount.
-A load that needs rotation has to reach the operand register first.
 
 An independent writer to the destination of an older scalar load can
 enter A with a reservation. If the load is in W as the writer enters,
@@ -215,9 +215,11 @@ The ARM sequence `MOV LR, PC` followed by `LDR PC, [...]` calls through
 a table. The predictor learns to push the address after the load,
 which is the PC + 8 written by the MOV. A nested call can then return
 without consuming the outer caller's link. The load result still decides
-the actual target. Both hits and misses now retire the target from
-`LOAD_RETURN`. A hit costs one extra clock. If neither saved instruction
-needs memory, the CPU can skip restarting the cache reads.
+the actual target. A first, trusted hit can supply the target in W.
+If the access waits or the destination is locked, the CPU saves the
+word and retires it from `LOAD_RETURN`. A delayed response carries its
+data and abort status together. If neither saved instruction needs
+memory, the CPU can skip restarting the cache reads.
 See `arm9_indirect.S` for a nested dispatch loop.
 
 CP15 operations run in order while the pipeline waits.
@@ -272,9 +274,11 @@ it, and no clock of the CPU changed (Verification has the checks):
 - The fetch queue (`arm925t_fetch`, QUEUE_STAGED). A push is decided by the
   cache's answer for the fetch in F2. The pushed packet is registered whole
   in every clock with a flag and its tail, and the entry takes it in the
-  next clock. A push into an empty head selects the registered packet
-  directly. A redirect selects slot zero. Otherwise the saved head
-  supplies the packet, including any fill update.
+  next clock. D1 has a separate instruction register. If the queue
+  is empty or its only entry is leaving, this register samples F2
+  even before the cache answers. Only a push can make that word
+  visible to decode. While a read waits, F2 holds both the RAM and
+  translation lookup, even if a redirect cancels the instruction.
 - The predictor's return stack (`arm925t_predict`, STACK_STAGED). A write
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
@@ -615,12 +619,13 @@ before the change, read from git at 631b6a0, in every clock:
   the registered metadata, the D-cache's and the I-cache's configurations,
   each as the phone's cache and at 32 KB, 600,000 clocks of random
   requests a pair with resets in the run.
-- `fetch_queue_miter.py` and `return_stack_miter.py`: the fetch stage and
-  the predictor beside the ones before on the same arbitrary inputs, three
-  million clocks each; every output, and for the fetch stage every entry
-  of the queue, its pointers and its head. The two queues see the same
-  speculative reads. The separate fetch test exercises a short-tag
-  alias through backpressure, retry and redirect.
+- `fetch_queue_miter.py` and `return_stack_miter.py` compare fetch and
+  prediction with the earlier designs for three million clocks each.
+  The fetch check compares every queue slot, the head, the pointers
+  and all control outputs. It checks the D1 preload on every edge
+  and compares the instruction with the reference whenever the queue
+  has an entry, even while a fill is pending. The separate fetch test
+  exercises a short-tag alias through backpressure, retry and redirect.
 - `btb_payload.py`: the execute stage's sources differ from the ones
   before in nothing but where the seven training fields are assigned; a
   yosys proof that, from any state, after one clock `o_btb_update` high
