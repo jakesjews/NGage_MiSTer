@@ -538,7 +538,24 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
     // Pipeline load ownership and the cache's registered background lock are
     // separate. No cache ACK or producer readiness is searched in forwarding.
-    assign load_tag={skid.dest[0],w.dest[0],m.dest[0],a_dest[0],a_a_dest[0],d_dest[0]};
+    // D2 needs M's load owner while the payload pair may be
+    // stopped. Keep just that owner at the same edge as m_owner.
+    // A stopped W puts the incoming record in the skid slot and
+    // leaves this tag alone until that slot moves to M.
+    (* dont_retime *) logic [5:0] m_load_tag;
+    (* dont_retime *) logic m_load,m_spec;
+    always_ff @(posedge i_clk)begin
+        if(memory_state==RUN&&done)
+            {m_load,m_spec,m_load_tag}<={input_record.ld,input_record.sp,input_record.dest[0]};
+        else if(memory_state==RELOAD1||quick_reload)
+            {m_load,m_spec,m_load_tag}<={newer.ld,newer.sp,newer.dest[0]};
+    end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&m.valid)
+        assert ({m_load,m_spec,m_load_tag}=={m.ld,m.sp,m.dest[0]})
+            else $fatal(1,"D2 lost the M load owner");
+    // synthesis translate_on
+    assign load_tag={skid.dest[0],w.dest[0],m_load_tag,a_dest[0],a_a_dest[0],d_dest[0]};
     // The speculative class and result masks follow the A owner.
     // Move the tag comparisons and register exclusions out of the
     // issue logic. On a flush or annul A's valid bit clears.
@@ -547,7 +564,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_ff @(posedge i_clk)
         if(d_valid&&a_execute_ready)a_spec<=d_spec;
     assign load_valid={skid.valid&&skid.ld,
-        w.valid&&w.ld,m.valid&&m.ld,
+        w.valid&&w.ld,m.valid&&m_load,
         1'b0,a_a_load,
         d_valid&&!d_fault&&((d_kind==MEM||d_kind==BLOCK)?d_instruction[20]:d_kind==SWP||(d_kind==CP&&d_instruction[20]&&d_dest[0]!=15))};
     // Scalar consumers may enter S/A before the result is known; their
@@ -556,7 +573,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // words retain partial-LDM protection; an abort restores Rn and kills
     // younger records before any can retire. SWP/PC retain their interlock.
     assign load_speculate={skid.sp,w.sp,
-        m.sp,1'b0,a_spec,d_spec};
+        m_spec,1'b0,a_spec,d_spec};
     // The two youngest producers are the two payload registers.
     // On every RUN edge, A enters newer and the old M enters older.
     // If W cannot retire they are the skid and M records until reload.

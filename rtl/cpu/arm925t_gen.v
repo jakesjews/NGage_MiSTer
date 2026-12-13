@@ -2014,14 +2014,25 @@ module arm925t_core (
 	wire resume_pair = (memory_state == 4'd1) || (memory_state == 4'd6);
 	assign early_tag = {a_a_dest, d_dest};
 	assign early_valid = {a_a_write & {2 {a_a_valid}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
-	assign load_tag = {skid[92+:6], w[92+:6], m[92+:6], a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
+	(* dont_retime *) reg [5:0] m_load_tag;
+	(* dont_retime *) reg m_load;
+	(* dont_retime *) reg m_spec;
+	always @(posedge i_clk)
+		if ((memory_state == 4'd0) && done)
+			{m_load, m_spec, m_load_tag} <= {input_record[1], input_record[0], input_record[92+:6]};
+		else if ((memory_state == 4'd3) || quick_reload)
+			{m_load, m_spec, m_load_tag} <= {newer[1], newer[0], newer[92+:6]};
+	always @(posedge i_clk)
+		if (!i_reset && m[513])
+			;
+	assign load_tag = {skid[92+:6], w[92+:6], m_load_tag, a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
 	wire d_spec = ((d_kind == MEM) || ((d_kind == BLOCK) && d_last)) && (d_dest[0+:6] != 15);
 	(* dont_retime *) reg a_spec;
 	always @(posedge i_clk)
 		if (d_valid && a_execute_ready)
 			a_spec <= d_spec;
-	assign load_valid = {skid[513] && skid[1], w[513] && w[1], m[513] && m[1], 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
-	assign load_speculate = {skid[0], w[0], m[0], 1'b0, a_spec, d_spec};
+	assign load_valid = {skid[513] && skid[1], w[513] && w[1], m[513] && m_load, 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
+	assign load_speculate = {skid[0], w[0], m_spec, 1'b0, a_spec, d_spec};
 	reg [1:0] pair_load;
 	always @(posedge i_clk)
 		if (i_reset || wb_flush) begin
