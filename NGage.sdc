@@ -48,11 +48,35 @@ set periph_slow [get_registers {*upp_periph:upp_periph|rd_q[*] *upp_timers:timer
 set_multicycle_path -setup -end 2 -from $periph_payload -to $periph_slow
 set_multicycle_path -hold -end 1 -from $periph_payload -to $periph_slow
 
-# The line index and the selected word update only on flash_ce, one edge
-# in three. The DDR buffer, valid bits, bus capture and all other consumers
-# still have single-cycle timing. Do not extend this to the whole bridge.
+# ngage_mem drives the same flash_ce every third edge on UPP and the
+# three NOR dies. Only the registers below change exclusively on that
+# edge, including during reset. The slot assertions in both modules
+# check the contract. Keep DDR, timers, request control, Wishbone and
+# the first/last system-clock registers on single-cycle timing.
 set flash_index [get_registers {*upp_bus:bus|fl_widx[*]}]
 set flash_word  [get_registers {*upp_bus:bus|fl_word_q[*]}]
 post_message -type info "UPP flash multicycle registers: [get_collection_size $flash_index] index, [get_collection_size $flash_word] word"
 set_multicycle_path -setup -end 3 -from $flash_index -to $flash_word
 set_multicycle_path -hold -end 2 -from $flash_index -to $flash_word
+
+# Scalar command payload -> NOR decode or idle array read address.
+set flash_cmd [get_registers {*upp_bus:bus|fl_cmd_addr[*] *upp_bus:bus|fl_cmd_wdata[*] *upp_bus:bus|fl_cmd_we}]
+set nor_decode [get_registers {*nor_flash:flash_cs*|d_addr[*] *nor_flash:flash_cs*|d_wdata[*] \
+    *nor_flash:flash_cs*|d_sec[*] *nor_flash:flash_cs*|d_we *nor_flash:flash_cs*|d_sel *nor_flash:flash_cs*|d_lock}]
+set nor_read [get_registers {*nor_flash:flash_cs*|b_addr[*]}]
+set_multicycle_path -setup -end 3 -from $flash_cmd -to $nor_decode
+set_multicycle_path -hold -end 2 -from $flash_cmd -to $nor_decode
+set_multicycle_path -setup -end 3 -from $flash_cmd -to $nor_read
+set_multicycle_path -hold -end 2 -from $flash_cmd -to $nor_read
+
+# Command decision -> registered reply or read address, then registered
+# reply -> UPP result. The ACK has no combinational path to Wishbone.
+set nor_reply [get_registers {*nor_flash:flash_cs*|bus_ack *nor_flash:flash_cs*|bus_rdata[*]}]
+set flash_result [get_registers {*upp_bus:bus|fl_ready *upp_bus:bus|fl_result[*]}]
+set_multicycle_path -setup -end 3 -from $nor_decode -to $nor_reply
+set_multicycle_path -hold -end 2 -from $nor_decode -to $nor_reply
+set_multicycle_path -setup -end 3 -from $nor_decode -to $nor_read
+set_multicycle_path -hold -end 2 -from $nor_decode -to $nor_read
+set_multicycle_path -setup -end 3 -from $nor_reply -to $flash_result
+set_multicycle_path -hold -end 2 -from $nor_reply -to $flash_result
+post_message -type info "Scalar flash registers: [get_collection_size $flash_cmd] launch, [get_collection_size $nor_decode] decode, [get_collection_size $nor_read] address, [get_collection_size $nor_reply] reply, [get_collection_size $flash_result] capture"
