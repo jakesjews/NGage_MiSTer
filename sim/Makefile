@@ -25,7 +25,7 @@ RUNFLAGS := +verilator+seed+$(SEED) +verilator+rand+reset+2
 
 BENCHES := lcd video keypad flash mmc bt sdram sdram-faults ddrflash trace upp intc timers periph save pmm-save pmm-date top
 
-.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter periph-miter clean
+.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter periph-miter flash-slots clean
 
 test:
 	@for b in $(BENCHES); do $(MAKE) --no-print-directory $$b || exit 1; done
@@ -60,6 +60,10 @@ $(BUILD)/keypad/Vkeypad_matrix: $(KEYPAD_RTL) $(ROOT)/sim/harness/keypad_main.cp
 		$(KEYPAD_RTL) $(ROOT)/sim/harness/keypad_main.cpp
 keypad: $(BUILD)/keypad/Vkeypad_matrix
 	$< $(RUNFLAGS) --seed $(SEED)
+
+# Prove the clock enables behind the three-cycle paths in NGage.sdc.
+flash-slots:
+	python3 -I $(ROOT)/sim/harness/flash_slots.py
 
 # The NOR flash, as the 16 MB CS0 chip and the 8 MB CS1 chip, with short busy times
 FLASH_RTL := $(ROOT)/sim/stubs/altdpram.sv $(ROOT)/rtl/board/nor_sector_ram.sv $(ROOT)/rtl/board/nor_flash.sv
