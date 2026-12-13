@@ -12183,6 +12183,10 @@ module arm925t_tlb_check (
 	i_wr,
 	i_cpsr,
 	i_sr,
+	i_se_domain,
+	i_lp_domain,
+	i_fp_domain,
+	i_sp_domain,
 	i_dac_reg,
 	i_sptlb_rdata,
 	i_sptlb_rdav,
@@ -12220,6 +12224,10 @@ module arm925t_tlb_check (
 	input wire i_wr;
 	input wire [CPSR_MODE:0] i_cpsr;
 	input wire [1:0] i_sr;
+	input wire [15:0] i_se_domain;
+	input wire [15:0] i_lp_domain;
+	input wire [15:0] i_fp_domain;
+	input wire [(SPAGE_TLB_WAYS * 16) - 1:0] i_sp_domain;
 	input wire [31:0] i_dac_reg;
 	input wire [(SPAGE_TLB_WAYS * (56 - $clog2(SPAGE_TLB_ENTRIES))) - 1:0] i_sptlb_rdata;
 	input wire [SPAGE_TLB_WAYS - 1:0] i_sptlb_rdav;
@@ -12445,6 +12453,7 @@ module arm925t_tlb_check (
 	wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12], i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};
 	function automatic [8:0] permission;
 		input reg [3:0] domain;
+		input reg [15:0] select_domain;
 		input reg [1:0] ap;
 		input reg [1:0] kind;
 		input reg section;
@@ -12455,7 +12464,12 @@ module arm925t_tlb_check (
 		reg bad;
 		reg granted;
 		begin
-			dac = domains[domain * 2+:2];
+			dac = 0;
+			begin : sv2v_autoblock_1
+				reg signed [31:0] k;
+				for (k = 0; k < 16; k = k + 1)
+					dac = dac | ({2 {select_domain[k]}} & domains[k * 2+:2]);
+			end
 			granted = dac[0] && (dac[1] || rights[ap]);
 			bad = (kind[1] == kind[0]) || !granted;
 			case (kind)
@@ -12471,6 +12485,20 @@ module arm925t_tlb_check (
 			permission[7-:8] = (bad ? {domain, code} : 8'd0);
 		end
 	endfunction
+	always @(posedge i_clk) begin
+		if (i_setlb_rdav)
+			;
+		if (i_lptlb_rdav)
+			;
+		if (i_fptlb_rdav)
+			;
+		begin : sv2v_autoblock_2
+			reg signed [31:0] w;
+			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
+				if (i_sptlb_rdav[w])
+					;
+		end
+	end
 	wire [3:1] match;
 	wire [SPAGE_TLB_WAYS - 1:0] match_sp;
 	wire [(SPAGE_TLB_WAYS * 9) - 1:0] check_sp;
@@ -12484,7 +12512,7 @@ module arm925t_tlb_check (
 			localparam w = _gv_w_3;
 			assign match_sp[w] = (i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 1 : (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) + (((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 36 : $clog2(SPAGE_TLB_ENTRIES) - 18)) - 1)-:(((56 - $clog2(SPAGE_TLB_ENTRIES)) - 1) >= 36 ? (56 - $clog2(SPAGE_TLB_ENTRIES)) - 36 : $clog2(SPAGE_TLB_ENTRIES) - 18)] == i_va[31:12 + $clog2(SPAGE_TLB_ENTRIES)]) && i_sptlb_rdav[w];
 			wire [7:0] ap = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 11-:8];
-			assign check_sp[w * 9+:9] = permission(i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 15-:4], ap[i_va[11:10] * 2+:2], i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 1-:2], 1'b0, i_dac_reg, ap_ok);
+			assign check_sp[w * 9+:9] = permission(i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 15-:4], i_sp_domain[w * 16+:16], ap[i_va[11:10] * 2+:2], i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 1-:2], 1'b0, i_dac_reg, ap_ok);
 			assign phy_sp[w * 32+:32] = {i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 35-:20], i_va[11:0]};
 			assign cacheable_sp[w] = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 3];
 			assign wt_sp[w] = i_sptlb_rdata[(w * (56 - $clog2(SPAGE_TLB_ENTRIES))) + 3-:2] == 2'b10;
@@ -12523,7 +12551,7 @@ module arm925t_tlb_check (
 		if (_sv2v_0)
 			;
 		phy_addr_nxt = (use_va ? i_va : {32 {1'sb0}});
-		begin : sv2v_autoblock_1
+		begin : sv2v_autoblock_3
 			reg [31:0] w;
 			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
 				if (translate && match_sp[w])
@@ -12537,9 +12565,9 @@ module arm925t_tlb_check (
 			phy_addr_nxt = phy_addr_nxt | {i_fptlb_rdata[31:10], i_va[9:0]};
 	end
 	wire [7:0] lp_ap = i_lptlb_rdata[11:4];
-	wire [8:0] check_lp = permission(i_lptlb_rdata[15:12], lp_ap[i_va[15:14] * 2+:2], 2'b01, 1'b0, i_dac_reg, ap_ok);
-	wire [8:0] check_se = permission(i_setlb_rdata[8:5], i_setlb_rdata[11:10], i_setlb_rdata[1:0], 1'b1, i_dac_reg, ap_ok);
-	wire [8:0] check_fp = permission(i_fptlb_rdata[9:6], i_fptlb_rdata[5:4], 2'b01, 1'b0, i_dac_reg, ap_ok);
+	wire [8:0] check_lp = permission(i_lptlb_rdata[15:12], i_lp_domain, lp_ap[i_va[15:14] * 2+:2], 2'b01, 1'b0, i_dac_reg, ap_ok);
+	wire [8:0] check_se = permission(i_setlb_rdata[8:5], i_se_domain, i_setlb_rdata[11:10], i_setlb_rdata[1:0], 1'b1, i_dac_reg, ap_ok);
+	wire [8:0] check_fp = permission(i_fptlb_rdata[9:6], i_fp_domain, i_fptlb_rdata[5:4], 2'b01, 1'b0, i_dac_reg, ap_ok);
 	always @(*) begin : tlb_match_logic
 		reg [7:0] faults;
 		reg cached;
@@ -12553,7 +12581,7 @@ module arm925t_tlb_check (
 		cached = ((match[1] && i_lptlb_rdata[3]) || (match[2] && i_setlb_rdata[3])) || (match[3] && i_fptlb_rdata[3]);
 		buffered = ((match[1] && i_lptlb_rdata[2]) || (match[2] && i_setlb_rdata[2])) || (match[3] && i_fptlb_rdata[2]);
 		write_through = ((match[1] && (i_lptlb_rdata[3:2] == 2'b10)) || (match[2] && (i_setlb_rdata[3:2] == 2'b10))) || (match[3] && (i_fptlb_rdata[3:2] == 2'b10));
-		begin : sv2v_autoblock_2
+		begin : sv2v_autoblock_4
 			reg [31:0] w;
 			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
 				begin
@@ -13326,17 +13354,17 @@ module arm925t_tlb (
 	localparam [2:0] CTI_BURST = 3'b010;
 	localparam [2:0] CTI_EOB = 3'b111;
 	localparam [1:0] WT = 2'b10;
+	wire [15:0] se_domain;
+	wire [15:0] lp_domain;
+	wire [15:0] fp_domain;
+	wire [(SPAGE_TLB_WAYS * 16) - 1:0] sp_domain;
 	wire [(44 - $clog2(SECTION_TLB_ENTRIES)) - 1:0] setlb_wdata;
-	wire [(44 - $clog2(SECTION_TLB_ENTRIES)) - 1:0] setlb_rdata;
 	wire [(44 - $clog2(SECTION_TLB_ENTRIES)) - 1:0] setlb_rdata_pre;
 	wire [(48 - $clog2(LPAGE_TLB_ENTRIES)) - 1:0] lptlb_wdata;
-	wire [(48 - $clog2(LPAGE_TLB_ENTRIES)) - 1:0] lptlb_rdata;
 	wire [(48 - $clog2(LPAGE_TLB_ENTRIES)) - 1:0] lptlb_rdata_pre;
 	wire [(56 - $clog2(SPAGE_TLB_ENTRIES)) - 1:0] sptlb_wdata;
-	wire [(SPAGE_TLB_WAYS * (56 - $clog2(SPAGE_TLB_ENTRIES))) - 1:0] sptlb_rdata;
 	wire [(SPAGE_TLB_WAYS * (56 - $clog2(SPAGE_TLB_ENTRIES))) - 1:0] sptlb_rdata_pre;
 	wire [(54 - $clog2(FPAGE_TLB_ENTRIES)) - 1:0] fptlb_wdata;
-	wire [(54 - $clog2(FPAGE_TLB_ENTRIES)) - 1:0] fptlb_rdata;
 	wire [(54 - $clog2(FPAGE_TLB_ENTRIES)) - 1:0] fptlb_rdata_pre;
 	wire sptlb_wen;
 	wire lptlb_wen;
@@ -13455,41 +13483,41 @@ module arm925t_tlb (
 		end
 	endgenerate
 	localparam [31:0] W = max(20 + $clog2(SECTION_TLB_ENTRIES), 16 + $clog2(LPAGE_TLB_ENTRIES), 12 + $clog2(SPAGE_TLB_ENTRIES), 10 + $clog2(FPAGE_TLB_ENTRIES));
-	assign unused = |{i_address_nxt[9:0], tlb_address[9:0], i_address_nxt[31:W], tlb_address[31:W], u0, u1, u2, u3, u4, u5, setlb_rdata, sptlb_rdata, lptlb_rdata, fptlb_rdata, setlb_ren, sptlb_ren, lptlb_ren, fptlb_ren};
+	assign unused = |{i_address_nxt[9:0], tlb_address[9:0], i_address_nxt[31:W], tlb_address[31:W], u0, u1, u2, u3, u4, u5, setlb_ren, sptlb_ren, lptlb_ren, fptlb_ren};
 	arm925t_tlb_buffer #(
-		.WIDTH(44 - $clog2(SECTION_TLB_ENTRIES)),
+		.WIDTH(16 + (44 - $clog2(SECTION_TLB_ENTRIES))),
 		.DEPTH(SECTION_TLB_ENTRIES),
 		.READ_THROUGH(CHECK_WALK)
 	) u_section_tlb(
 		.i_clk(i_clk),
 		.i_reset(i_reset),
 		.i_clken(!i_hold),
-		.i_wdata(setlb_wdata),
+		.i_wdata({16'b0000000000000001 << setlb_wdata[8:5], setlb_wdata}),
 		.i_wen(setlb_wen),
 		.i_inv(i_inv | !i_mmu_en),
 		.i_raddr(i_address_nxt[(20 + $clog2(SECTION_TLB_ENTRIES)) - 1:20]),
 		.i_waddr(tlb_address[(20 + $clog2(SECTION_TLB_ENTRIES)) - 1:20]),
-		.o_rdata(setlb_rdata),
+		.o_rdata(),
 		.o_rdav(setlb_ren),
-		.o_rdata_pre(setlb_rdata_pre),
+		.o_rdata_pre({se_domain, setlb_rdata_pre}),
 		.o_rdav_pre(setlb_ren_pre)
 	);
 	arm925t_tlb_buffer #(
-		.WIDTH(48 - $clog2(LPAGE_TLB_ENTRIES)),
+		.WIDTH(16 + (48 - $clog2(LPAGE_TLB_ENTRIES))),
 		.DEPTH(LPAGE_TLB_ENTRIES),
 		.READ_THROUGH(CHECK_WALK)
 	) u_lpage_tlb(
 		.i_clk(i_clk),
 		.i_reset(i_reset),
 		.i_clken(!i_hold),
-		.i_wdata(lptlb_wdata),
+		.i_wdata({16'b0000000000000001 << lptlb_wdata[15:12], lptlb_wdata}),
 		.i_wen(lptlb_wen),
 		.i_inv(i_inv | !i_mmu_en),
 		.i_raddr(i_address_nxt[(16 + $clog2(LPAGE_TLB_ENTRIES)) - 1:16]),
 		.i_waddr(tlb_address[(16 + $clog2(LPAGE_TLB_ENTRIES)) - 1:16]),
-		.o_rdata(lptlb_rdata),
+		.o_rdata(),
 		.o_rdav(lptlb_ren),
-		.o_rdata_pre(lptlb_rdata_pre),
+		.o_rdata_pre({lp_domain, lptlb_rdata_pre}),
 		.o_rdav_pre(lptlb_ren_pre)
 	);
 	reg [SPAGE_TLB_ENTRIES - 1:0] sp_victim_lo;
@@ -13547,41 +13575,41 @@ module arm925t_tlb (
 			localparam w = _gv_w_4;
 			assign sptlb_wen_way[w] = sptlb_wen && (sp_way == w);
 			arm925t_tlb_buffer #(
-				.WIDTH(56 - $clog2(SPAGE_TLB_ENTRIES)),
+				.WIDTH(16 + (56 - $clog2(SPAGE_TLB_ENTRIES))),
 				.DEPTH(SPAGE_TLB_ENTRIES),
 				.READ_THROUGH(CHECK_WALK)
 			) u_spage_tlb(
 				.i_clk(i_clk),
 				.i_reset(i_reset),
 				.i_clken(!i_hold),
-				.i_wdata(sptlb_wdata),
+				.i_wdata({16'b0000000000000001 << sptlb_wdata[15:12], sptlb_wdata}),
 				.i_wen(sptlb_wen_way[w]),
 				.i_inv(i_inv | !i_mmu_en),
 				.i_raddr(i_address_nxt[(12 + $clog2(SPAGE_TLB_ENTRIES)) - 1:12]),
 				.i_waddr(tlb_address[(12 + $clog2(SPAGE_TLB_ENTRIES)) - 1:12]),
-				.o_rdata(sptlb_rdata[w * (56 - $clog2(SPAGE_TLB_ENTRIES))+:56 - $clog2(SPAGE_TLB_ENTRIES)]),
+				.o_rdata(),
 				.o_rdav(sptlb_ren[w]),
-				.o_rdata_pre(sptlb_rdata_pre[w * (56 - $clog2(SPAGE_TLB_ENTRIES))+:56 - $clog2(SPAGE_TLB_ENTRIES)]),
+				.o_rdata_pre({sp_domain[w * 16+:16], sptlb_rdata_pre[w * (56 - $clog2(SPAGE_TLB_ENTRIES))+:56 - $clog2(SPAGE_TLB_ENTRIES)]}),
 				.o_rdav_pre(sptlb_ren_pre[w])
 			);
 		end
 	endgenerate
 	arm925t_tlb_buffer #(
-		.WIDTH(54 - $clog2(FPAGE_TLB_ENTRIES)),
+		.WIDTH(16 + (54 - $clog2(FPAGE_TLB_ENTRIES))),
 		.DEPTH(FPAGE_TLB_ENTRIES),
 		.READ_THROUGH(CHECK_WALK)
 	) u_fpage_tlb(
 		.i_clk(i_clk),
 		.i_reset(i_reset),
 		.i_clken(!i_hold),
-		.i_wdata(fptlb_wdata),
+		.i_wdata({16'b0000000000000001 << fptlb_wdata[9:6], fptlb_wdata}),
 		.i_wen(fptlb_wen),
 		.i_inv(i_inv | !i_mmu_en),
 		.i_raddr(i_address_nxt[(10 + $clog2(FPAGE_TLB_ENTRIES)) - 1:10]),
 		.i_waddr(tlb_address[(10 + $clog2(FPAGE_TLB_ENTRIES)) - 1:10]),
-		.o_rdata(fptlb_rdata),
+		.o_rdata(),
 		.o_rdav(fptlb_ren),
-		.o_rdata_pre(fptlb_rdata_pre),
+		.o_rdata_pre({fp_domain, fptlb_rdata_pre}),
 		.o_rdav_pre(fptlb_ren_pre)
 	);
 	arm925t_tlb_check #(
@@ -13602,12 +13630,16 @@ module arm925t_tlb (
 		.i_cpsr(i_cpsr),
 		.i_sr(i_sr),
 		.i_dac_reg(i_dac_reg),
+		.i_sp_domain(sp_domain),
 		.i_sptlb_rdata(sptlb_rdata_pre),
 		.i_sptlb_rdav(sptlb_ren_pre),
+		.i_lp_domain(lp_domain),
 		.i_lptlb_rdata(lptlb_rdata_pre),
 		.i_lptlb_rdav(lptlb_ren_pre),
+		.i_se_domain(se_domain),
 		.i_setlb_rdata(setlb_rdata_pre),
 		.i_setlb_rdav(setlb_ren_pre),
+		.i_fp_domain(fp_domain),
 		.i_fptlb_rdata(fptlb_rdata_pre),
 		.i_fptlb_rdav(fptlb_ren_pre),
 		.o_walk(walk),

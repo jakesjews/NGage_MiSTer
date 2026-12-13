@@ -53,6 +53,8 @@ input logic                              i_wr,           // Write request.
 
 input logic [CPSR_MODE:0]                i_cpsr,         // CPSR.
 input logic [1:0]                        i_sr,           // Status Register.
+input logic [15:0]                       i_se_domain, i_lp_domain, i_fp_domain,
+input logic [SPAGE_TLB_WAYS-1:0][15:0]   i_sp_domain,
 input logic [31:0]                       i_dac_reg,      // Domain Access Control Register.
 
 input logic [SPAGE_TLB_WAYS-1:0][`ARM925T_SPAGE_TLB_WDT-1:0] i_sptlb_rdata, // Small page TLB, a read per way.
@@ -117,14 +119,18 @@ for (genvar k=0; k<4; k++) begin : g_ap
 end
 wire unused = &{1'b0, i_lptlb_rdata[1:0], i_setlb_rdata[19:12],
                 i_setlb_rdata[9], i_setlb_rdata[4], i_fptlb_rdata[1:0]};
-function automatic check_t permission(input logic [3:0] domain,
+function automatic check_t permission(input logic [3:0] domain, input logic [15:0] select_domain,
         input logic [1:0] ap, kind, input logic section,
         input logic [15:0][1:0] domains, input logic [3:0] rights);
         logic [1:0] dac;
         logic [3:0] code;
         logic bad, granted;
 
-        dac = domains[domain];
+        // The RAM returns all sixteen selects alongside the AP bits.
+        // Changes to the domain register need no TLB rewrite.
+        dac = 0;
+        for (int k=0; k<16; k++)
+                dac |= {2{select_domain[k]}} & domains[k];
         granted = dac[0] && (dac[1] || rights[ap]);
         bad = kind[1] == kind[0] || !granted;
         case (kind)
@@ -139,6 +145,16 @@ function automatic check_t permission(input logic [3:0] domain,
         permission.fsr = bad ? {domain,code} : 8'd0;
 endfunction
 
+// synthesis translate_off
+always @(posedge i_clk) begin
+        if (i_setlb_rdav) assert (i_se_domain == (16'b1 << i_setlb_rdata[`ARM925T_SECTION_TLB__DAC_SEL]));
+        if (i_lptlb_rdav) assert (i_lp_domain == (16'b1 << i_lptlb_rdata[`ARM925T_LPAGE_TLB__DAC_SEL]));
+        if (i_fptlb_rdav) assert (i_fp_domain == (16'b1 << i_fptlb_rdata[`ARM925T_FPAGE_TLB__DAC_SEL]));
+        for (int w=0; w<SPAGE_TLB_WAYS; w++)
+                if (i_sptlb_rdav[w]) assert (i_sp_domain[w] == (16'b1 << i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__DAC_SEL]));
+end
+// synthesis translate_on
+
 logic [3:1] match;
 
 // 0: Small Page. ARM925T: one match and one set of results per way; the
@@ -152,7 +168,7 @@ logic [SPAGE_TLB_WAYS-1:0]       cacheable_sp, wt_sp, bufferable_sp;
 for (genvar w = 0; w < SPAGE_TLB_WAYS; w++) begin : g_sp_way
         assign match_sp[w] = (i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__TAG] == i_va[`ARM925T_VA__SPAGE_TAG]) && i_sptlb_rdav[w];
         wire [3:0][1:0] ap = i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__AP];
-        assign check_sp[w] = permission(i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__DAC_SEL],
+        assign check_sp[w] = permission(i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__DAC_SEL], i_sp_domain[w],
                 ap[i_va[`ARM925T_VA__SPAGE_AP_SEL]], i_sptlb_rdata[w][1:0], 1'b0, i_dac_reg, ap_ok);
         assign phy_sp[w]        = {i_sptlb_rdata[w][`ARM925T_SPAGE_TLB__BASE], i_va[11:0]};
         assign cacheable_sp[w]  = i_sptlb_rdata[w][3];
@@ -218,11 +234,11 @@ end
 // Large and fine pages reach this check only as translations.
 // Section and small page entries can also hold a cached fault.
 wire [3:0][1:0] lp_ap = i_lptlb_rdata[`ARM925T_LPAGE_TLB__AP];
-wire check_t check_lp = permission(i_lptlb_rdata[`ARM925T_LPAGE_TLB__DAC_SEL],
+wire check_t check_lp = permission(i_lptlb_rdata[`ARM925T_LPAGE_TLB__DAC_SEL], i_lp_domain,
         lp_ap[i_va[`ARM925T_VA__LPAGE_AP_SEL]], 2'b01, 1'b0, i_dac_reg, ap_ok);
-wire check_t check_se = permission(i_setlb_rdata[`ARM925T_SECTION_TLB__DAC_SEL],
+wire check_t check_se = permission(i_setlb_rdata[`ARM925T_SECTION_TLB__DAC_SEL], i_se_domain,
         i_setlb_rdata[`ARM925T_SECTION_TLB__AP], i_setlb_rdata[1:0], 1'b1, i_dac_reg, ap_ok);
-wire check_t check_fp = permission(i_fptlb_rdata[`ARM925T_FPAGE_TLB__DAC_SEL],
+wire check_t check_fp = permission(i_fptlb_rdata[`ARM925T_FPAGE_TLB__DAC_SEL], i_fp_domain,
         i_fptlb_rdata[`ARM925T_FPAGE_TLB__AP], 2'b01, 1'b0, i_dac_reg, ap_ok);
 always_comb begin : tlb_match_logic
         logic [7:0] faults;

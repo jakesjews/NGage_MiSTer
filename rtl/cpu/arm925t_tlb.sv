@@ -126,11 +126,16 @@ assign o_wb_dat_nxt = 32'd0;
 `include "arm925t_localparams.svh"
 `include "arm925t_defines.svh"
 
-logic [`ARM925T_SECTION_TLB_WDT-1:0]     setlb_wdata, setlb_rdata, setlb_rdata_pre;
-logic [`ARM925T_LPAGE_TLB_WDT-1:0]       lptlb_wdata, lptlb_rdata, lptlb_rdata_pre;
+// Decode the domain number once, on fill. Keep this one-hot
+// selector in the same entry as the descriptor so holds, collisions
+// and invalidations always affect both. C3 itself remains live.
+logic [15:0] se_domain, lp_domain, fp_domain;
+logic [SPAGE_TLB_WAYS-1:0][15:0] sp_domain;
+logic [`ARM925T_SECTION_TLB_WDT-1:0]     setlb_wdata, setlb_rdata_pre;
+logic [`ARM925T_LPAGE_TLB_WDT-1:0]       lptlb_wdata, lptlb_rdata_pre;
 logic [`ARM925T_SPAGE_TLB_WDT-1:0]       sptlb_wdata;
-logic [SPAGE_TLB_WAYS-1:0][`ARM925T_SPAGE_TLB_WDT-1:0] sptlb_rdata, sptlb_rdata_pre;
-logic [`ARM925T_FPAGE_TLB_WDT-1:0]       fptlb_wdata, fptlb_rdata, fptlb_rdata_pre;
+logic [SPAGE_TLB_WAYS-1:0][`ARM925T_SPAGE_TLB_WDT-1:0] sptlb_rdata_pre;
+logic [`ARM925T_FPAGE_TLB_WDT-1:0]       fptlb_wdata, fptlb_rdata_pre;
 
 logic                            sptlb_wen, lptlb_wen, setlb_wen;
 logic                            lptlb_ren, setlb_ren;
@@ -282,19 +287,18 @@ localparam [31:0] W = max (
 
 assign unused = |{i_address_nxt[9:0], tlb_address[9:0], i_address_nxt[31:W],
                        tlb_address[31:W], u0, u1, u2, u3, u4, u5,
-                       setlb_rdata, sptlb_rdata, lptlb_rdata, fptlb_rdata,
                        setlb_ren, sptlb_ren, lptlb_ren, fptlb_ren
                        };
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_SECTION_TLB_WDT), .DEPTH(SECTION_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_SECTION_TLB_WDT), .DEPTH(SECTION_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_section_tlb (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (setlb_wdata),
+.i_wdata        ({16'b1 << setlb_wdata[`ARM925T_SECTION_TLB__DAC_SEL], setlb_wdata}),
 .i_wen          (setlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -302,22 +306,22 @@ u_section_tlb (
 .i_raddr        (i_address_nxt[`ARM925T_VA__SECTION_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__SECTION_INDEX]),
 
-.o_rdata        (setlb_rdata),
+.o_rdata        (),
 .o_rdav         (setlb_ren),
 
-.o_rdata_pre    (setlb_rdata_pre),
+.o_rdata_pre    ({se_domain, setlb_rdata_pre}),
 .o_rdav_pre     (setlb_ren_pre)
 );
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_LPAGE_TLB_WDT), .DEPTH(LPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_LPAGE_TLB_WDT), .DEPTH(LPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_lpage_tlb   (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (lptlb_wdata),
+.i_wdata        ({16'b1 << lptlb_wdata[`ARM925T_LPAGE_TLB__DAC_SEL], lptlb_wdata}),
 .i_wen          (lptlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -325,10 +329,10 @@ u_lpage_tlb   (
 .i_raddr        (i_address_nxt[`ARM925T_VA__LPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__LPAGE_INDEX]),
 
-.o_rdata        (lptlb_rdata),
+.o_rdata        (),
 .o_rdav         (lptlb_ren),
 
-.o_rdata_pre    (lptlb_rdata_pre),
+.o_rdata_pre    ({lp_domain, lptlb_rdata_pre}),
 .o_rdav_pre     (lptlb_ren_pre)
 );
 
@@ -412,13 +416,13 @@ begin: l_spage_way
 
 assign sptlb_wen_way[w] = sptlb_wen && (sp_way == w);
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_SPAGE_TLB_WDT), .DEPTH(SPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_SPAGE_TLB_WDT), .DEPTH(SPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_spage_tlb   (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (sptlb_wdata),
+.i_wdata        ({16'b1 << sptlb_wdata[`ARM925T_SPAGE_TLB__DAC_SEL], sptlb_wdata}),
 .i_wen          (sptlb_wen_way[w]),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -426,10 +430,10 @@ u_spage_tlb   (
 .i_raddr        (i_address_nxt[`ARM925T_VA__SPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__SPAGE_INDEX]),
 
-.o_rdata        (sptlb_rdata[w]),
+.o_rdata        (),
 .o_rdav         (sptlb_ren[w]),
 
-.o_rdata_pre    (sptlb_rdata_pre[w]),
+.o_rdata_pre    ({sp_domain[w], sptlb_rdata_pre[w]}),
 .o_rdav_pre     (sptlb_ren_pre[w])
 );
 
@@ -437,13 +441,13 @@ end: l_spage_way
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_FPAGE_TLB_WDT), .DEPTH(FPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_FPAGE_TLB_WDT), .DEPTH(FPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_fpage_tlb (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (fptlb_wdata),
+.i_wdata        ({16'b1 << fptlb_wdata[`ARM925T_FPAGE_TLB__DAC_SEL], fptlb_wdata}),
 .i_wen          (fptlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -451,10 +455,10 @@ u_fpage_tlb (
 .i_raddr        (i_address_nxt[`ARM925T_VA__FPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__FPAGE_INDEX]),
 
-.o_rdata        (fptlb_rdata),
+.o_rdata        (),
 .o_rdav         (fptlb_ren),
 
-.o_rdata_pre    (fptlb_rdata_pre),
+.o_rdata_pre    ({fp_domain, fptlb_rdata_pre}),
 .o_rdav_pre     (fptlb_ren_pre)
 );
 
@@ -482,15 +486,19 @@ u_tlb_check (
 .i_sr           (i_sr),
 .i_dac_reg      (i_dac_reg),
 
+.i_sp_domain    (sp_domain),
 .i_sptlb_rdata  (sptlb_rdata_pre),
 .i_sptlb_rdav   (sptlb_ren_pre),
 
+.i_lp_domain    (lp_domain),
 .i_lptlb_rdata  (lptlb_rdata_pre),
 .i_lptlb_rdav   (lptlb_ren_pre),
 
+.i_se_domain    (se_domain),
 .i_setlb_rdata  (setlb_rdata_pre),
 .i_setlb_rdav   (setlb_ren_pre),
 
+.i_fp_domain    (fp_domain),
 .i_fptlb_rdata  (fptlb_rdata_pre),
 .i_fptlb_rdav   (fptlb_ren_pre),
 
