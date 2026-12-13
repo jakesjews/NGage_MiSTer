@@ -39,13 +39,10 @@
 //   * SDRAM write: posted. A classic write is answered as soon as the
 //     request register is free; a burst's beats are gathered (a beat every
 //     2 clocks) into one line write with byte enables;
-//   * flash: in read-array mode (fl*_array), a read burst is one 16-byte line
-//     read (two 8-byte beats from the chip's wide port, the asked 8-byte beat
-//     first on a cache hit), answered as the words arrive (a cached line in 8
-//     clocks, the first beat in 4); every other access uses the 16-bit bus
-//     port (one or two halfword accesses per beat, only the halfwords SEL
-//     asks for; during a status/query burst the next beat is read while the
-//     current one waits, never past the burst's end or the chip's window);
+//   * flash: the UPP side runs at one halfword per three system clocks
+//     at most. Bursts and full words in array mode use the wide DDR
+//     path. The buffer delivers each word in two flash slots. Commands,
+//     status and partial accesses use only the selected halfwords.
 //   * peripherals: one access a beat; EMIF writes: answered the clock after.
 //
 // Peripheral register bus (for the UPP peripheral models): p_sel rises with
@@ -76,6 +73,7 @@ module upp_bus #(
 	parameter int          CS1_AW          = 22
 ) (
 	input  logic              clk,
+	input  logic              flash_ce,
 	input  logic              reset,
 	input  logic              nem4,
 
@@ -249,13 +247,15 @@ module upp_bus #(
 	// ------------------------------------------------------------------
 	// State
 	// ------------------------------------------------------------------
-	typedef enum logic [2:0] {
+	typedef enum logic [3:0] {
 		S_IDLE,
 		S_ACK,       // the clock of a single beat's ack
 		S_RAM,       // EMIF or ASIC ROM read
 		S_SDR_RD,
 		S_SDR_WR,    // gathering a write burst
+		S_FLASH_START,
 		S_FLASH,
+		S_FLASH_DRAIN,
 		S_FLASH_LINE,
 		S_PERIPH
 	} state_t;
@@ -310,6 +310,20 @@ module upp_bus #(
 	logic        blk_oc;                 // ... in the on-chip RAM's SDRAM copy
 	logic [3:0]  rd_pend = 4'd0;         // read words still to come
 	wire         sdr_free = !sdr_req;
+
+	// Only wrap-4 stays in this 16-byte block after word 3. Decide on
+	// the ACK edge, then hold the decision through any downstream stall.
+	wire         wr_cross = wb_adr[3:2] == 2'd3 && wb_bte != 2'b01;
+	logic        wr_new_block;
+
+`ifndef SYNTHESIS
+	always_ff @(posedge clk) if (!reset && state == S_SDR_WR && wb_cyc) begin
+		if (ack_q && burst)
+			assert (wr_cross == (adr_n[31:4] != blk)) else $fatal(1, "SDRAM burst boundary");
+		if (!ack_q && wb_stb && sdr_free)
+			assert (wr_new_block == (wb_adr[31:4] != blk)) else $fatal(1, "SDRAM gathered block");
+	end
+`endif
 
 	// The read-ahead line: the second 16 bytes of a pair read, as the SDRAM
 	// held them when they were read. Requests are carried out in order and a
@@ -367,96 +381,104 @@ module upp_bus #(
 `endif
 
 	// ------------------------------------------------------------------
-	// Flash: the halfword engine and a two-word queue of read beats
-	// ------------------------------------------------------------------
-	logic        fl_req = 1'b0;          // a halfword access is out
-	logic [1:0]  fl_chip;
-	logic        fl_we;
-	logic [FL_AW-1:0] fl_ha;             // halfword address in the chip
-	logic [15:0] fl_wdata;
-	logic        fe_we_op;               // the flash transaction is a write
-	logic [31:0] fe_adr;                 // the beat the engine works on
-	logic [31:0] fe_prev;                // the beat before it in its burst
-	logic [15:0] fe_wd_hi;               // its high write halfword
-	logic        fe_hi;                  // the access out is the high halfword
-	logic        fe_need_hi;             // the high halfword follows the low
-	logic [15:0] fe_lo;
-	logic [31:0] fe_next;                // the next beat of the burst to read
-	logic        fw_v = 1'b0, fq_v = 1'b0;   // queue: fw (head), fq
-	// Pop advances a pointer. A completed word always goes into
-	// the next free slot, including when the previous word retires
-	// on the same edge. The read address never gates a payload write.
-	logic        fl_head = 1'b0, fl_tail = 1'b0;
-	logic [31:0] fl_data [2], fl_addr [2], fl_prev [2];
-	wire  [31:0] fw_dat = fl_data[fl_head];
-	wire  [31:0] fw_adr = fl_addr[fl_head];
-	wire  [31:0] fw_prev = fl_prev[fl_head];
+	// Flash bridge. Keep DDR, NOR busy timers and Wishbone at 104 MHz.
+	// Use a synchronous 104/3 MHz enable for the modeled x16 transfers.
 
+	// Capture the bus payload before selecting the NOR mode. A scalar
+	// request crosses to NOR through a dedicated set of slot registers.
+	logic [1:0] fl_chip;
+	logic [FL_AW:2] fl_addr;
+	logic [31:0] fl_data;
+	logic fl_we, fl_line_read, fl_wrap4, fl_full;
+	logic fl_hi, fl_both;
+	logic fl_req = 1'b0;
+	logic [15:0] fl_lo;
+	(* preserve, dont_retime *) logic [FL_AW-1:0] fl_cmd_addr;
+	(* preserve, dont_retime *) logic [15:0] fl_cmd_wdata;
+	(* preserve, dont_retime *) logic fl_cmd_we;
+	(* preserve, dont_retime *) logic [15:0] fl_result;
+	(* preserve, dont_retime *) logic fl_ready;
 	wire [15:0] fl_rdata = fl_chip == 2'd2 ? fl2_rdata : fl_chip == 2'd1 ? fl1_rdata : fl0_rdata;
-	wire        fl_ack   = fl_req && (fl_chip == 2'd2 ? fl2_ack : fl_chip == 2'd1 ? fl1_ack : fl0_ack);
-	wire        fe_last  = fl_ack && !(!fe_hi && fe_need_hi);   // the beat's last halfword is taken
-	// the finished word; halves not read are 0
-	wire [31:0] fe_word  = fe_hi ? {fl_rdata, fe_need_hi ? fe_lo : 16'h0000} : {16'h0000, fl_rdata};
+	wire fl_ack = fl_req && (fl_chip == 2'd2 ? fl2_ack : fl_chip == 2'd1 ? fl1_ack : fl0_ack);
+
+	// NOR holds ACK and data through the next slot. The Wishbone side
+	// consumes only this registered response, one system clock later.
+	always_ff @(posedge clk) if (flash_ce) begin
+		fl_result <= fl_rdata;
+		fl_ready  <= fl_ack;
+		if (state == S_FLASH_START) begin
+			fl_cmd_addr  <= {fl_addr, fl_hi};
+			fl_cmd_wdata <= fl_hi ? fl_data[31:16] : fl_data[15:0];
+			fl_cmd_we    <= fl_we;
+		end
+	end
 
 	assign fl0_req   = fl_req && fl_chip == 2'd0;
 	assign fl1_req   = fl_req && fl_chip == 2'd1;
-	assign fl0_we    = fl_we;
-	assign fl1_we    = fl_we;
-	assign fl0_addr  = fl_ha[CS0_AW-1:0];
-	assign fl1_addr  = fl_ha[CS1_AW-1:0];
-	assign fl0_wdata = fl_wdata;
-	assign fl1_wdata = fl_wdata;
+	assign fl0_we    = fl_cmd_we;
+	assign fl1_we    = fl_cmd_we;
+	assign fl0_addr  = fl_cmd_addr[CS0_AW-1:0];
+	assign fl1_addr  = fl_cmd_addr[CS1_AW-1:0];
+	assign fl0_wdata = fl_cmd_wdata;
+	assign fl1_wdata = fl_cmd_wdata;
 	assign fl2_req   = fl_req && fl_chip == 2'd2;
-	assign fl2_we    = fl_we;
-	assign fl2_addr  = fl_ha[CS1_AW-1:0];
-	assign fl2_wdata = fl_wdata;
-
-	// a read beat is answered from the head of the queue: the head is tb.
-	// In a clock with ack high tb is nxt(wb_adr), and as nxt is one-to-one
-	// that is "the beat before the head is wb_adr": no adder on this path.
-	// (The head has a beat before it then: the first beat of a transaction
-	// is popped in a clock with ack low.)
-	wire fl_pop  = state == S_FLASH && !fe_we_op && tb_ok && fw_v && (ack_q ? fw_prev : fw_adr) == wb_adr;
-	wire fl_push = fe_last && !fl_we;
-	// fq is in use after this edge
-	wire fq_next = fl_push ? (fl_pop ? fq_v : fw_v) : (fl_pop ? 1'b0 : fq_v);
-	// the engine reads ahead the beat that is on the bus or promised by it,
-	// when it is free (or frees now) and the queue will have room
-	// (fe_next is nxt(fe_adr) with the burst's BTE, and nxt is one-to-one, so
-	// "fe_next is the beat after the bus's" is fe_adr == wb_adr: no adder on
-	// this path)
-	wire fe_allowed = wb_cyc && (fe_next == wb_adr || (fe_adr == wb_adr && burst)) &&
-	                  fe_next[31:27] == 5'd0 && fe_next[26:25] == fl_chip;
-	wire fe_ahead   = state == S_FLASH && !fe_we_op && fe_allowed && (!fl_req || fe_last) && !fq_next;
+	assign fl2_we    = fl_cmd_we;
+	assign fl2_addr  = fl_cmd_addr[CS1_AW-1:0];
+	assign fl2_wdata = fl_cmd_wdata;
 
 	// Flash wide line read (16-byte line = two 64-bit beats in read-array mode)
 	logic              fl_lreq = 1'b0;
-	logic [1:0]        fl_lchip;
-	logic [FL_AW-1:2]  fl_laddr;
+	wire [FL_AW-1:2]   fl_laddr = fl_addr[FL_AW:3];
 	logic [31:0]       fl_lb [4];
 	logic [3:0]        fl_lb_v;
 	logic [1:0]        fl_lpend = 2'd0;
-	logic [1:0]        fl_widx;
+	// The index-to-word path uses the same slot enable as the scalar port.
+	// The DDR return buffer and its valid bits can change on every edge.
+	(* preserve, dont_retime *) logic [1:0] fl_widx;
+	(* preserve, dont_retime *) logic [31:0] fl_word_q;
 	logic              fl_in_blk;
-	logic              fl_wrap4;
+	logic              fl_second;
 
 	wire               fl_lfree   = !fl_lreq && fl_lpend == 2'd0;
-	wire               fl_ltaken  = fl_lreq && (fl_lchip == 2'd2 ? fl2_ltaken : fl_lchip == 2'd1 ? fl1_ltaken : fl0_ltaken);
-	wire               fl_lrvalid = fl_lchip == 2'd2 ? fl2_lrvalid : fl_lchip == 2'd1 ? fl1_lrvalid : fl0_lrvalid;
-	wire               fl_lrbeat  = fl_lchip == 2'd2 ? fl2_lrbeat : fl_lchip == 2'd1 ? fl1_lrbeat : fl0_lrbeat;
-	wire [63:0]        fl_lrdata  = fl_lchip == 2'd2 ? fl2_lrdata : fl_lchip == 2'd1 ? fl1_lrdata : fl0_lrdata;
+	wire               fl_ltaken  = fl_lreq && (fl_chip == 2'd2 ? fl2_ltaken : fl_chip == 2'd1 ? fl1_ltaken : fl0_ltaken);
+	wire               fl_lrvalid = fl_chip == 2'd2 ? fl2_lrvalid : fl_chip == 2'd1 ? fl1_lrvalid : fl0_lrvalid;
+	wire               fl_lrbeat  = fl_chip == 2'd2 ? fl2_lrbeat : fl_chip == 2'd1 ? fl1_lrbeat : fl0_lrbeat;
+	wire [63:0]        fl_lrdata  = fl_chip == 2'd2 ? fl2_lrdata : fl_chip == 2'd1 ? fl1_lrdata : fl0_lrdata;
 
-	assign fl0_lreq  = fl_lreq && fl_lchip == 2'd0;
-	assign fl1_lreq  = fl_lreq && fl_lchip == 2'd1;
+	assign fl0_lreq  = fl_lreq && fl_chip == 2'd0;
+	assign fl1_lreq  = fl_lreq && fl_chip == 2'd1;
 	assign fl0_laddr = fl_laddr[CS0_AW-1:2];
 	assign fl1_laddr = fl_laddr[CS1_AW-1:2];
-	assign fl2_lreq  = fl_lreq && fl_lchip == 2'd2;
+	assign fl2_lreq  = fl_lreq && fl_chip == 2'd2;
 	assign fl2_laddr = fl_laddr[CS1_AW-1:2];
 
-	wire        fl_hit_live = fl_lrvalid && fl_lrbeat == fl_widx[1];
-	wire        fl_have     = fl_lb_v[fl_widx] || fl_hit_live;
-	wire [31:0] fl_word     = fl_hit_live ? (fl_widx[0] ? fl_lrdata[63:32] : fl_lrdata[31:0])
-	                                      : fl_lb[fl_widx];
+	wire fl_array = fl_chip == 2'd2 ? fl2_array : fl_chip == 2'd1 ? fl1_array : fl0_array;
+	wire fl_start = state == S_FLASH_START && flash_ce && wb_cyc && wb_stb;
+	wire fl_line_start = fl_start && fl_line_read && fl_array;
+
+	// Both ends advance exclusively on flash_ce, including the initial
+	// word index. A return on the sampling edge is usable next slot.
+	always_ff @(posedge clk) if (flash_ce) begin
+		if (fl_line_start) fl_widx <= fl_addr[3:2];
+		else if (state == S_FLASH_LINE && fl_second) fl_widx <= fl_widx + 2'd1;
+		fl_word_q <= fl_lb[fl_widx];
+	end
+
+	// synthesis translate_off
+	// Check the enable spacing and both ends of the timing exception.
+	logic [1:0] fl_prev_ce = 2'b00;
+	wire [FL_AW+67:0] fl_slot_regs = {fl_widx, fl_word_q, fl_cmd_addr, fl_cmd_wdata, fl_cmd_we, fl_result, fl_ready};
+	logic [FL_AW+67:0] fl_prev_regs;
+	logic fl_sampled = 1'b0;
+	always_ff @(posedge clk) begin
+		if (flash_ce) assert (fl_prev_ce == 2'b00) else $fatal(1, "Short flash slot");
+		if (fl_sampled && !fl_prev_ce[0])
+			assert (fl_slot_regs === fl_prev_regs) else $fatal(1, "Flash register changed outside slot");
+		fl_prev_ce <= {fl_prev_ce[0], flash_ce};
+		fl_prev_regs <= fl_slot_regs;
+		fl_sampled <= 1'b1;
+	end
+	// synthesis translate_on
 
 	// the halfwords a beat needs
 	function automatic logic [1:0] halves(input logic [3:0] sel, input logic b);
@@ -473,25 +495,7 @@ module upp_bus #(
 	// ------------------------------------------------------------------
 	// The state machine
 	// ------------------------------------------------------------------
-	// a beat for the engine: the first of a transaction (from S_IDLE) or the
-	// next of a burst
-	// Each NOR window is 32 MB. The flash port can start from the high
-	// address bits without waiting for the on-chip RAM / peripheral decode.
-	wire [2:0] flash_sel = {nem4 && wb_adr[31:25] == 7'd2,
-	                       wb_adr[31:25] == 7'd1, wb_adr[31:25] == 7'd0};
-	wire       is_flash = |flash_sel;
-	wire       fl_line_ok = burst && !wb_we && |(flash_sel & {fl2_array, fl1_array, fl0_array});
-	wire       fl_accept = state == S_IDLE && wb_cyc && wb_stb && is_flash && fl_lfree;
-	wire       fl_line_start = fl_accept && fl_line_ok;
-	// synthesis translate_off
-	always @(posedge clk) if (!reset)
-		assert (flash_sel == {tgt == T_CS2, tgt == T_CS1, tgt == T_CS0})
-			else $fatal(1, "Flash windows disagree with the bus target");
-	// synthesis translate_on
-	wire        fs_go      = (fl_accept && !fl_line_ok) || fe_ahead;
-	wire [31:0] fs_adr = (state == S_IDLE) ? wb_adr : fe_next;
-	wire [1:0]  fs_h   = (state == S_IDLE) ? halves(wb_sel, burst && !wb_we) : 2'b11;
-	wire        fs_we  = (state == S_IDLE) && wb_we;
+	wire [1:0] fl_halves = halves(wb_sel, burst && !wb_we);
 
 	always_ff @(posedge clk) begin
 		unmapped <= 1'b0;
@@ -514,7 +518,6 @@ module upp_bus #(
 
 		// flash: wide line read in read-array mode
 		if (fl_ltaken) fl_lreq <= 1'b0;
-		if (!fl_lreq)  fl_laddr <= wb_adr[FL_AW:3];
 		fl_lpend <= fl_lpend + (fl_line_start ? 2'd2 : 2'd0)
 		                     - ((fl_lrvalid && fl_lpend != 2'd0) ? 2'd1 : 2'd0);
 		if (fl_lrvalid) begin
@@ -523,100 +526,34 @@ module upp_bus #(
 			fl_lb_v[{fl_lrbeat, 1'b0}] <= 1'b1;
 			fl_lb_v[{fl_lrbeat, 1'b1}] <= 1'b1;
 		end
-		if (fl_accept) begin
-			fl_chip  <= wb_adr[26:25];
-			fl_lchip <= wb_adr[26:25];
+		// Once selected, the chip and address stay fixed until all line
+		// responses have drained, even if a burst exits the line early.
+		if (state == S_IDLE && fl_lfree) begin
+			fl_chip       <= wb_adr[26:25];
+			fl_addr       <= wb_adr[FL_AW:2];
+			fl_data       <= wb_dat_i;
+			fl_hi         <= !fl_halves[0];
+			fl_both       <= &fl_halves;
+			fl_we         <= wb_we;
+			fl_full       <= &wb_sel;
+			// A full classic read also needs two x16 slots. Reuse the
+			// buffered array port for its one word. Command/status and
+			// partial reads still use the selected scalar halfwords.
+			fl_line_read  <= !wb_we && (burst || &wb_sel);
+			fl_wrap4      <= burst && wb_bte == 2'b01;
 		end
-		if (fl_line_start) begin
-			fl_lreq   <= 1'b1;
-			fl_lb_v   <= 4'b0000;
-			fl_widx   <= wb_adr[3:2];
-			fl_in_blk <= 1'b1;
-			fl_wrap4  <= wb_bte == 2'b01;
-		end
+		if (fl_ready) fl_req <= 1'b0;
 
-		// flash: the halfword engine. The halfword address is loaded with the
-		// next beat's in every clock in which no access is out or one ends
-		// (it matters only once fl_req is up), so the target decode and the
-		// engine's decisions are not on its path.
-		if (!fl_req || fl_ack) fl_ha <= {fs_adr[FL_AW:2], !fs_h[0]};
-		if (fl_ack) begin
-			if (!fe_hi && fe_need_hi) begin
-				fe_lo    <= fl_rdata;
-				fe_hi    <= 1'b1;
-				fl_ha    <= {fe_adr[FL_AW:2], 1'b1};
-				fl_wdata <= fe_wd_hi;
-			end else begin
-				fl_req <= 1'b0;
-			end
-		end
-		if (fl_push) begin
-			fl_data[fl_tail] <= fe_word;
-			fl_addr[fl_tail] <= fe_adr;
-			fl_prev[fl_tail] <= fe_prev;
-			fl_tail <= !fl_tail;
-		end
-		if (fl_pop) fl_head <= !fl_head;
-		fw_v <= fl_push || fq_v || (fw_v && !fl_pop);
-		fq_v <= fq_next;
-		// synthesis translate_off
-		if (!reset) begin
-			assert (!fl_push || !fq_v || fl_pop) else $fatal(1, "flash FIFO overflow");
-			assert ((fl_head != fl_tail) == (fw_v && !fq_v))
-				else $fatal(1, "flash FIFO pointers disagree with occupancy");
-		end
-		// synthesis translate_on
-		// In idle the address, byte enables and selected write word
-		// are candidates. They cannot displace a pending request.
-		// Only the request and write control wait for target and hit.
+		// An idle controller can stage the whole SDRAM request.
+		// Only the request bit has to wait for target selection.
 		if (state == S_IDLE && sdr_free) begin
 			sdr_addr <= rd_word;
-			sdr_wbe <= 16'(wb_sel) << (4 * wb_adr[3:2]);
+			sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 			sdr_wdata[32 * wb_adr[3:2] +: 32] <= wb_dat_i;
-		end
-
-		// The master samples read data only with a response. Select
-		// the word by the registered source, keeping address comparisons,
-		// stalls and the flash pop out of the 32 input enables.
-		case (state)
-			S_RAM:        dat_q <= ram_q;
-			S_SDR_RD:     dat_q <= tb_word;
-			S_FLASH:      dat_q <= fw_dat;
-			S_FLASH_LINE: dat_q <= fl_word;
-			S_PERIPH:     dat_q <= p_rdata;
-			default:      dat_q <= (tgt == T_EMPTY) ? EMPTY_DATA : UNMAPPED_DATA;
-		endcase
-
-		// write data: only a transaction's first beat (from S_IDLE) can be a
-		// write, so it is taken from the bus in every idle clock with no
-		// halfword access out, whatever the target (off the decode's path)
-		if (state == S_IDLE && !fl_req) begin
-			fe_wd_hi <= wb_dat_i[31:16];
-			fl_wdata <= (wb_sel[1:0] != 2'b00 || wb_sel == 4'b0000) ? wb_dat_i[15:0] : wb_dat_i[31:16];
-		end
-		// Capture the two flash addresses while idle. Only the request
-		// and halfword controls need to wait for target selection.
-		if (state == S_IDLE || fe_ahead) begin
-			fe_adr  <= fs_adr;
-			fe_next <= nxt(fs_adr, wb_bte);
-		end
-		// Capture the predecessor whenever a beat could start.
-		// The queue samples the old value on the finishing edge.
-		if (state == S_IDLE || !fl_req || fe_last) fe_prev <= fe_adr;
-		if (fs_go) begin
-			fl_req     <= 1'b1;
-			fl_we      <= fs_we;
-			fe_hi      <= !fs_h[0];
-			fe_need_hi <= fs_h[0] && fs_h[1];
 		end
 
 		case (state)
 			S_IDLE: begin
-				// S_SDR_RD consumes these words only after a hit. On a
-				// miss the valid mask is cleared and new data replaces
-				// them. Keep the address comparison off all 128 enables.
-				for (int i = 0; i < 4; i++) lb[i] <= pb[i];
-				blk <= wb_adr[31:4];
 				if (wb_cyc && wb_stb) begin
 					// Registered with target acceptance, ahead of its first ACK.
 					// A wrap-4 fill cannot cross a decode boundary. RAM and
@@ -624,33 +561,19 @@ module upp_bus #(
 					// array port also has none (DDR3 wait/data-valid only).
 					// Command/status/query/program/erase accesses, EMIF,
 					// peripherals, empty CS and unmapped targets stay gated.
-					// Flash mode is sampled here, before its line read makes
-					// bus_array go low; no other bus master can change modes
-					// during the accepted burst. Reset cancels the CPU too.
+					// Flash eligibility is set from the held request at launch.
 					no_late_error_q <= !wb_we && burst && wb_bte == 2'b01 &&
-					    wb_sel == 4'hf &&
-					    (is_sdr || tgt == T_ASIC_ROM ||
-					     (is_flash && fl_line_ok));
+					    wb_sel == 4'hf && (is_sdr || tgt == T_ASIC_ROM);
 					case (tgt)
 						T_UNMAPPED, T_EMPTY: begin
+							dat_q    <= (tgt == T_EMPTY) ? EMPTY_DATA : UNMAPPED_DATA;
 							ack_q    <= !(UNMAPPED_ERR && tgt == T_UNMAPPED);
 							err_q    <= UNMAPPED_ERR && tgt == T_UNMAPPED;
 							unmapped <= tgt == T_UNMAPPED;
 							state    <= S_ACK;
 						end
 						T_CS0, T_CS1, T_CS2: begin
-							if (fl_lfree) begin
-								if (fl_line_ok) begin
-									state     <= S_FLASH_LINE;
-								end else begin
-									fe_we_op <= wb_we;
-									fl_head  <= 1'b0;
-									fl_tail  <= 1'b0;
-									fw_v     <= 1'b0;
-									fq_v     <= 1'b0;
-									state    <= S_FLASH;
-								end
-							end
+							if (fl_lfree) state <= S_FLASH_START;
 						end
 						T_PERIPH: begin
 							p_sel_q <= 1'b1;
@@ -677,6 +600,7 @@ module upp_bus #(
 								end
 							end else if (is_sdr && wb_we) begin
 								if (sdr_free) begin
+									blk    <= wb_adr[31:4];
 									blk_oc <= tgt == T_ONCHIP;
 									sdr_we <= 1'b1;
 									ack_q    <= 1'b1;
@@ -691,11 +615,13 @@ module upp_bus #(
 								end
 							end else if (is_sdr) begin
 								if (rd_go) begin
+									blk      <= wb_adr[31:4];
 									blk_oc   <= tgt == T_ONCHIP;
 									sdr_we   <= 1'b0;
 									state    <= S_SDR_RD;
 									if (pb_hit) begin
 										// the read-ahead line is this fill
+										for (int i = 0; i < 4; i++) lb[i] <= pb[i];
 										lb_v <= 4'b1111;
 									end else begin
 										lb_v     <= 4'b0000;
@@ -729,6 +655,7 @@ module upp_bus #(
 					state <= S_IDLE;
 				end else begin
 					// the first beat's word, or the next beat's, read ahead
+					dat_q <= ram_q;
 					ack_q <= 1'b1;
 				end
 			end
@@ -739,6 +666,7 @@ module upp_bus #(
 					state <= S_IDLE;
 				end else if (tb_in_blk) begin
 					if (tb_have) begin
+						dat_q <= tb_word;
 						ack_q <= 1'b1;
 					end
 				end else if (sdr_free && rd_pend == 4'd0) begin
@@ -759,61 +687,87 @@ module upp_bus #(
 					if (!wb_cyc || !burst) begin
 						sdr_req <= 1'b1;
 						state   <= S_IDLE;
-					end else if (adr_n[31:4] != blk) begin
-						sdr_req <= 1'b1;            // this block is done; the next follows
+					end else begin
+						wr_new_block <= wr_cross;
+						if (wr_cross) sdr_req <= 1'b1;
 					end
 				end else if (!wb_cyc) begin
 					if (sdr_wbe != 16'd0 && !sdr_req) sdr_req <= 1'b1;
 					state <= S_IDLE;
 				end else if (wb_stb && sdr_free) begin
 					// the next beat
-					if (wb_adr[31:4] != blk) begin
+					if (wr_new_block) begin
 						blk      <= wb_adr[31:4];
 						sdr_addr <= sdr_word(wb_adr, blk_oc);
 						sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
 					end else begin
 						sdr_wbe  <= sdr_wbe | (16'(wb_sel) << (4 * wb_adr[3:2]));
 					end
-					// A new block replaces the byte enables above. Unselected
-					// lanes are masked at SDRAM, even across a block boundary.
+					// A new block starts with a fresh byte mask. A disabled
+					// byte stays masked until a beat supplies its data.
 					for (int i = 0; i < 4; i++)
 						if (wb_sel[i]) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
 					ack_q <= 1'b1;
 				end
 			end
 
+			S_FLASH_START: begin
+				if (!wb_cyc || !wb_stb) begin
+					state <= S_IDLE;
+				end else if (fl_line_start) begin
+					no_late_error_q <= fl_wrap4 && fl_full;
+					fl_lreq   <= 1'b1;
+					fl_lb_v   <= 4'b0000;
+					fl_in_blk <= 1'b1;
+					fl_second <= 1'b0;
+					state     <= S_FLASH_LINE;
+				end else if (flash_ce) begin
+					fl_req <= 1'b1;
+					fl_line_read <= 1'b0;
+					state  <= S_FLASH;
+				end
+			end
+
 			S_FLASH: begin
-				if (fe_we_op) begin
-					// a write beat: answered when its last halfword is taken
-					if (fl_ack && !(!fe_hi && fe_need_hi)) begin
+				if (!wb_cyc && !fl_we) begin
+					// Drain a cancelled read without answering a later cycle.
+					state <= fl_ready ? S_IDLE : S_FLASH_DRAIN;
+				end else if (fl_ready) begin
+					if (!fl_hi && fl_both) begin
+						fl_lo <= fl_result;
+						fl_hi <= 1'b1;
+						state <= S_FLASH_START;
+					end else begin
+						dat_q <= fl_hi ? {fl_result, fl_both ? fl_lo : 16'd0} :
+						                 {16'd0, fl_result};
 						ack_q <= 1'b1;
 						state <= S_ACK;
 					end
-				end else begin
-					ack_q <= 1'b0;
-					if (!tb_ok || (!fl_req && !fw_v)) begin
-						// the burst is over (or left this chip); let a halfword access in flight finish
-						if (!fl_req || fl_ack) state <= S_IDLE;
-					end else if (fl_pop) begin
-						ack_q <= 1'b1;
-					end
 				end
 			end
+
+			S_FLASH_DRAIN: if (fl_ready) state <= S_IDLE;
 
 			S_FLASH_LINE: begin
 				ack_q <= 1'b0;
 				if (!tb_ok || !fl_in_blk) begin
 					state <= S_IDLE;
-				end else if (fl_have) begin
-					ack_q   <= 1'b1;
-					fl_widx <= fl_widx + 2'd1;
-					if (fl_widx == 2'd3 && !fl_wrap4) fl_in_blk <= 1'b0;
+				end else if (flash_ce) begin
+					if (fl_second) begin
+						dat_q     <= fl_word_q;
+						ack_q     <= 1'b1;
+						fl_second <= 1'b0;
+						if (fl_widx == 2'd3 && !fl_wrap4) fl_in_blk <= 1'b0;
+					end else if (fl_lb_v[fl_widx]) begin
+						fl_second <= 1'b1;
+					end
 				end
 			end
 
 			S_PERIPH: begin
 				if (!p_wait) begin
 					p_sel_q <= 1'b0;
+					dat_q   <= p_rdata;
 					ack_q   <= 1'b1;
 					state   <= S_ACK;
 				end
@@ -837,10 +791,6 @@ module upp_bus #(
 			fl_req   <= 1'b0;
 			fl_lreq  <= 1'b0;
 			fl_lpend <= 2'd0;
-			fl_head  <= 1'b0;
-			fl_tail  <= 1'b0;
-			fw_v     <= 1'b0;
-			fq_v     <= 1'b0;
 			p_sel_q  <= 1'b0;
 		end
 

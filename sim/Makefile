@@ -125,7 +125,9 @@ UPP_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(FLASH_RTL) $(ROOT)/rtl/mem/bram32.sv \
            $(ROOT)/rtl/upp/ngage_mem.sv
 UPP_DEPS := $(UPP_RTL) $(ROOT)/sim/harness/upp_main.cpp $(ROOT)/sim/harness/sdram_model.h \
             $(ROOT)/sim/harness/ddram_model.h $(ROOT)/sim/harness/common.h
-UPP_G := -GFLASH_PROGRAM_CLKS=40 -GFLASH_SECTOR_ERASE_CLKS=3000 -GFLASH_ERASE_WINDOW_CLKS=200
+# Use the normal word program time so all eight x16 status reads in a
+# burst land while busy. The standalone NOR tests also cover 40-clock jobs.
+UPP_G := -GFLASH_SECTOR_ERASE_CLKS=3000 -GFLASH_ERASE_WINDOW_CLKS=200
 $(BUILD)/upp/Vngage_mem: $(UPP_DEPS)
 	mkdir -p $(BUILD)/upp && $(VERILATOR) $(VFLAGS) --top-module ngage_mem --Mdir $(BUILD)/upp -o Vngage_mem \
 		$(UPP_G) $(UPP_RTL) $(ROOT)/sim/harness/upp_main.cpp

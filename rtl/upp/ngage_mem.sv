@@ -234,7 +234,15 @@ module ngage_mem #(
 	assign dma_dat_o = b_dat_r;
 	assign mdi_rdata = b_dat_r;
 
+	// One shared slot boundary for UPP and the three x16 NOR interfaces.
+	// Keep it running across reset so two enables are always three clocks apart.
+	logic [1:0] flash_phase = 2'd0;
+	wire flash_ce = flash_phase == 2'd2;
+	always_ff @(posedge clk)
+		flash_phase <= flash_ce ? 2'd0 : flash_phase + 2'd1;
+
 	upp_bus bus (
+		.flash_ce(flash_ce),
 		.clk(clk),
 		.nem4(nem4),
 		.reset(reset),
@@ -267,6 +275,7 @@ module ngage_mem #(
 		.nem4(nem4),
 		.clk(clk),
 		.reset(reset),
+		.flash_ce(flash_ce),
 		.rst_n(flash_rst_n),
 		.bus_req(fl0_req),
 		.bus_we(fl0_we),
@@ -303,6 +312,7 @@ module ngage_mem #(
 		.nem4(nem4),
 		.clk(clk),
 		.reset(reset),
+		.flash_ce(flash_ce),
 		.rst_n(flash_rst_n),
 		.bus_req(fl1_req),
 		.bus_we(fl1_we),
@@ -338,6 +348,7 @@ module ngage_mem #(
 		.nem4(nem4),
 		.clk(clk),
 		.reset(reset || !nem4),
+		.flash_ce(flash_ce),
 		.rst_n(flash_rst_n),
 		.bus_req(fl2_req),
 		.bus_we(fl2_we),

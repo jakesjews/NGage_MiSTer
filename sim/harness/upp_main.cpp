@@ -87,6 +87,7 @@ struct Bench {
 	bool  raw = false;            // reads not checked; the data is kept in last_rdat
 	uint32_t last_rdat = 0;
 	std::vector<uint32_t> raw_beats;
+	std::vector<uint64_t> raw_acks;
 	std::string lat_prefix;
 	bool  busy = false;
 	Txn   cur;
@@ -287,6 +288,7 @@ struct Bench {
 		} else if (raw) {
 			last_rdat = rdat;
 			raw_beats.push_back(rdat);
+			raw_acks.push_back(cyc);
 		} else {
 			uint32_t mask;
 			uint32_t want = expect(b.adr, b.sel, mask);
@@ -322,7 +324,7 @@ struct Bench {
 		cur = x;
 		bi = 0;
 		busy = true;
-		if (raw) raw_beats.clear();
+		if (raw) { raw_beats.clear(); raw_acks.clear(); }
 		start = beat_seen = cyc;
 		uint64_t limit = cyc + 20000;
 		while (busy && cyc < limit) tick();
@@ -501,6 +503,25 @@ static void device_contention(Bench &b) {
 		CHECK(!b.busy && step[0] == 4 && step[1] == 4, "all three masters completed");
 		b.run(b.single(false, dma, 15, 0, "CPU checks DMA word"));
 		b.run(b.single(false, mdi, 15, 0, "CPU checks MDI word"));
+	}
+}
+
+// Cross a 16-byte boundary with partial writes from every starting word.
+// A wrap-4 stays in its block. Longer wraps can revisit the first block.
+// Read back the entire region to catch old byte enables or clobbered lanes.
+void masked_write_bursts(Bench &b) {
+	for (uint32_t base : {0x0A018000u, 0x0C018000u}) {
+		for (int bte = 0; bte < 4; bte++) {
+			int count = bte == 0 ? 10 : 2 << bte;
+			for (int off = 0; off < 4; off++) {
+				b.run(b.burst(true, base, 16, 0, "prefill SDRAM blocks"));
+				Txn x = b.burst(true, base + 4 * off, count, bte, "masked SDRAM burst");
+				for (int i = 0; i < count; i++)
+					x.beats[i].sel = 1u << ((i + i / 4 + off) & 3);
+				b.run(x);
+				b.run(b.burst(false, base, 16, 0, "masked SDRAM readback"));
+			}
+		}
 	}
 }
 
@@ -746,6 +767,15 @@ void flash_line_bursts(Bench &b) {
 	};
 	auto unlock_at = [&](uint32_t base) { w16_at(base, 0x555, 0xAA); w16_at(base, 0x2AA, 0x55); };
 
+	// A warm 16-byte fill takes eight x16 slots plus bus capture, phase
+	// alignment and the cache lookup. Once started it must not bubble.
+	auto check_warm = [&](uint64_t elapsed) {
+		CHECK(elapsed >= 24 && elapsed <= 32, "warm flash fill took %llu clocks", (unsigned long long)elapsed);
+		CHECK_EQ(b.raw_acks.size(), 4u, "flash line beat count");
+		for (size_t i = 1; i < b.raw_acks.size(); i++)
+			CHECK_EQ(b.raw_acks[i] - b.raw_acks[i-1], 6u, "two flash slots per word");
+	};
+
 	// 1. Measure quiet-bus clocks per 4-beat line in read-array mode (cold miss,
 	//    second half of 32B cache line, warm hit linear, warm hit wrap-4 for
 	//    offsets +0/+4/+8/+12) and compare every word against the halfword path.
@@ -784,6 +814,7 @@ void flash_line_bursts(Bench &b) {
 		c0 = b.cyc;
 		b.run(t_sib);
 		uint64_t dt_sib = b.cyc - c0;
+		check_warm(dt_sib);
 		std::vector<uint32_t> got_sib = b.raw_beats;
 		b.raw = false;
 		if (bi == 0) sibling_line_clks = dt_sib;
@@ -794,9 +825,22 @@ void flash_line_bursts(Bench &b) {
 		c0 = b.cyc;
 		b.run(t_cold);
 		uint64_t dt_warm = b.cyc - c0;
+		check_warm(dt_warm);
 		std::vector<uint32_t> got_warm = b.raw_beats;
 		b.raw = false;
 		if (bi == 0) warm_line_clks = dt_warm;
+
+		// A full, non-burst array read returns just the requested word.
+		// The two x16 slots plus the warm lookup must beat two scalar requests.
+		for (int w = 0; w < 4; w++) {
+			settle_idle();
+			b.raw = true;
+			uint64_t start = b.cyc;
+			b.run_class(b.single(false, base + 4 * w, 15, 0, "warm classic word"), false);
+			b.raw = false;
+			CHECK_EQ(b.last_rdat, got_warm[w], "classic word vs warm line");
+			CHECK(b.cyc - start >= 6 && b.cyc - start <= 14, "classic word outside warm slot budget");
+		}
 
 		// Check all words against the halfword path
 		settle_idle();
@@ -837,6 +881,7 @@ void flash_line_bursts(Bench &b) {
 			c0 = b.cyc;
 			b.run_class(t_wrap, true);
 			uint64_t dt_wwarm = b.cyc - c0;
+			check_warm(dt_wwarm);
 			std::vector<uint32_t> got_wwarm = b.raw_beats;
 			b.raw = false;
 			if (bi == 0) wrap_warm_clks[off] = dt_wwarm;
@@ -983,6 +1028,44 @@ void flash_line_bursts(Bench &b) {
 	CHECK_EQ(cross_cs01[2], r32_halfpath(0x02000000u), "CS0->CS1 crossing beat 2 (CS1)");
 	CHECK_EQ(cross_cs01[3], r32_halfpath(0x02000004u), "CS0->CS1 crossing beat 3 (CS1)");
 
+	// Cancel both the scalar and wide ports before and after launch.
+	// Immediately request another chip so a stale ACK would corrupt it.
+	for (int sel : {3, 15}) {
+		for (int clocks : {1, 4, 7}) {
+			settle_idle();
+			b.cur = b.single(false, 0x00612340u, sel, 0, "cancel flash read");
+			b.bi = 0;
+			b.busy = true;
+			for (int i = 0; i < clocks; i++) b.tick();
+			CHECK(b.busy, "unexpected early response to flash read");
+			b.busy = false;
+			b.tick();
+			b.run(b.single(false, 0x02012380u, 15, 0, "read after cancellation"));
+		}
+	}
+
+	// NEM-4's third chip shares the bridge. Vary the launch phase after
+	// each phase-aligned ACK and check the wrap from word 3 to word 0.
+	settle_idle();
+	b.t->nem4 = 1;
+	settle_idle();
+	const uint32_t cs2 = 0x04020000u;
+	uint32_t expected[4];
+	for (int i = 0; i < 4; i++) expected[i] = r32_halfpath(cs2 + 4 * ((3 + i) & 3));
+	b.raw = true;
+	for (int phase = 0; phase < 3; phase++) {
+		settle_idle();
+		for (int i = 0; i < phase; i++) b.tick();
+		uint64_t start = b.cyc;
+		b.run_class(b.burst(false, cs2 + 12, 4, 1, "NEM-4 CS2 wrap"), true);
+		check_warm(b.cyc - start);
+		for (size_t i = 0; i < b.raw_beats.size(); i++) CHECK_EQ(b.raw_beats[i], expected[i], "CS2 vs halfword");
+	}
+	b.raw = false;
+	settle_idle();
+	b.t->nem4 = 0;
+	settle_idle();
+
 	printf("flash 16B line clocks (quiet): cold miss %llu, sibling hit %llu, warm hit %llu "
 		"(wrap-4 warm +0/+4/+8/+12: %llu/%llu/%llu/%llu), 8x halfword path %llu\n",
 		(unsigned long long)cold_line_clks, (unsigned long long)sibling_line_clks,
@@ -990,9 +1073,6 @@ void flash_line_bursts(Bench &b) {
 		(unsigned long long)wrap_warm_clks[0], (unsigned long long)wrap_warm_clks[1],
 		(unsigned long long)wrap_warm_clks[2], (unsigned long long)wrap_warm_clks[3],
 		(unsigned long long)halfpath_line_clks);
-	CHECK(warm_line_clks <= 12 && sibling_line_clks <= 12, "warm flash line fill exceeded 12 clocks");
-	for (int off = 0; off < 4; off++)
-		CHECK(wrap_warm_clks[off] <= 12, "warm wrap-4 flash line fill exceeded 12 clocks");
 }
 
 }  // namespace
@@ -1060,6 +1140,7 @@ int main(int argc, char **argv) {
 	quiet(b.burst(false, 0x00010010, 4, 0, "line fill"));
 	b.lat_prefix = "";
 
+	masked_write_bursts(b);
 	read_ahead(b);
 	b.fills = b.fills_ahead = 0;
 	for (int i = 0; i < txns && sim::failures() < 20; i++) b.random_txn();

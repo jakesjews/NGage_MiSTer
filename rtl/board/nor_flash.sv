@@ -54,14 +54,10 @@
 // array data: medint.pdd waits to see DQ7=0 and DQ3=1 before checking erase
 // completion. A timer could expire before that first poll and hang the driver.
 // Tie c_blank low on CS0. The array owner clears it on the first C: data.
-// On the bus, a read of the array with nothing running goes to the memory
-// port in its first clock; any other request is answered a clock later.
-//
-// Ports, both req/ack: a request is held, unchanged, until the cycle in which
-// ack is high, which completes it; read data comes with that ack. The next
-// request may follow in the next cycle, so a responder must not take req as
-// request is held until the cycle in which it acks. bus_* is the ASIC side (one
-// request at a time); mem_* goes to the array (word address within the chip).
+// Scalar bus requests and replies advance only on flash_ce. An idle array
+// read starts on the first enabled edge. Other requests decode on the next.
+// Hold req and payload until the enabled edge with ack high. The memory
+// port, busy timers and wide line handshake run on every clk edge.
 // When the chip is idle in read-array mode (bus_array high), a 16-byte line
 // read (bus_lreq / bus_laddr) goes straight to the array's line port
 // (mem_lreq / mem_laddr) and returns two 64-bit beats on bus_lrvalid /
@@ -97,6 +93,7 @@ module nor_flash #(
 	parameter bit          LOCKED_AT_RESET   = 1'b0
 ) (
 	input  logic          clk,
+	input  logic          flash_ce,
 	input  logic          reset,
 	input  logic          rst_n,
 	input  logic          c_blank,
@@ -106,8 +103,8 @@ module nor_flash #(
 	input  logic          bus_we,
 	input  logic [AW-1:0] bus_addr,
 	input  logic [15:0]   bus_wdata,
-	output logic [15:0]   bus_rdata,
-	output logic          bus_ack,
+	(* preserve, dont_retime *) output logic [15:0] bus_rdata,
+	(* preserve, dont_retime *) output logic bus_ack,
 	output logic          bus_array,
 	input  logic          bus_lreq,
 	input  logic [AW-1:2] bus_laddr,
@@ -407,7 +404,11 @@ module nor_flash #(
 
 	// a bus read waiting for the array
 	logic              b_wait;
-	logic [AW-1:0]     b_addr;
+	(* preserve, dont_retime *) logic [AW-1:0] b_addr;
+	// DDR and fast programming finish on arbitrary system clocks.
+	// Hold a completion until the next scalar response slot.
+	logic              return_pending = 1'b0;
+	logic [15:0]       return_data;
 
 	// a wide line read in flight on the array's line port
 	logic [1:0]        l_pend = 2'd0;
@@ -427,33 +428,29 @@ module nor_flash #(
 	assign bus_lrbeat  = mem_lrbeat;
 	assign bus_lrdata  = (!alive || l_stale) ? 64'hFFFF_FFFF_FFFF_FFFF : mem_lrdata;
 
-	// a bus write is waiting (when decided it may restart or end the erase
-	// window, so the window's timer holds meanwhile)
-	wire bus_wr_now = alive & bus_req & ~bus_ack & ~b_wait & ~bus_lreq & ~l_active & bus_we;
-
 	// ------------------------------------------------------------------
 	// Decisions on the current bus request
 	// ------------------------------------------------------------------
-	// A read of the array while nothing runs is taken in the request's first
-	// clock: the state alone decides it. Any other request is decided in its
-	// second clock, from registers: its address, data and direction, and its
-	// sector's selection and lock bits, looked up in the first clock. The
-	// sector decode and the status, command and autoselect logic stay off the
-	// path from the bus (it was the core's worst path with the CPU in). The
-	// request is held unchanged until its ack, so the registers still match.
-	wire                  rq_pend = bus_req && !bus_ack && !b_wait && !bus_lreq && !l_active && !p_fast;
+	// Capture the request once. The master holds it through the slot
+	// with ACK high, so d_v alone authorizes the command in the next slot.
+	wire                  rq_pend = bus_req && !bus_ack && !b_wait && !return_pending &&
+	                                !bus_lreq && !l_active && !p_fast;
 	wire                  rq_fast = alive && !bus_we && mode == M_READ && p_state == P_IDLE && e_state == E_IDLE;
-	logic                 d_v = 1'b0;         // rq_pend's second clock: decide it
-	logic                 d_we;
-	row_t                 d_locks, d_marks;
-	logic [AW-1:0]        d_addr;
-	logic [15:0]          d_wdata;
-	logic [SW-1:0]        d_sec;
+	logic                 d_v = 1'b0;
+	(* preserve, dont_retime *) logic                 d_we, d_sel, d_lock;
+	(* preserve, dont_retime *) row_t                 d_locks, d_marks;
+	(* preserve, dont_retime *) logic [AW-1:0]        d_addr;
+	(* preserve, dont_retime *) logic [15:0]          d_wdata;
+	(* preserve, dont_retime *) logic [SW-1:0]        d_sec;
+
+	// Hold the erase window from accepting a write until decoding it.
+	// The master may still hold req for a system clock after ACK.
+	wire bus_wr_now = (flash_ce && rq_pend && bus_we) || (d_v && d_we);
 
 	wire [BANKS_LOG2-1:0] rq_bank = bank_of(d_addr);
 	wire [SW-1:0]         rq_sec  = d_sec;
-	wire                  rq_lock = d_locks[d_sec[3:0]];
-	wire                  rq_sel  = selected(d_sec, rq_lock, d_marks[d_sec[3:0]]);
+	wire                  rq_lock = d_lock;
+	wire                  rq_sel  = d_sel;
 	wire                  rq_blank = c_blank && d_addr[AW-1];
 	wire                  rq_ul1  = d_addr[10:0] == 11'h555 || (nem4 && d_addr[9:0] == 10'h155);
 	wire                  rq_ul2  = d_addr[10:0] == 11'h2AA || (nem4 && d_addr[9:0] == 10'h2AA);
@@ -470,6 +467,21 @@ module nor_flash #(
 	wire idle_ok = p_state == P_IDLE && e_state == E_IDLE;
 
 	assign busy = p_state != P_IDLE || e_state == E_WINDOW || e_state == E_RUN;
+
+	// synthesis translate_off
+	// All registers named by the scalar-port exceptions in NGage.sdc
+	// must be stable on every edge between consecutive flash enables.
+	wire [2*AW+SW+67:0] slot_regs = {d_locks, d_marks, d_we, d_sel, d_lock, d_addr, d_wdata, d_sec, b_addr, bus_ack, bus_rdata};
+	logic [2*AW+SW+67:0] prev_slot;
+	logic prev_ce = 1'b1;
+	always_ff @(posedge clk) begin
+		if (!prev_ce) assert (slot_regs === prev_slot) else $fatal(1, "NOR changed outside flash slot");
+		if (!reset && flash_ce && d_v)
+			assert (bus_req && !bus_ack && !return_pending) else $fatal(1, "NOR lost pending command");
+		prev_slot <= slot_regs;
+		prev_ce <= flash_ce;
+	end
+	// synthesis translate_on
 
 	// ------------------------------------------------------------------
 	// Everything
@@ -642,71 +654,79 @@ module nor_flash #(
 	endtask
 
 	always_ff @(posedge clk) begin
-		bus_ack <= 1'b0;
+		if (flash_ce) bus_ack <= 1'b0;
 
 		// ---- the sector bit a command named a clock ago ----
 		sector_bits();
 
-		// ---- bus requests ----
-		d_v     <= rq_pend && !d_v && !rq_fast;
-		d_we    <= bus_we;
-		d_addr  <= bus_addr;
-		d_wdata <= bus_wdata;
-		d_sec   <= bus_sec;
-		d_locks <= bus_lock;
-		d_marks <= bus_sel;
-		if (rq_pend && !d_v && rq_fast) begin
-			b_wait <= 1'b1;
-			b_addr <= bus_addr;
-		end else if (rq_pend && d_v) begin
-			if (!alive) begin
-				bus_rdata <= 16'hFFFF;
-				bus_ack   <= 1'b1;
-			end else if (d_we) begin
+		// ---- scalar bus requests and replies ----
+		if (flash_ce) begin
+			d_v     <= rq_pend && !d_v && !rq_fast;
+			d_we    <= bus_we;
+			d_addr  <= bus_addr;
+			d_wdata <= bus_wdata;
+			d_sec   <= bus_sec;
+			d_sel   <= selected(bus_sec, bus_lock[bus_sec[3:0]], bus_sel[bus_sec[3:0]]);
+			d_lock  <= bus_lock[bus_sec[3:0]];
+			d_locks <= bus_lock;
+			d_marks <= bus_sel;
+			if (return_pending) begin
 				bus_ack <= 1'b1;
-				bus_write();
-			end else if (mode == M_STATUS) begin
-				bus_rdata <= {8'd0, !busy || p_state == P_FAIL, 2'd0, p_state == P_FAIL, 4'd0};
-				bus_ack   <= 1'b1;
-			end else if (prog_status) begin
-				if (p_poll) begin
-					bus_rdata <= status(~p_data[7], fast_toggle, 1'b0, 1'b0, 1'b1);
-					fast_toggle <= ~fast_toggle;
-					p_poll  <= 1'b0;
-					p_state <= P_IDLE;
-				end else begin
-					bus_rdata <= status(~p_data[7], tog6, p_state == P_FAIL, 1'b0, 1'b1);
-					tog6 <= ~tog6;
-				end
-				bus_ack   <= 1'b1;
-			end else if (erase_status) begin
-				if (e_fast) begin
-					bus_rdata <= status(1'b0, fast_toggle, 1'b0, 1'b1, rq_sel ? fast_toggle : 1'b1);
-					fast_toggle <= ~fast_toggle;
-					e_fast   <= 1'b0;
-					e_state  <= E_IDLE;
-					sel_valid  <= '0;
-					chip_erase <= 1'b0;
-					bank_sel <= '0;
-				end else begin
-					bus_rdata <= status(1'b0, tog6, 1'b0, e_state == E_RUN, rq_sel ? tog2 : 1'b1);
-					tog6 <= ~tog6;
-					if (rq_sel) tog2 <= ~tog2;
-				end
-				bus_ack   <= 1'b1;
-			end else if (susp_status) begin
-				bus_rdata <= status(1'b1, tog6, 1'b0, 1'b1, tog2);
-				tog2      <= ~tog2;
-				bus_ack   <= 1'b1;
-			end else if (mode == M_AUTO) begin
-				bus_rdata <= autoselect(d_addr[7:0], rq_lock);
-				bus_ack   <= 1'b1;
-			end else if (mode == M_CFI) begin
-				bus_rdata <= {8'h00, cfi(d_addr[7:0])};
-				bus_ack   <= 1'b1;
-			end else begin
+				bus_rdata <= alive ? return_data : 16'hFFFF;
+				return_pending <= 1'b0;
+			end else if (rq_pend && !d_v && rq_fast) begin
 				b_wait <= 1'b1;
-				b_addr <= d_addr;
+				b_addr <= bus_addr;
+			end else if (d_v) begin
+				if (!alive) begin
+					bus_rdata <= 16'hFFFF;
+					bus_ack   <= 1'b1;
+				end else if (d_we) begin
+					bus_ack <= 1'b1;
+					bus_write();
+				end else if (mode == M_STATUS) begin
+					bus_rdata <= {8'd0, !busy || p_state == P_FAIL, 2'd0, p_state == P_FAIL, 4'd0};
+					bus_ack   <= 1'b1;
+				end else if (prog_status) begin
+					if (p_poll) begin
+						bus_rdata <= status(~p_data[7], fast_toggle, 1'b0, 1'b0, 1'b1);
+						fast_toggle <= ~fast_toggle;
+						p_poll  <= 1'b0;
+						p_state <= P_IDLE;
+					end else begin
+						bus_rdata <= status(~p_data[7], tog6, p_state == P_FAIL, 1'b0, 1'b1);
+						tog6 <= ~tog6;
+					end
+					bus_ack   <= 1'b1;
+				end else if (erase_status) begin
+					if (e_fast) begin
+						bus_rdata <= status(1'b0, fast_toggle, 1'b0, 1'b1, rq_sel ? fast_toggle : 1'b1);
+						fast_toggle <= ~fast_toggle;
+						e_fast   <= 1'b0;
+						e_state  <= E_IDLE;
+						sel_valid  <= '0;
+						chip_erase <= 1'b0;
+						bank_sel <= '0;
+					end else begin
+						bus_rdata <= status(1'b0, tog6, 1'b0, e_state == E_RUN, rq_sel ? tog2 : 1'b1);
+						tog6 <= ~tog6;
+						if (rq_sel) tog2 <= ~tog2;
+					end
+					bus_ack   <= 1'b1;
+				end else if (susp_status) begin
+					bus_rdata <= status(1'b1, tog6, 1'b0, 1'b1, tog2);
+					tog2      <= ~tog2;
+					bus_ack   <= 1'b1;
+				end else if (mode == M_AUTO) begin
+					bus_rdata <= autoselect(d_addr[7:0], rq_lock);
+					bus_ack   <= 1'b1;
+				end else if (mode == M_CFI) begin
+					bus_rdata <= {8'h00, cfi(d_addr[7:0])};
+					bus_ack   <= 1'b1;
+				end else begin
+					b_wait <= 1'b1;
+					b_addr <= d_addr;
+				end
 			end
 		end
 
@@ -715,7 +735,7 @@ module nor_flash #(
 			if (p_timer != 32'd0) p_timer <= p_timer - 32'd1;
 			if (p_step == 2'd2 && p_timer == 32'd0) begin
 				if (!p_poll) p_state <= (PROGRAM_FAIL_DQ5 && (p_old & p_data) != p_data) ? P_FAIL : P_IDLE;
-				if (p_fast) bus_ack <= 1'b1;
+				if (p_fast) return_pending <= 1'b1;
 				p_fast <= 1'b0;
 			end
 		end
@@ -794,8 +814,8 @@ module nor_flash #(
 			if (!m_stale) begin
 				case (m_src)
 					SRC_BUS: begin
-						bus_rdata <= mem_rdata;
-						bus_ack   <= 1'b1;
+						return_data    <= mem_rdata;
+						return_pending <= 1'b1;
 						b_wait    <= 1'b0;
 					end
 					SRC_PROG: begin
@@ -852,7 +872,9 @@ module nor_flash #(
 			m_stale  <= 1'b0;
 			l_pend   <= 2'd0;
 			l_stale  <= 1'b0;
-			bus_ack  <= 1'b0;
+			d_v      <= 1'b0;
+			return_pending <= 1'b0;
+			if (flash_ce) bus_ack <= 1'b0;
 		end
 	end
 
