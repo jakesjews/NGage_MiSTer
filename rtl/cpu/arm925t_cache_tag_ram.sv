@@ -224,6 +224,9 @@ localparam [31:0] ZERO_WDT    = $clog2(CACHE_LINE/4) + 1;
 // Metadata arrays are synchronous block RAMs. Only group-initialized flags
 // remain flops, so reset does not require a sweep of the dirty RAM.
 logic [15:0] dirty_scan;
+logic [WAYS-1:0] dirty_group_live;
+logic dirty_found;
+logic [3:0] first_dirty;
 logic [WAYS-1:0][15:0] dirty_group_q;
 logic valid_write_en;
 logic [SET_W-1:0] valid_write_set;
@@ -468,7 +471,8 @@ begin : g_lru
         assign o_cache_tag       = victim ? tag_q[1]   : tag_q[0];
         assign o_cache_line      = victim ? line_q[1]  : line_q[0];
         assign o_cache_word_sel  = hit[1];
-        assign o_cache_tag_valid = victim ? valid_q[1] : valid_q[0];
+        // Allocation always takes an invalid way first.
+        assign o_cache_tag_valid = &valid_q;
         assign o_cache_tag_dirty = victim ? dirty_q[1] : dirty_q[0];
         assign o_cache_hit_dirty = hit[1] ? dirty_q[1] : dirty_q[0];
         assign walk_tag          = rd_way ? tag_q[1]  : tag_q[0];
@@ -612,7 +616,12 @@ always_comb begin
         else if (!line_mode_ff && state_ff != IDLE && state_ff != CACHE_INV)
                 dirty_read_group = blk_ctr_nxt[SET_W-5:0];
 end
-assign dirty_scan = dirty_group_q[WAY_W'(blk_ctr_ff >> (SET_W-4))];
+// Encode the RAM output while checking whether its group is live.
+// The walk can advance as soon as it knows the group is empty.
+wire [WAY_W-1:0] scan_way = WAY_W'(blk_ctr_ff >> (SET_W-4));
+assign dirty_scan = dirty_group_q[scan_way];
+assign first_dirty = 4'(pri_enc(dirty_scan));
+assign dirty_found = dirty_group_live[scan_way] && |dirty_scan;
 always_ff @(posedge i_clk) if (!i_hold || tag_ram_clean || line_clear) dirty_read_bit_ff <= rd_set[3:0];
 
 // ARM925T: metadata uses RAM banks; the short port compares captured
@@ -737,6 +746,8 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                         .i_write_address(dirty_write_set[SET_W-1:4]), .o_data(dirty_lane_q)
                 );
         end : g_dirty_lanes
+        wire same_row = meta_d_write[SET_W-1:4] == meta_d_read;
+        assign dirty_group_live[w] = dirty_initialized_q || (dirty_update_q && same_row);
         for (genvar b=0; b<16; b++) begin : g_bank
                 logic read_bit, collision, forward_bit;
                 wire pend_bank = pend_here && (!pend_initialized || pend_addr[3:0] == b[3:0]);
@@ -753,13 +764,13 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                                 forward_bit <= write_bit;
                         end
                 end
-                assign dirty_group_q[w][b] = (dirty_initialized_q || (dirty_update_q && meta_d_write[SET_W-1:4]==meta_d_read)) &&
-                    (collision && meta_d_write[SET_W-1:4]==meta_d_read ? forward_bit : read_bit);
+                assign dirty_group_q[w][b] = collision && same_row ? forward_bit : read_bit;
         end
         end else begin : g_read_only
+                assign dirty_group_live[w] = 1'b0;
                 assign dirty_group_q[w] = 16'b0;
         end
-        assign dirty_s1_raw[w] = dirty_group_q[w][dirty_read_bit_ff];
+        assign dirty_s1_raw[w] = dirty_group_live[w] && dirty_group_q[w][dirty_read_bit_ff];
         if (1) begin : g_short
                 assign valid_q[w] = (meta_now_v_en[w] && meta_now_v_write==meta_now_v_read) || valid_s1_raw[w];
                 assign dirty_q[w] = meta_now_d_en[w] && meta_now_d_write==meta_now_d_read ? meta_now_dirty : dirty_s1_raw[w];
@@ -853,7 +864,11 @@ begin:blk1
         data                    = '0;
         dummy                   = '0;
         state_nxt               = state_ff;
-        rd_flat_nxt             = {blk_ctr_ff[$clog2(NUMBER_OF_DIRTY_BLOCKS)-1:0], 4'b0} + FLAT_W'(pri_enc(dirty_scan));
+        // pri_enc returns 31 for an empty block. Preserve that next
+        // address even on a skip without an adder behind the encoder.
+        rd_flat_nxt = dirty_found ?
+                {blk_ctr_ff[$clog2(NUMBER_OF_DIRTY_BLOCKS)-1:0], first_dirty} :
+                {blk_ctr_ff[$clog2(NUMBER_OF_DIRTY_BLOCKS)-1:0] + 1'b1, 4'hf};
         tag_ram_wr_addr         = i_address[`ARM925T_VA__CACHE_INDEX];
         tag_ram_wr_en           = 0;
         tag_ram_clear           = 0;
@@ -980,7 +995,7 @@ begin:blk1
 
         CACHE_CLEAN_GET_ADDRESS:
         begin
-                if ( &pri_enc(dirty_scan) )
+                if ( !dirty_found )
                 begin
                         // Move to next block.
                         {dummy, blk_ctr_nxt} = {dummy, blk_ctr_ff} + 32'd1;

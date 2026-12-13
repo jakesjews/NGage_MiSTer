@@ -178,14 +178,14 @@ logic [WAYS-1:0] fwd_way, fwd_way_ff;
 logic [CACHE_LINE-1:0] fwd_ben_ff;
 logic [31:0] fwd_dat_ff;
 logic [CACHE_LINE*8-1:0] victim_line;
-logic [WAYS-1:0][`ARM925T_CACHE_TAG_WDT-1:0] raw_way_tag;
+logic [WAYS-1:0][`ARM925T_CACHE_TAG_WDT-1:0] raw_way_tag, way_tag_ff;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_victim, victim_ff;
 logic [WAYS-1:0][31:0] raw_cache_words;
 logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit, raw_cache_tag_dirty, raw_cache_hit_dirty;
-logic [`ARM925T_CACHE_TAG_WDT-1:0] raw_cache_tag;
+logic victim_dirty_ff;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_cache_way;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] cache_write_way;
-logic ram_write, forward_store, forward_victim;
+logic ram_write, forward_store;
 logic [31:0] compare_address;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
 logic                            cf_line_req, tr_line_done;   // ARM925T
@@ -403,7 +403,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .i_cache_tag_wr_en      (cf_cache_tag_wr_en && ram_write),
         .i_cache_tag            (cf_cache_tag),
         .i_cache_tag_dirty      (cf_cache_tag_dirty),
-        .o_cache_tag            (raw_cache_tag),
+        .o_cache_tag            (),
         .o_cache_tag_valid      (raw_cache_tag_valid),
         .o_cache_tag_dirty      (raw_cache_tag_dirty),
         .i_cache_inv_req        (cf_cache_inv_req),
@@ -449,8 +449,6 @@ assign cache_write_way = live_lookup ? tr_cache_way : cf_cache_way;
 assign ram_write = !live_lookup || tr_cache_hit;
 assign forward_store = live_lookup && cf_cache_tag_wr_en && tr_cache_hit &&
                        compare_address[LINE_W +: SET_W] == cache_address[LINE_W +: SET_W];
-assign forward_victim = forward_store &&
-                       raw_cache_tag[`ARM925T_CACHE_TAG__TAG] == cf_cache_tag[`ARM925T_CACHE_TAG__TAG];
 // The RAM's collision register covers the E lookup sampled on this write
 // edge. This merge covers the older M1 lookup already outside the RAM.
 // The victim's line is registered for a write-back (tr_cache_line). Which
@@ -467,6 +465,11 @@ always_comb for (int w=0; w<WAYS; w++)
     fwd_way[w] = forward_store &&
         raw_way_tag[w][`ARM925T_CACHE_TAG__TAG] == cf_cache_tag[`ARM925T_CACHE_TAG__TAG];
 always_comb begin
+    // Choose the writeback address alongside the line. The pending
+    // store's per-way tag compare already tells us whether it dirtied
+    // the chosen line. Keep the wide tag mux off M1's victim decision.
+    tr_cache_tag = (WAYS > 1 && victim_ff[0]) ? way_tag_ff[WAYS-1] : way_tag_ff[0];
+    tr_cache_tag_dirty = victim_dirty_ff || fwd_way_ff[victim_ff];
     victim_line = (WAYS > 1 && victim_ff[0]) ? way_line_ff[WAYS-1] : way_line_ff[0];
     tr_cache_line = victim_line;
     for (int b=0; b<CACHE_LINE; b++)
@@ -502,9 +505,9 @@ generate if (1) begin : g_short_response
             fwd_ben_ff <= cf_cache_line_ben;
             fwd_dat_ff <= cf_cache_line[31:0];
             victim_ff <= raw_victim;
-            tr_cache_tag <= raw_cache_tag;
+            way_tag_ff <= raw_way_tag;
             tr_cache_tag_valid <= raw_cache_tag_valid;
-            tr_cache_tag_dirty <= raw_cache_tag_dirty || forward_victim;
+            victim_dirty_ff <= raw_cache_tag_dirty;
             tr_cache_hit <= raw_cache_hit;
             tr_cache_way <= raw_cache_way;
             tr_cache_hit_dirty <= raw_cache_hit_dirty ||
