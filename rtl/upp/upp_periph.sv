@@ -278,8 +278,17 @@ module upp_periph #(
 	                 h_cbus ? (h_be16 || h_be32) : 1'b1;
 	wire acc_h = p_sel && size_ok_h && !init_busy;
 
-	wire done = p_sel && rdy_q && (p_we ? cnt != 2'd0 : cnt[1]) &&
-	            !(simif_claim_h && simif_busy) && euart_ready_h;
+	// The DMA, timer, MMC and display windows cannot select either
+	// serial interface. They share the same count and busy check.
+	// Keep the live FIFO check on the bus and the shared address paths.
+	wire window_done = p_sel && rdy_q && (p_we ? cnt != 2'd0 : cnt[1]);
+	wire done = window_done && !(simif_claim_h && simif_busy) && euart_ready_h;
+	// synthesis translate_off
+	always_ff @(posedge clk)
+		if (!reset && window_done && (dma_hit_q || h_intc || h_tmr || h_mmc ||
+		    h_lcd || h_mdi || h_ctsi_kp_wr || h_genio || h_cbus || h_pg20 || h_sti))
+			assert (done) else $fatal(1, "Peripheral decoded in a waiting serial window");
+	// synthesis translate_on
 	assign p_wait  = p_sel && !done;
 	assign p_rdata = rd_q;
 
@@ -291,8 +300,9 @@ module upp_periph #(
 	wire access_any = p_sel && !init_busy;
 	wire access_word = access_any && be32;
 	wire acc = access_any && size_ok;
-	wire wr  = done && p_we && size_ok_h;
-	wire rd  = done && !p_we && size_ok_h;
+	wire wr  = window_done && p_we && size_ok_h;
+	wire bus_write = done && p_we && size_ok_h;
+	wire rd  = window_done && !p_we && size_ok_h;
 
 	// ------------------------------------------------------------------
 	// Storage
@@ -317,7 +327,7 @@ module upp_periph #(
 
 	bram32 #(.AW(13)) storage (
 		.clk(clk),
-		.we(init_busy || (wr && h_in_c1 && !h_mdi && !h_genio && !simif_claim_h && !euart_claim_h)),
+		.we(init_busy || (bus_write && h_in_c1 && !h_mdi && !h_genio && !simif_claim_h && !euart_claim_h)),
 		.be(init_busy ? 4'b1111 : st_be),
 		.waddr(init_busy ? clr : st_idx),
 		.wdata(init_busy ? 32'd0 : p_wdata),
@@ -405,7 +415,7 @@ module upp_periph #(
 		.clk(clk),
 		.reset(reset),
 		.acc(access_word && s_dma),
-		.wr(done && p_we && dma_hit_q),
+		.wr(window_done && p_we && dma_hit_q),
 		.off(off_q),
 		.wdata(p_wdata),
 		.rmask(m_dma),
@@ -606,7 +616,7 @@ module upp_periph #(
 		.reset(reset || !nem4),
 		.keys(nem4_keys),
 		.access(acc && nem4),
-		.write(wr && nem4),
+		.write(bus_write && nem4),
 		.addr({p_addr[27:2], 2'b00}),
 		.din(p_wdata),
 		.sel(p_be),
