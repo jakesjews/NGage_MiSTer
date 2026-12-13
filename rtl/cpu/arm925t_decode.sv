@@ -645,9 +645,32 @@ module arm925t_decode  (
         (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1] : d2_m_wait[0]&&i_forward_load[0]);
     wire held_wait=(a_stays&&held_a_wait) ||
         (i_forward_advance ? held_m_wait[1]&&i_forward_load[1] : held_m_wait[0]&&i_forward_load[0]);
-    always_ff @(posedge i_clk)
-        if(i_reset||i_flush)o_load_wait<=0;
-        else o_load_wait<=out_valid&&!i_ready ? held_wait : d2_wait;
+    // An independent writer to W's load destination can enter S
+    // immediately. If W missed, hold that writer in S until the old
+    // load leaves W and any background lock on its destination clears.
+    // A reader of the same register already waits for the load data.
+    logic reserve_writer,writer_wait;
+    logic [5:0] writer_tag;
+    wire new_wait=reserve_writer&&!i_w_load_hit;
+    wire still_waiting=writer_wait&&(i_locked[writer_tag]||
+        (i_load_valid[4]&&i_load_tag[4]==writer_tag&&!i_w_load_hit));
+    always_ff @(posedge i_clk)begin
+        if(i_reset||i_flush)begin
+            o_load_wait<=0;
+            writer_wait<=0;
+        end else if(out_valid&&!i_ready)begin
+            o_load_wait<=held_wait||still_waiting;
+            writer_wait<=still_waiting;
+        end else begin
+            o_load_wait<=d2_wait||new_wait;
+            writer_wait<=new_wait;
+            writer_tag<=i_load_tag[4];
+        end
+    end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid)
+        assert (!writer_wait||o_load_wait) else $fatal(1,"Writer passed an outstanding load");
+    // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
     assign next_register=first16(d2.remaining[14:0]);
     assign taken_match=d2.p.pred_target=={d2.target[31:1],d2.p.thumb};
@@ -684,16 +707,19 @@ module arm925t_decode  (
     always_comb begin
         logic [3:0] reads;
         logic [1:0] writes;
+        reserve_writer=0;
         for(int pending=0;pending<6;pending++)begin
             for(int src=0;src<4;src++)
                 reads[src]=d2.used[src] && d2.tag[src]==i_load_tag[pending];
             for(int dst=0;dst<2;dst++)
                 writes[dst]=d2.writes[dst] && d2.dest[dst]==i_load_tag[pending];
+            if(pending==4)
+                reserve_writer=i_load_valid[pending]&&i_load_speculate[pending]&&(|writes)&&!(|reads);
             producer_hazard[pending]=i_load_valid[pending] &&
                 ((!i_load_speculate[pending] || pending==0) ?
                     ((|reads)||(|writes)) :
                     ((pending==1 && |(reads & d2.early)) ||
-                     ((|writes) && !(|reads) && !(pending==4 && i_w_load_hit))));
+                     ((|writes) && !(|reads) && pending!=4)));
         end
         load_hazard=(|producer_hazard) ||
             (d2.writes[0] && i_locked[d2.dest[0]]) ||

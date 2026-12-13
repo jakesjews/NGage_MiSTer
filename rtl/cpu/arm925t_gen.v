@@ -6748,11 +6748,28 @@ module arm925t_decode (
 	wire a_stays = i_load_valid[1] && !i_a_finish;
 	wire d2_wait = (out_valid ? i_load_valid[0] && d2_s_wait : a_stays && d2_a_wait) || (i_forward_advance ? d2_m_wait[1] && i_forward_load[1] : d2_m_wait[0] && i_forward_load[0]);
 	wire held_wait = (a_stays && held_a_wait) || (i_forward_advance ? held_m_wait[1] && i_forward_load[1] : held_m_wait[0] && i_forward_load[0]);
+	reg reserve_writer;
+	reg writer_wait;
+	reg [5:0] writer_tag;
+	wire new_wait = reserve_writer && !i_w_load_hit;
+	wire still_waiting = writer_wait && (i_locked[writer_tag] || ((i_load_valid[4] && (i_load_tag[24+:6] == writer_tag)) && !i_w_load_hit));
 	always @(posedge i_clk)
-		if (i_reset || i_flush)
+		if (i_reset || i_flush) begin
 			o_load_wait <= 0;
-		else
-			o_load_wait <= (out_valid && !i_ready ? held_wait : d2_wait);
+			writer_wait <= 0;
+		end
+		else if (out_valid && !i_ready) begin
+			o_load_wait <= held_wait || still_waiting;
+			writer_wait <= still_waiting;
+		end
+		else begin
+			o_load_wait <= d2_wait || new_wait;
+			writer_wait <= new_wait;
+			writer_tag <= i_load_tag[24+:6];
+		end
+	always @(posedge i_clk)
+		if ((!i_reset && !i_flush) && out_valid)
+			;
 	assign next_remaining = clear_first(d2[35-:16]);
 	assign next_register = first16(d2[34:20]);
 	assign taken_match = d2[244-:32] == {d2[77:47], d2[150]};
@@ -6792,6 +6809,7 @@ module arm925t_decode (
 		reg [1:0] writes;
 		if (_sv2v_0)
 			;
+		reserve_writer = 0;
 		begin : sv2v_autoblock_18
 			reg signed [31:0] pending;
 			for (pending = 0; pending < 6; pending = pending + 1)
@@ -6806,7 +6824,9 @@ module arm925t_decode (
 						for (dst = 0; dst < 2; dst = dst + 1)
 							writes[dst] = d2[78 + dst] && (d2[80 + (dst * 6)+:6] == i_load_tag[pending * 6+:6]);
 					end
-					producer_hazard[pending] = i_load_valid[pending] && (!i_load_speculate[pending] || (pending == 0) ? |reads || |writes : ((pending == 1) && |(reads & d2[95-:4])) || ((|writes && !(|reads)) && !((pending == 4) && i_w_load_hit)));
+					if (pending == 4)
+						reserve_writer = ((i_load_valid[pending] && i_load_speculate[pending]) && |writes) && !(|reads);
+					producer_hazard[pending] = i_load_valid[pending] && (!i_load_speculate[pending] || (pending == 0) ? |reads || |writes : ((pending == 1) && |(reads & d2[95-:4])) || ((|writes && !(|reads)) && (pending != 4)));
 				end
 		end
 		load_hazard = (|producer_hazard || (d2[78] && i_locked[d2[80+:6]])) || (d2[79] && i_locked[d2[86+:6]]);

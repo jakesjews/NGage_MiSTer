@@ -73,12 +73,16 @@ module decode_tb;
     logic [2:0] o_ras_pointer;
     logic [3:0] o_ras_count;
     logic o_hazard;
+    logic [5:0][5:0] i_load_tag='0;
+    logic [5:0] i_load_valid=0,i_load_speculate=0;
+    logic i_w_load_hit=0;
+    wire o_load_wait;
     logic o_redirect, o_redirect_thumb;
     logic [31:0] o_redirect_target, o_redirect_link;
     logic [2:0] o_redirect_pointer;
     logic [3:0] o_redirect_count;
     logic [1:0] o_redirect_action;
-    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(1'b0),.o_load_wait(),.*);
+    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.i_a_finish(1'b0),.*);
     wire unused = &{1'b0,o_self_dep,o_shift_pre,o_tag_class,o_ready,o_valid,o_pc,o_instruction,o_pc_base,o_next_pc,o_raw,o_mode,o_thumb,o_fault,o_force_align,o_reg_shift,o_kind,o_condition,o_tag,o_used,o_value,o_dest,o_first,o_last,o_reg_count,o_offset,o_writeback_offset,o_transfer_reg,o_branch_target,o_direct,o_match_taken,o_match_fallthrough,o_predicted,o_pred_hit,o_pred_target,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count,o_hazard,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action};
     int checks=0,cycles=0,redirects=0;
     logic [31:0] last_target=0;
@@ -218,6 +222,28 @@ module decode_tb;
         check(o_hazard&&!o_valid,"D2 load-use scoreboard stall");i_locked=0;tick();
         check(o_valid&&o_value[0]==rf(1),"registered lock release admits D2");tick();
         i_locked=1;single(32'he1a02003,0);check(!o_hazard,"unused Rn does not stall MOV");i_locked=0;tick();
+        // MOV r2,r3 writes W's load destination without reading it.
+        // Issue on a hit. On a miss the writer must stay in S, even
+        // while ownership transfers from W to the background lock.
+        i_load_tag[4]=2;i_load_valid[4]=1;i_load_speculate[4]=1;
+        i_w_load_hit=1;
+        single(32'he1a02003,0);
+        check(!o_load_wait,"a W hit allows the independent writer to pass");tick();
+        i_w_load_hit=0;
+        single(32'he1a02003,0);
+        check(o_load_wait,"W miss holds independent writer");i_ready=0;
+        repeat(3)begin tick();check(o_valid&&o_load_wait,"old load still in W");end
+        i_locked[2]=1;i_load_valid[4]=0;
+        repeat(4)begin tick();check(o_valid&&o_load_wait,"same register locked by fill");end
+        i_locked[2]=0;tick();
+        check(o_valid&&!o_load_wait,"release held writer after return");
+        i_ready=1;tick();
+        i_load_valid[4]=1;
+        single(32'he1a02003,0);
+        check(o_load_wait,"second miss reserves writer");
+        i_ready=0;i_flush=1;tick();i_ready=1;i_flush=0;
+        check(!o_load_wait&&!o_valid,"flush cancels held writer");
+        i_load_valid[4]=0;i_load_speculate[4]=0;i_load_tag[4]=0;
         // S-only locks hold shifted operands in D2, while plain ALU inputs
         // may enter S and carry a late token into A.
         i_early_valid=1;i_early_tag[0]=1;single(32'he1a02001,0);check(!o_hazard,"unshifted Rm permits late A pickup");tick();
