@@ -5851,14 +5851,14 @@ module arm925t_dcache (
 					formatted[w * 32+:32] = ld_transform(raw_cache_words[w * 32+:32], i_ldfmt_check);
 			end
 			(* dont_retime *) reg [31:0] cached_ff;
-			(* dont_retime *) reg [31:0] store_ff;
-			(* dont_retime *) reg [31:0] mask_ff;
-			(* dont_retime *) reg merge_ff;
 			wire [31:0] byte_mask = {{8 {i_ben[3]}}, {8 {i_ben[2]}}, {8 {i_ben[1]}}, {8 {i_ben[0]}}};
 			wire same_word = forward_store && (compare_address[LINE_W - 1:2] == i_address[LINE_W - 1:2]);
 			wire sel = (WAYS > 1) && raw_cache_word_sel;
-			wire [31:0] mask = mask_ff & {32 {merge_ff}};
-			assign tr_cache_word = (store_ff & mask) | (cached_ff & ~mask);
+			wire [31:0] mask = ld_transform(byte_mask, i_ldfmt_check);
+			wire [31:0] store = ld_transform(i_dat, i_ldfmt_check);
+			wire [31:0] cached = formatted[(sel ? WAYS - 1 : 0) * 32+:32];
+			wire [31:0] merged = (store & mask) | (cached & ~mask);
+			assign tr_cache_word = cached_ff;
 			always @(posedge i_clk)
 				if (!hold && !i_stall) begin
 					way_line_ff <= raw_way_line;
@@ -5872,10 +5872,7 @@ module arm925t_dcache (
 					tr_cache_hit <= raw_cache_hit;
 					tr_cache_way <= raw_cache_way;
 					tr_cache_hit_dirty <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
-					cached_ff <= formatted[(sel ? WAYS - 1 : 0) * 32+:32];
-					merge_ff <= same_word && (cache_write_way == sel);
-					mask_ff <= ld_transform(byte_mask, i_ldfmt_check);
-					store_ff <= ld_transform(i_dat, i_ldfmt_check);
+					cached_ff <= (same_word && (cache_write_way == sel) ? merged : cached);
 				end
 		end
 	endgenerate

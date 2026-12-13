@@ -495,20 +495,22 @@ always_comb begin
 end
 `include "arm925t_load_format.svh"
 generate if (1) begin : g_short_response
-    // Format the words in parallel with the tag compare. Register
-    // the selected word and the store match at the M/W boundary.
-    // Each W bit needs just the byte mask and the two data sources.
+    // Merge the preceding store into the selected word alongside
+    // the address check. Only matching store bytes are replaced.
+    // Nothing after M/W can change a bypass operand during W.
     logic [WAYS-1:0][31:0] formatted;
     always_comb for(int w=0; w<WAYS; w++)
         formatted[w]=ld_transform(raw_cache_words[w], i_ldfmt_check);
-    (* dont_retime *) logic [31:0] cached_ff, store_ff, mask_ff;
-    (* dont_retime *) logic merge_ff;
+    (* dont_retime *) logic [31:0] cached_ff;
     wire [31:0] byte_mask={{8{i_ben[3]}},{8{i_ben[2]}},{8{i_ben[1]}},{8{i_ben[0]}}};
     wire same_word=forward_store &&
         compare_address[LINE_W-1:2] == i_address[LINE_W-1:2];
     wire sel=WAYS > 1 && raw_cache_word_sel;
-    wire [31:0] mask=mask_ff & {32{merge_ff}};
-    assign tr_cache_word=(store_ff & mask) | (cached_ff & ~mask);
+    wire [31:0] mask=ld_transform(byte_mask, i_ldfmt_check);
+    wire [31:0] store=ld_transform(i_dat, i_ldfmt_check);
+    wire [31:0] cached=formatted[sel ? WAYS-1 : 0];
+    wire [31:0] merged=(store & mask) | (cached & ~mask);
+    assign tr_cache_word=cached_ff;
     always_ff @(posedge i_clk) begin
         if (!hold && !i_stall) begin
             way_line_ff <= raw_way_line;
@@ -523,10 +525,7 @@ generate if (1) begin : g_short_response
             tr_cache_way <= raw_cache_way;
             tr_cache_hit_dirty <= raw_cache_hit_dirty ||
                 (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
-            cached_ff <= formatted[sel ? WAYS-1 : 0];
-            merge_ff <= same_word && cache_write_way == sel;
-            mask_ff <= ld_transform(byte_mask, i_ldfmt_check);
-            store_ff <= ld_transform(i_dat, i_ldfmt_check);
+            cached_ff <= (same_word && cache_write_way == sel) ? merged : cached;
         end
     end
 end : g_short_response endgenerate
