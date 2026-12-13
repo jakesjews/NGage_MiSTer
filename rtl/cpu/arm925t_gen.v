@@ -11611,25 +11611,31 @@ module arm925t_register_file (
 						held_c[r] = held_any_c && (held_index_c == sv2v_cast_6_signed(r));
 					end
 			end
-			(* dont_retime *) reg [2:0] committed_any;
-			(* dont_retime *) reg [17:0] committed_index;
+			(* dont_retime *) reg [7:0] read_bank;
+			(* dont_retime *) reg [11:0] collision;
 			(* dont_retime *) reg [95:0] committed_data;
-			always @(posedge i_clk)
+			always @(posedge i_clk) begin
+				committed_data <= {held_data_c, held_data_b, held_data_a};
 				if (i_reset) begin
-					committed_any <= 0;
-					committed_index <= 0;
-					committed_data <= 0;
+					read_bank <= 1'sb1;
+					collision <= 0;
 				end
-				else begin
-					committed_any <= {held_any_c, held_any_b, held_any_a};
-					committed_index <= {held_index_c, held_index_b, held_index_a};
-					committed_data <= {held_data_c, held_data_b, held_data_a};
+				else begin : sv2v_autoblock_3
+					reg signed [31:0] port;
+					for (port = 0; port < 4; port = port + 1)
+						begin
+							read_bank[port * 2+:2] <= latest[i_rd_row[port * 6+:6] * 2+:2];
+							collision[port * 3] <= held_any_a && (held_index_a == i_rd_row[port * 6+:6]);
+							collision[(port * 3) + 1] <= held_any_b && (held_index_b == i_rd_row[port * 6+:6]);
+							collision[(port * 3) + 2] <= held_any_c && (held_index_c == i_rd_row[port * 6+:6]);
+						end
 				end
+			end
 			function automatic [5:0] onehot_index;
 				input reg [39:0] m;
 				begin
 					onehot_index = 6'd0;
-					begin : sv2v_autoblock_3
+					begin : sv2v_autoblock_4
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
 							if (m[r])
@@ -11660,7 +11666,7 @@ module arm925t_register_file (
 					held_index_a <= i_wr_index_a;
 					held_index_b <= i_wr_index_b;
 					held_index_c <= onehot_index(i_wr_addr_c);
-					begin : sv2v_autoblock_4
+					begin : sv2v_autoblock_5
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
 							if ((held_a[r] || held_b[r]) || held_c[r])
@@ -11712,20 +11718,20 @@ module arm925t_register_file (
 				always @(*) begin
 					if (_sv2v_0)
 						;
-					case (latest[read_index[port * 6+:6] * 2+:2])
+					case (read_bank[port * 2+:2])
 						0: read_value[port * 32+:32] = bank_a_q;
 						1: read_value[port * 32+:32] = bank_b_q;
 						2: read_value[port * 32+:32] = bank_c_q;
 						default: read_value[port * 32+:32] = 0;
 					endcase
-					if (read_index[port * 6+:6] != ram_index[port * 6+:6])
-						read_value[port * 32+:32] = previous_value[port * 32+:32];
-					begin : sv2v_autoblock_5
+					begin : sv2v_autoblock_6
 						reg signed [31:0] writer;
 						for (writer = 0; writer < 3; writer = writer + 1)
-							if (committed_any[writer] && (committed_index[writer * 6+:6] == read_index[port * 6+:6]))
+							if (collision[(port * 3) + writer])
 								read_value[port * 32+:32] = committed_data[writer * 32+:32];
 					end
+					if (read_index[port * 6+:6] != ram_index[port * 6+:6])
+						read_value[port * 32+:32] = previous_value[port * 32+:32];
 					if (held_any_a && (held_index_a == read_index[port * 6+:6]))
 						read_value[port * 32+:32] = held_data_a;
 					if (held_any_b && (held_index_b == read_index[port * 6+:6]))

@@ -103,18 +103,23 @@ always_comb for (int r = 0; r < 40; r++) begin
         held_b[r] = held_any_b && held_index_b == 6'(r);
         held_c[r] = held_any_c && held_index_c == 6'(r);
 end
-// Mask both the active write and the write just committed to each bank.
-// With OLD_DATA the committed word supersedes the RAM output on a
-// collision. A newer write to the same register still takes priority.
-(* dont_retime *) logic [2:0] committed_any;
-(* dont_retime *) logic [2:0][5:0] committed_index;
+// Read the owner and check for same-edge writes at the same time as
+// the RAMs read the candidate row. Their OLD_DATA output and this owner
+// are both from before the committing writes. A discarded read needs
+// neither result, since previous_value already captured those writes.
+(* dont_retime *) logic [3:0][1:0] read_bank;
+(* dont_retime *) logic [3:0][2:0] collision;
 (* dont_retime *) logic [2:0][31:0] committed_data;
 always_ff @(posedge i_clk)begin
-        if(i_reset)begin committed_any<=0;committed_index<=0;committed_data<=0;end
-        else begin
-                committed_any<={held_any_c,held_any_b,held_any_a};
-                committed_index<={held_index_c,held_index_b,held_index_a};
-                committed_data<={held_data_c,held_data_b,held_data_a};
+        committed_data<={held_data_c,held_data_b,held_data_a};
+        if(i_reset)begin
+                read_bank<='1;
+                collision<=0;
+        end else for(int port=0;port<4;port++)begin
+                read_bank[port]<=latest[i_rd_row[port]];
+                collision[port][0]<=held_any_a&&held_index_a==i_rd_row[port];
+                collision[port][1]<=held_any_b&&held_index_b==i_rd_row[port];
+                collision[port][2]<=held_any_c&&held_index_c==i_rd_row[port];
         end
 end
 
@@ -161,18 +166,15 @@ for(genvar port=0;port<4;port++)begin : g_read
                 .i_wr_addr(held_index_c),.i_wr_data(held_data_c),
                 .i_rd_addr(i_rd_row[port]),.o_rd_data(bank_c_q));
         always_comb begin
-                case(latest[read_index[port]])
+                case(read_bank[port])
                         0:read_value[port]=bank_a_q;
                         1:read_value[port]=bank_b_q;
                         2:read_value[port]=bank_c_q;
                         default:read_value[port]=0;
                 endcase
-                // If the launched row was discarded, D2 retained
-                // the same address. Keep that value through any number
-                // of stalls and continue forwarding writes to it.
-                if(read_index[port]!=ram_index[port])read_value[port]=previous_value[port];
                 for(int writer=0;writer<3;writer++)
-                        if(committed_any[writer]&&committed_index[writer]==read_index[port])read_value[port]=committed_data[writer];
+                        if(collision[port][writer])read_value[port]=committed_data[writer];
+                if(read_index[port]!=ram_index[port])read_value[port]=previous_value[port];
                 if(held_any_a&&held_index_a==read_index[port])read_value[port]=held_data_a;
                 if(held_any_b&&held_index_b==read_index[port])read_value[port]=held_data_b;
                 if(held_any_c&&held_index_c==read_index[port])read_value[port]=held_data_c;
