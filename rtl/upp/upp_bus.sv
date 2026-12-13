@@ -561,7 +561,10 @@ module upp_bus #(
 		if (state == S_IDLE && sdr_free) begin
 			sdr_addr <= rd_word;
 			sdr_wbe  <= 16'(wb_sel) << (4 * wb_adr[3:2]);
-			sdr_wdata[32 * wb_adr[3:2] +: 32] <= wb_dat_i;
+			// The byte enables select the first word. Replication
+			// avoids decoding the live arbiter address for 128 data bits.
+			// Later beats replace only their own enabled bytes.
+			sdr_wdata <= {4{wb_dat_i}};
 		end
 
 		case (state)
