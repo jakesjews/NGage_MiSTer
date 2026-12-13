@@ -17,6 +17,7 @@ mul 50
 mul_use 50
 mul_mul 66
 mul3 146
+scaled_sum 33
 shifts 97
 sum_shift 33
 use_store_base 49

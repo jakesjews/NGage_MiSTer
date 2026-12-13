@@ -332,12 +332,15 @@ module arm925t_decode  (
         .o_instruction(expanded),.o_und(thumb_und),.o_force32_align(thumb_align),
         .o_instruction_valid(),.o_irq(),.o_fiq()
     );
-    // A byte-aligned logical MOV can forward Rm as late as the ALU
-    // without a second barrel shifter or a path to the flags.
+    // These shifts bypass the S rotator and take Rm in A. Keep
+    // register shifts, flag updates and PC operands on the usual path.
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic byte_move(input logic [31:0] ins);
-        return ins[27:20]==8'h1a && ins[11:10]!=0 && ins[9:6]==0 && !ins[4] &&
-            ins[15:12]!=4'd15 && ins[3:0]!=4'd15;
+    function automatic logic late_shift(input logic [31:0] ins);
+        logic by_byte,scaled;
+        by_byte=ins[27:20]==8'h1a&&ins[11:10]!=0&&ins[9:6]==0;
+        scaled=(ins[27:20]==8'h08||ins[27:20]==8'h06)&&ins[19:16]!=15&&
+            ins[11:10]==0&&ins[9:7]!=0&&ins[6:5]==0;
+        return (by_byte||scaled)&&!ins[4]&&ins[15:12]!=4'd15&&ins[3:0]!=4'd15;
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
     always_comb begin
@@ -505,7 +508,7 @@ module arm925t_decode  (
         // factors. Bases, unshifted words, store data and accumulators are late.
         case(decoded.kind)
             K_DP:begin
-                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!byte_move(front.ins);
+                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!late_shift(front.ins);
                 decoded.early[2]=decoded.reg_shift;
             end
             K_MEM:begin
@@ -679,7 +682,7 @@ module arm925t_decode  (
         logic [1:0] t; logic [7:0] n; logic g;
         t=r.p.ins[6:5]; n={3'd0,r.p.ins[11:7]}; g=r.reg_shift;
         if((r.kind==K_DP||r.kind==K_MSR)&&r.p.ins[25])begin t=3; n={3'd0,r.p.ins[11:8],1'b0}; g=1; end
-        if(r.kind==K_DP&&byte_move(r.p.ins))begin t=0; n=0; g=1; end
+        if(r.kind==K_DP&&late_shift(r.p.ins))begin t=0; n=0; g=1; end
         if(r.kind==K_MEM&&r.p.ins[27:26]==0)begin t=0; n=0; g=1; end
         if(r.kind!=K_DP&&r.kind!=K_MSR&&r.kind!=K_MEM)begin t=0; n=0; g=1; end
         return {t,n,(t==0?5'(-n[4:0]):n[4:0]),g};

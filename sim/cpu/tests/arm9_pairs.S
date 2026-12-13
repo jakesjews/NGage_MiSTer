@@ -114,6 +114,7 @@ test_main:
 	FIVE	mul_use
 	FIVE	mul_mul
 	FIVE	mul3
+	FIVE	scaled_sum
 	FIVE	shifts
 	FIVE	sum_shift
 	FIVE	use_store_base
@@ -286,6 +287,14 @@ registers:
 	.endr
 	ENDCASE	mul3
 
+	@ Non-flag-setting integer arithmetic with small left shifts.
+	CASE	scaled_sum
+	.rept	16
+	add	r5, r5, r5, lsl #2
+	rsb	r5, r6, r5, lsl #3
+	.endr
+	ENDCASE	scaled_sum
+
 	@ the loop's packing of a 4-4-4 colour: the ARM9 takes 5
 	CASE	shifts
 	.rept	16
@@ -366,7 +375,7 @@ registers:
 
 	.section .rodata
 	.balign	4
-	.word	0x59433941, 0x31574f44, 26
+	.word	0x59433941, 0x31574f44, 27
 	.word	start_plain, end_plain, 4, name_plain, 5
 	.word	start_use_alu, end_use_alu, 4, name_use_alu, 5
 	.word	start_use_far, end_use_far, 4, name_use_far, 5
@@ -384,6 +393,7 @@ registers:
 	.word	start_mul_use, end_mul_use, 4, name_mul_use, 5
 	.word	start_mul_mul, end_mul_mul, 4, name_mul_mul, 5
 	.word	start_mul3, end_mul3, 4, name_mul3, 5
+	.word	start_scaled_sum, end_scaled_sum, 4, name_scaled_sum, 5
 	.word	start_shifts, end_shifts, 4, name_shifts, 5
 	.word	start_sum_shift, end_sum_shift, 4, name_sum_shift, 5
 	.word	start_use_store_base, end_use_store_base, 4, name_use_store_base, 5
@@ -410,6 +420,7 @@ name_mul: .asciz "mul"
 name_mul_use: .asciz "mul_use"
 name_mul_mul: .asciz "mul_mul"
 name_mul3: .asciz "mul3"
+name_scaled_sum: .asciz "scaled_sum"
 name_shifts: .asciz "shifts"
 name_sum_shift: .asciz "sum_shift"
 name_use_store_base: .asciz "use_store_base"
