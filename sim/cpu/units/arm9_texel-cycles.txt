@@ -1,5 +1,0 @@
-# A forwarded Rm going to the rotator takes a prepare clock.
-# S captures the address base and register offset before A.
-# The S base can take a trusted hit directly into its register.
-# Total clocks for 64 pixels of the warmed FillRate inner loop.
-texel 6536
