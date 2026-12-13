@@ -18,7 +18,7 @@ module arm925t_front_decode #(
     input logic [5:0] i_wr_tag_a, i_wr_tag_b,
     input logic i_wr_pair,
     input logic [3:0][31:0] i_rf_value,
-    output logic [3:0][5:0] o_rf_tag,
+    output logic [3:0][5:0] o_rf_next,
     input logic [5:0][5:0] i_load_tag,
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,

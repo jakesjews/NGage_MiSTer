@@ -1814,27 +1814,26 @@ module arm925t_core (
 		input reg [541:0] r;
 		sp_of = ((r[8-:4] == MEM) || ((r[8-:4] == BLOCK) && r[536])) && (r[92+:6] != 15);
 	endfunction
-	function automatic [8:0] w_cls_of;
+	function automatic [7:0] w_cls_of;
 		input reg [541:0] r;
 		begin
-			w_cls_of[2] = ((((((((r[8-:4] == CP) && (!r[483] || (r[482:479] == 7))) || ((r[8-:4] == MSR) && (r[485] || (((r[540] && r[479]) && (r[435:431] != 5'h10)) && (r[243:239] != r[435:431]))))) || (r[8-:4] == SWP)) || (r[8-:4] == SWI)) || (r[8-:4] == UND)) || r[538]) || (((r[8-:4] == DP) && r[483]) && (r[92+:6] == 15))) || (((((r[8-:4] == BLOCK) && r[485]) && r[483]) && r[478]) && r[536]);
-			w_cls_of[8] = ((r[538] || r[531]) || r[530]) || (r[540] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
-			w_cls_of[7] = r[540] && (r[8-:4] == CP);
-			w_cls_of[1] = (r[8-:4] == CP) && !r[483];
-			w_cls_of[0] = !w_cls_of[8] && !w_cls_of[7];
-			w_cls_of[6] = r[8-:4] == SWP;
-			w_cls_of[5] = (r[8-:4] == BLOCK) && r[484];
-			w_cls_of[4] = ((r[535] && !r[534]) && (r[92+:6] == 15)) && (r[8-:4] != SWP);
-			w_cls_of[3] = r[534] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
+			w_cls_of[1] = ((((((((r[8-:4] == CP) && (!r[483] || (r[482:479] == 7))) || ((r[8-:4] == MSR) && (r[485] || (((r[540] && r[479]) && (r[435:431] != 5'h10)) && (r[243:239] != r[435:431]))))) || (r[8-:4] == SWP)) || (r[8-:4] == SWI)) || (r[8-:4] == UND)) || r[538]) || (((r[8-:4] == DP) && r[483]) && (r[92+:6] == 15))) || (((((r[8-:4] == BLOCK) && r[485]) && r[483]) && r[478]) && r[536]);
+			w_cls_of[7] = ((r[538] || r[531]) || r[530]) || (r[540] && ((r[8-:4] == SWI) || (r[8-:4] == UND)));
+			w_cls_of[6] = r[540] && (r[8-:4] == CP);
+			w_cls_of[0] = !w_cls_of[7] && !w_cls_of[6];
+			w_cls_of[5] = r[8-:4] == SWP;
+			w_cls_of[4] = (r[8-:4] == BLOCK) && r[484];
+			w_cls_of[3] = ((r[535] && !r[534]) && (r[92+:6] == 15)) && (r[8-:4] != SWP);
+			w_cls_of[2] = r[534] || ((r[8-:4] != SWP) && (r[92+:6] != 15));
 		end
 	endfunction
-	(* dont_retime *) reg [8:0] w_cls;
-	reg [8:0] w_cls_next;
-	wire w_cp = w_cls[7];
-	wire w_swp = w_cls[6];
-	wire w_blkwb = w_cls[5];
-	wire w_pc_load = w_cls[4];
-	wire w_mem_immediate = w_cls[3];
+	(* dont_retime *) reg [7:0] w_cls;
+	reg [7:0] w_cls_next;
+	wire w_cp = w_cls[6];
+	wire w_swp = w_cls[5];
+	wire w_blkwb = w_cls[4];
+	wire w_pc_load = w_cls[3];
+	wire w_mem_immediate = w_cls[2];
 	(* dont_retime *) reg [541:0] m;
 	(* dont_retime *) reg [541:0] w;
 	(* dont_retime *) reg [541:0] skid;
@@ -1954,7 +1953,7 @@ module arm925t_core (
 	always @(posedge i_clk) fill_was_busy <= !i_reset && i_data_fill_busy;
 	wire [39:0] wc;
 	wire [39:0] locked;
-	wire [23:0] rf_tag;
+	wire [23:0] rf_next;
 	wire [23:0] early_tag;
 	wire [127:0] rf_value;
 	wire [3:0] early_valid;
@@ -2222,7 +2221,7 @@ module arm925t_core (
 					if (w[8-:4] == SWP) begin
 						w_next[534] = 1;
 						w_next[1] = w_next[527];
-						w_cls_next[3] = 1;
+						w_cls_next[2] = 1;
 						memory_state_next = 4'd7;
 					end
 					else if (done) begin
@@ -2281,7 +2280,7 @@ module arm925t_core (
 			check_ff[7-:6] <= next_check_record[25-:6];
 			check_ff[1] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && !next_check_record[534];
 			check_ff[0] <= ((next_check_enable && next_check_record[541]) && next_check_record[535]) && next_check_record[534];
-			request_live <= (((w_next[541] && w_next[535]) && !w_cls_next[8]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
+			request_live <= (((w_next[541] && w_next[535]) && !w_cls_next[7]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
 		end
 	wire [31:2] lookup_address = (memory_state == 4'd2 ? m[398:369] : (memory_state == 4'd3 ? skid[398:369] : (((((memory_state == 4'd1) || (memory_state == 4'd4)) || (memory_state == 4'd5)) || (memory_state == 4'd7)) || (memory_state == 4'd8) ? w[398:369] : a_data_address[31:2])));
 	assign o_data_wb_adr_nxt = {(lookup_address[31:25] == 0 ? o_pid[6:0] : lookup_address[31:25]), lookup_address[24:2], 2'b00};
@@ -2311,16 +2310,12 @@ module arm925t_core (
 	assign o_instr_wb_we = 0;
 	assign o_instr_wb_sel = 15;
 	assign o_cpsr = cpsr[CPSR_MODE:0];
-	assign w_serial = w_cls[2];
-	assign w_exception = w_cls[8];
-	reg cp_owns_read;
-	always @(posedge i_clk) cp_owns_read <= ((!i_reset && w_next[541]) && w_cls_next[1]) && !wb_redirect;
+	assign w_serial = w_cls[1];
+	assign w_exception = w_cls[7];
+	reg [5:0] port3_q;
+	always @(posedge i_clk) port3_q <= rf_next[18+:6];
 	always @(posedge i_clk)
-		if (!i_reset)
-			;
-	wire [5:0] read_index_3 = (cp_owns_read ? copro_reg_rd_index : rf_tag[18+:6]);
-	always @(posedge i_clk)
-		if (!i_reset && cp_owns_read)
+		if (((!i_reset && cp_request) && !w[483]) && copro_reg_en)
 			;
 	assign cp_request = (((w[541] && w_cp) && !w_exception) && (cp_read || (!i_dc_lock_any && !i_data_fill_busy))) && !wb_flush;
 	assign request = (request_live && !late_done) && !wb_flush;
@@ -2591,7 +2586,7 @@ module arm925t_core (
 		.i_wr_addr_c(wc),
 		.i_locked(locked),
 		.i_rf_value(rf_value),
-		.o_rf_tag(rf_tag),
+		.o_rf_next(rf_next),
 		.i_load_tag(load_tag),
 		.i_load_valid(load_valid),
 		.i_load_speculate(load_speculate),
@@ -2820,10 +2815,10 @@ module arm925t_core (
 		.i_reset(i_reset),
 		.i_valid(wb_valid),
 		.i_l4_enable(l4_enable),
-		.i_rd_index_0(rf_tag[0+:6]),
-		.i_rd_index_1(rf_tag[6+:6]),
-		.i_rd_index_2(rf_tag[12+:6]),
-		.i_rd_index_3(read_index_3),
+		.i_rd_index_0(rf_next[0+:6]),
+		.i_rd_index_1(rf_next[6+:6]),
+		.i_rd_index_2(rf_next[12+:6]),
+		.i_rd_index_3(rf_next[18+:6]),
 		.i_mem_load_ff(wb_pair),
 		.i_wr_index(wb_tag0),
 		.i_wr_data(wb_data0),
@@ -5907,7 +5902,7 @@ module arm925t_decode (
 	i_wr_tag_b,
 	i_wr_pair,
 	i_rf_value,
-	o_rf_tag,
+	o_rf_next,
 	i_load_tag,
 	i_load_valid,
 	i_load_speculate,
@@ -6010,7 +6005,7 @@ module arm925t_decode (
 	input wire [5:0] i_wr_tag_b;
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
-	output wire [23:0] o_rf_tag;
+	output reg [23:0] o_rf_next;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
 	input wire [5:0] i_load_speculate;
@@ -6806,7 +6801,28 @@ module arm925t_decode (
 	assign o_hazard = d2_valid && ((((((load_hazard || fenced) || (d2[96] && i_locked[d2[100+:6]])) || (d2[97] && i_locked[d2[106+:6]])) || (d2[98] && i_locked[d2[112+:6]])) || (d2[99] && i_locked[d2[118+:6]])) || |early_hazard);
 	assign step = (((d2_valid && (!out_valid || i_ready)) && !o_hazard) && !i_flush) && (!redirect_ff[74] || redirect_in_d2);
 	assign pop = ((count != 0) && (!d2_valid || (step && d2[42]))) && !kill_younger;
-	assign o_rf_tag = d2[123-:24];
+	reg mcr_hold;
+	wire issue_mcr = (step && (d2[131-:4] == K_CP)) && !d2[329];
+	always @(posedge i_clk)
+		if (i_reset || i_flush)
+			mcr_hold <= 0;
+		else if (issue_mcr)
+			mcr_hold <= 1;
+	always @(posedge i_clk)
+		if ((mcr_hold && !i_reset) && !i_flush)
+			;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		o_rf_next = d2[123-:24];
+		if (d2_load) begin
+			o_rf_next = admitted[123-:24];
+			if (!i_reset && (issue_mcr || mcr_hold))
+				o_rf_next[18+:6] = d2[118+:6];
+		end
+		else if ((!i_reset && step) && !d2[42])
+			o_rf_next[18+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
+	end
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
 		input reg [372:0] r;
@@ -6877,7 +6893,7 @@ module arm925t_decode (
 				end
 		end
 	end
-	always @(posedge i_clk)
+	always @(posedge i_clk) begin
 		if (i_reset) begin
 			fenced <= 0;
 			count <= 0;
@@ -6990,7 +7006,6 @@ module arm925t_decode (
 					d2_q[35-:16] <= next_remaining;
 					d2_q[19-:4] <= next_register;
 					d2_q[15-:8] <= $signed(d2[15-:8]) + 8'sd4;
-					d2_q[118+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
 					d2_q[80+:6] <= bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
 					d2_q[96] <= 0;
 					d2_q[98] <= ((d2[329] && d2[331]) && (d2[40-:5] == 2)) && (next_register == 15);
@@ -7044,6 +7059,8 @@ module arm925t_decode (
 			redirect_ff[5-:4] <= (d2_late ? d2[135-:4] : admitted[135-:4]);
 			redirect_ff[1-:2] <= (d2_late ? ((d2[131-:4] == K_BL_SUFFIX) || d2[333] ? 2'd1 : 2'd0) : ((admitted[131-:4] == K_BL_SUFFIX) || admitted[333] ? 2'd1 : 2'd0));
 		end
+		d2_q[123-:24] <= o_rf_next;
+	end
 	assign o_held = ({1'b0, count} + {2'd0, d2_valid}) + {2'd0, out_valid};
 	assign o_valid = out_valid;
 	assign o_pc = issued[372-:32];
@@ -8499,7 +8516,7 @@ module arm925t_front_decode (
 	i_wr_tag_b,
 	i_wr_pair,
 	i_rf_value,
-	o_rf_tag,
+	o_rf_next,
 	i_load_tag,
 	i_load_valid,
 	i_load_speculate,
@@ -8618,7 +8635,7 @@ module arm925t_front_decode (
 	input wire [5:0] i_wr_tag_b;
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
-	output wire [23:0] o_rf_tag;
+	output wire [23:0] o_rf_next;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
 	input wire [5:0] i_load_speculate;
@@ -8810,7 +8827,7 @@ module arm925t_front_decode (
 		.i_wr_tag_b(i_wr_tag_b),
 		.i_wr_pair(i_wr_pair),
 		.i_rf_value(i_rf_value),
-		.o_rf_tag(o_rf_tag),
+		.o_rf_next(o_rf_next),
 		.i_load_tag(i_load_tag),
 		.i_load_valid(i_load_valid),
 		.i_load_speculate(i_load_speculate),
@@ -11295,11 +11312,10 @@ module arm925t_register_file (
 	generate
 		if (1) begin : g_write_ff
 			(* dont_retime, ramstyle = "logic" *) reg [79:0] latest;
-			(* dont_retime *) reg [39:0] initialized;
-			wire [23:0] read_index;
-			reg [127:0] bank_value;
+			reg [23:0] read_index;
 			reg [127:0] read_value;
-			assign read_index = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
+			wire [23:0] read_next = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
+			always @(posedge i_clk) read_index <= read_next;
 			(* dont_retime *) reg [31:0] held_data_a;
 			(* dont_retime *) reg [31:0] held_data_b;
 			(* dont_retime *) reg [31:0] held_data_c;
@@ -11351,8 +11367,7 @@ module arm925t_register_file (
 			endfunction
 			always @(posedge i_clk)
 				if (i_reset) begin
-					initialized <= 0;
-					latest <= 0;
+					latest <= 1'sb1;
 					held_any_a <= 0;
 					held_any_b <= 0;
 					held_any_c <= 0;
@@ -11376,10 +11391,8 @@ module arm925t_register_file (
 					begin : sv2v_autoblock_3
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
-							if ((held_a[r] || held_b[r]) || held_c[r]) begin
-								initialized[r] <= 1'b1;
+							if ((held_a[r] || held_b[r]) || held_c[r])
 								latest[r * 2+:2] <= (held_c[r] ? 2'd2 : (held_b[r] ? 2'd1 : 2'd0));
-							end
 					end
 				end
 			genvar _gv_port_1;
@@ -11388,128 +11401,51 @@ module arm925t_register_file (
 				wire [31:0] bank_a_q;
 				wire [31:0] bank_b_q;
 				wire [31:0] bank_c_q;
-				altdpram #(
-					.width(32),
-					.widthad(6),
-					.numwords(64),
-					.intended_device_family("Cyclone V"),
-					.ram_block_type("MLAB"),
-					.indata_reg("INCLOCK"),
-					.wraddress_reg("INCLOCK"),
-					.wrcontrol_reg("INCLOCK"),
-					.rdaddress_reg("UNREGISTERED"),
-					.rdcontrol_reg("UNREGISTERED"),
-					.outdata_reg("UNREGISTERED"),
-					.indata_aclr("OFF"),
-					.wraddress_aclr("OFF"),
-					.wrcontrol_aclr("OFF"),
-					.rdaddress_aclr("OFF"),
-					.rdcontrol_aclr("OFF"),
-					.outdata_aclr("OFF"),
-					.outdata_sclr("OFF"),
-					.read_during_write_mode_mixed_ports("DONT_CARE")
+				arm925t_ram_bytes #(
+					.BYTES(4),
+					.DEPTH(64)
 				) ram_a(
-					.inclock(i_clk),
-					.inclocken(1'b1),
-					.outclock(1'b0),
-					.outclocken(1'b1),
-					.aclr(1'b0),
-					.sclr(1'b0),
-					.wren(held_any_a),
-					.rden(1'b1),
-					.byteena(1'b1),
-					.wraddressstall(1'b0),
-					.rdaddressstall(1'b0),
-					.wraddress(held_index_a),
-					.data(held_data_a),
-					.rdaddress(read_index[port * 6+:6]),
-					.q(bank_a_q)
+					.i_clk(i_clk),
+					.i_clken(1'b1),
+					.i_wr_en({4 {held_any_a}}),
+					.i_wr_addr(held_index_a),
+					.i_wr_data(held_data_a),
+					.i_rd_addr(read_next[port * 6+:6]),
+					.o_rd_data(bank_a_q)
 				);
-				altdpram #(
-					.width(32),
-					.widthad(6),
-					.numwords(64),
-					.intended_device_family("Cyclone V"),
-					.ram_block_type("MLAB"),
-					.indata_reg("INCLOCK"),
-					.wraddress_reg("INCLOCK"),
-					.wrcontrol_reg("INCLOCK"),
-					.rdaddress_reg("UNREGISTERED"),
-					.rdcontrol_reg("UNREGISTERED"),
-					.outdata_reg("UNREGISTERED"),
-					.indata_aclr("OFF"),
-					.wraddress_aclr("OFF"),
-					.wrcontrol_aclr("OFF"),
-					.rdaddress_aclr("OFF"),
-					.rdcontrol_aclr("OFF"),
-					.outdata_aclr("OFF"),
-					.outdata_sclr("OFF"),
-					.read_during_write_mode_mixed_ports("DONT_CARE")
+				arm925t_ram_bytes #(
+					.BYTES(4),
+					.DEPTH(64)
 				) ram_b(
-					.inclock(i_clk),
-					.inclocken(1'b1),
-					.outclock(1'b0),
-					.outclocken(1'b1),
-					.aclr(1'b0),
-					.sclr(1'b0),
-					.wren(held_any_b),
-					.rden(1'b1),
-					.byteena(1'b1),
-					.wraddressstall(1'b0),
-					.rdaddressstall(1'b0),
-					.wraddress(held_index_b),
-					.data(held_data_b),
-					.rdaddress(read_index[port * 6+:6]),
-					.q(bank_b_q)
+					.i_clk(i_clk),
+					.i_clken(1'b1),
+					.i_wr_en({4 {held_any_b}}),
+					.i_wr_addr(held_index_b),
+					.i_wr_data(held_data_b),
+					.i_rd_addr(read_next[port * 6+:6]),
+					.o_rd_data(bank_b_q)
 				);
-				altdpram #(
-					.width(32),
-					.widthad(6),
-					.numwords(64),
-					.intended_device_family("Cyclone V"),
-					.ram_block_type("MLAB"),
-					.indata_reg("INCLOCK"),
-					.wraddress_reg("INCLOCK"),
-					.wrcontrol_reg("INCLOCK"),
-					.rdaddress_reg("UNREGISTERED"),
-					.rdcontrol_reg("UNREGISTERED"),
-					.outdata_reg("UNREGISTERED"),
-					.indata_aclr("OFF"),
-					.wraddress_aclr("OFF"),
-					.wrcontrol_aclr("OFF"),
-					.rdaddress_aclr("OFF"),
-					.rdcontrol_aclr("OFF"),
-					.outdata_aclr("OFF"),
-					.outdata_sclr("OFF"),
-					.read_during_write_mode_mixed_ports("DONT_CARE")
+				arm925t_ram_bytes #(
+					.BYTES(4),
+					.DEPTH(64)
 				) ram_c(
-					.inclock(i_clk),
-					.inclocken(1'b1),
-					.outclock(1'b0),
-					.outclocken(1'b1),
-					.aclr(1'b0),
-					.sclr(1'b0),
-					.wren(held_any_c),
-					.rden(1'b1),
-					.byteena(1'b1),
-					.wraddressstall(1'b0),
-					.rdaddressstall(1'b0),
-					.wraddress(held_index_c),
-					.data(held_data_c),
-					.rdaddress(read_index[port * 6+:6]),
-					.q(bank_c_q)
+					.i_clk(i_clk),
+					.i_clken(1'b1),
+					.i_wr_en({4 {held_any_c}}),
+					.i_wr_addr(held_index_c),
+					.i_wr_data(held_data_c),
+					.i_rd_addr(read_next[port * 6+:6]),
+					.o_rd_data(bank_c_q)
 				);
 				always @(*) begin
 					if (_sv2v_0)
 						;
 					case (latest[read_index[port * 6+:6] * 2+:2])
-						0: bank_value[port * 32+:32] = bank_a_q;
-						1: bank_value[port * 32+:32] = bank_b_q;
-						default: bank_value[port * 32+:32] = bank_c_q;
+						0: read_value[port * 32+:32] = bank_a_q;
+						1: read_value[port * 32+:32] = bank_b_q;
+						2: read_value[port * 32+:32] = bank_c_q;
+						default: read_value[port * 32+:32] = 0;
 					endcase
-					if (!initialized[read_index[port * 6+:6]])
-						bank_value[port * 32+:32] = 0;
-					read_value[port * 32+:32] = bank_value[port * 32+:32];
 					begin : sv2v_autoblock_4
 						reg signed [31:0] writer;
 						for (writer = 0; writer < 3; writer = writer + 1)

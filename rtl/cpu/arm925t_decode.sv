@@ -59,7 +59,7 @@ module arm925t_decode  (
     input logic [5:0] i_wr_tag_a, i_wr_tag_b,   // WT_TAGS: W's write tags (16: none)
     input logic i_wr_pair,                     // WT_TAGS: port B writes
     input logic [3:0][31:0] i_rf_value,
-    output logic [3:0][5:0] o_rf_tag,
+    output logic [3:0][5:0] o_rf_next,
     input logic [5:0][5:0] i_load_tag,
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,
@@ -695,9 +695,32 @@ module arm925t_decode  (
         (|early_hazard));
     assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
-    assign o_rf_tag=d2.tag;
+    // Every MCR issues under a fence and redirects at retirement, even
+    // on a failed condition. Keep the fourth address at its source tag
+    // until then. A younger D2 packet cannot read it or leave the stage.
+    logic mcr_hold;
+    wire issue_mcr=step&&d2.kind==K_CP&&!d2.p.ins[20];
+    always_ff @(posedge i_clk)
+        if(i_reset||i_flush)mcr_hold<=0;
+        else if(issue_mcr)mcr_hold<=1;
+    // synthesis translate_off
+    always @(posedge i_clk) if (mcr_hold&&!i_reset&&!i_flush)
+        assert (fenced&&!step) else $fatal(1,"MCR lost its decode fence");
+    // synthesis translate_on
+    // The RAMs latch these addresses on the same edge that loads
+    // D2's tags. During a stall re-read the held tags so writes can
+    // become visible. A block transfer changes just the fourth tag.
+    always_comb begin
+        o_rf_next=d2.tag;
+        if(d2_load)begin
+            o_rf_next=admitted.tag;
+            if(!i_reset&&(issue_mcr||mcr_hold))o_rf_next[3]=d2.tag[3];
+        end else if(!i_reset&&step&&!d2.last)
+            o_rf_next[3]=bank({1'b0,next_register},
+                d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+    end
     // The register file is the core's (arm925t_writeback); decode reads it
-    // through o_rf_tag/i_rf_value.
+    // through o_rf_next/i_rf_value.
     assign raw_values=i_rf_value;
     // S's shifter controls for record r, exactly as arm925t_execute forms
     // them from the issued record (its ref_* terms).
@@ -802,7 +825,6 @@ module arm925t_decode  (
                     d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
                     d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;
-                    d2_q.tag[3]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
                     d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
                     d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
@@ -813,7 +835,10 @@ module arm925t_decode  (
                     redirect_ff.action<=d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0;
                 end
             end
-            if(d2_load)begin d2_q<=admitted;d2_owner<=!d2_owner;end
+            if(d2_load)begin
+                d2_q<=admitted;
+                d2_owner<=!d2_owner;
+            end
             if(new_d2)begin
                 d2_valid<=1;
                 if(admitted.direct&&!admitted.p.predicted&&!late_redirect)begin
@@ -839,6 +864,7 @@ module arm925t_decode  (
             redirect_ff.action<=d2_late?(d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0):
                 (admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0);
         end
+        d2_q.tag<=o_rf_next;
     end
     assign o_held={1'b0,count}+{2'd0,d2_valid}+{2'd0,out_valid};
     assign o_valid=out_valid;assign o_pc=issued.p.pc;assign o_instruction=issued.p.ins;

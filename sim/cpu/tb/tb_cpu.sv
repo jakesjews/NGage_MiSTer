@@ -228,10 +228,10 @@ module tb_cpu #(
     `define RF `A9.u_writeback.u_register_file.g_write_ff
     wire [79:0] rf_owner_flat = `RF.latest;
     for(genvar r=0;r<40;r++)begin:g_rf_probe
-        wire [31:0] stored = !`RF.initialized[r] ? 32'd0 :
-            rf_owner_flat[r*2+:2]==0 ? `RF.g_read[0].ram_a.mem[r] :
-            rf_owner_flat[r*2+:2]==1 ? `RF.g_read[0].ram_b.mem[r] :
-                                    `RF.g_read[0].ram_c.mem[r];
+        wire [31:0] stored = rf_owner_flat[r*2+:2] == 2'd3 ? 32'd0 :
+            rf_owner_flat[r*2+:2]==0 ? `RF.g_read[0].ram_a.u_ram.mem[r] :
+            rf_owner_flat[r*2+:2]==1 ? `RF.g_read[0].ram_b.u_ram.mem[r] :
+                                    `RF.g_read[0].ram_c.u_ram.mem[r];
         assign p_regs[r*32+:32] = `RF.held_c[r] ? `RF.held_data_c :
             `RF.held_b[r] ? `RF.held_data_b : `RF.held_a[r] ? `RF.held_data_a : stored;
     end

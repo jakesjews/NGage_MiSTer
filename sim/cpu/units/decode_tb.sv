@@ -36,7 +36,7 @@ module decode_tb;
     // The core's register file (arm925t_register_file) as this bench's model:
     // A and B written under i_wen, C always, C > B > A on the same edge,
     // each write visible from the next clock. Decode reads it through
-    // o_rf_tag/i_rf_value, as in the core.
+    // o_rf_next/i_rf_value, as in the core.
     logic [39:0][31:0] model_rf;
     always_ff @(posedge i_clk)
         if(i_reset)model_rf<='0;
@@ -45,7 +45,8 @@ module decode_tb;
             if(i_wen&&i_wr_addr_b[r])model_rf[r]<=i_wr_data_b;
             if(i_wr_addr_c[r])model_rf[r]<=i_wr_data_c;
         end
-    logic [3:0][5:0] o_rf_tag;
+    logic [3:0][5:0] o_rf_next, o_rf_tag;
+    always_ff @(posedge i_clk) o_rf_tag<=o_rf_next;
     logic [3:0][31:0] i_rf_value;
     always_comb for(int n=0;n<4;n++)i_rf_value[n]=(o_rf_tag[n]<6'd40) ? model_rf[o_rf_tag[n]] : 32'd0;
     logic o_valid;

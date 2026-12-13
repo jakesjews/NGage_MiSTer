@@ -360,7 +360,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
     // W_CLASS: W's static completion terms.
-    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial,mcr,normal;} w_cls_t;
+    typedef struct packed {logic exc,cp,swp,blkwb,pc_load,mem_immediate,serial,normal;} w_cls_t;
     /* verilator lint_off UNUSEDSIGNAL */
     function automatic w_cls_t w_cls_of(input record_t r);
         // A replay and the write half of SWP keep the same serial
@@ -372,7 +372,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             (r.kind==BLOCK&&r.ins[22]&&r.ins[20]&&r.ins[15]&&r.last);
         w_cls_of.exc=r.fault||r.irq||r.fiq||(r.pass&&(r.kind==SWI||r.kind==UND));
         w_cls_of.cp=r.pass&&r.kind==CP;
-        w_cls_of.mcr=r.kind==CP&&!r.ins[20];
         w_cls_of.normal=!w_cls_of.exc&&!w_cls_of.cp;
         w_cls_of.swp=r.kind==SWP;
         w_cls_of.blkwb=r.kind==BLOCK&&r.ins[21];
@@ -490,7 +489,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire fill_ended=fill_end_raw&&!i_data_fill_kept;
     always_ff @(posedge i_clk) fill_was_busy<=!i_reset&&i_data_fill_busy;
     logic [39:0] wc,locked;
-    logic [3:0][5:0] rf_tag,early_tag;
+    logic [3:0][5:0] rf_next,early_tag;
     logic [3:0][31:0] rf_value;
     logic [3:0] early_valid;
     logic [5:0][5:0] load_tag;
@@ -771,20 +770,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
     assign w_serial=w_cls.serial;
     assign w_exception=w_cls.exc;
-    // MCR fences D2 until W redirects. Use the unused fourth RF
-    // port for CP15 during that interval, including its read delay.
-    logic cp_owns_read;
-    always_ff @(posedge i_clk)
-        cp_owns_read <= !i_reset && w_next.valid && w_cls_next.mcr && !wb_redirect;
     // synthesis translate_off
-    always @(posedge i_clk) if (!i_reset)
-        assert (cp_owns_read==(w.valid&&w.kind==CP&&!w.ins[20]&&!wb_flush))
-            else $fatal(1,"MCR read-port ownership changed");
-    // synthesis translate_on
-    wire [5:0] read_index_3 = cp_owns_read ? copro_reg_rd_index : rf_tag[3];
-    // synthesis translate_off
-    always @(posedge i_clk) if (!i_reset && cp_owns_read)
-        assert (!d_valid) else $fatal(1,"MCR competed with decode for RF read");
+    logic [5:0] port3_q;
+    always_ff @(posedge i_clk) port3_q <= rf_next[3];
+    // CP15 supplies its read address during READ_DLY. The address that
+    // decode retained must be identical, including banked registers.
+    always @(posedge i_clk) if (!i_reset && cp_request && !w.ins[20] && copro_reg_en)
+        assert (!d_valid && port3_q==copro_reg_rd_index)
+            else $fatal(1,"MCR lost its register read");
     // synthesis translate_on
     assign cp_request=w.valid&&w_cp&&!w_exception&&(cp_read||(!i_dc_lock_any&&!i_data_fill_busy))&&!wb_flush;
     // REQ_FF: the request and its cancellation arrive on the same edge.
@@ -1040,7 +1033,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
         .i_wr_addr_c(wc),
         .i_locked(locked),
-        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_next_load_tag(next_load_tag),.i_next_load_valid(next_load_valid),.o_load_wait(d_load_wait),
+        .i_rf_value(rf_value),.o_rf_next(rf_next),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_next_load_tag(next_load_tag),.i_next_load_valid(next_load_valid),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
         .i_wr_data_a(wb_data0),
@@ -1216,8 +1209,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     arm925t_writeback #(.PHY_REGS(40),.FLAG_WDT(32),.CPSR_INIT(CPSR_INIT)) u_writeback (
         .i_rf_class(rf_class),.i_clk(i_clk),.i_reset(i_reset),.i_valid(wb_valid),
         .i_l4_enable(l4_enable),
-        .i_rd_index_0(rf_tag[0]),.i_rd_index_1(rf_tag[1]),
-        .i_rd_index_2(rf_tag[2]),.i_rd_index_3(read_index_3),
+        .i_rd_index_0(rf_next[0]),.i_rd_index_1(rf_next[1]),
+        .i_rd_index_2(rf_next[2]),.i_rd_index_3(rf_next[3]),
         .i_mem_load_ff(wb_pair),.i_wr_index(wb_tag0),.i_wr_data(wb_data0),
         .i_flags(wb_flags),.i_wr_index_1(wb_tag1),.i_wr_data_1(wb_data1),
         .i_wr_index_2(i_dc_reg_idx[39:0]),.i_wr_data_2(i_dc_reg_dat),

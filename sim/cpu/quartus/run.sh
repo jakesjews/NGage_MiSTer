@@ -47,7 +47,7 @@ ssh "$host" "mkdir -p \$HOME/$dir"
 if [[ $trial == arm925t_execute ]]; then
     sv2v -I "$root/rtl/cpu" --top=cpu_trial "$root"/rtl/cpu/arm925t_{core,decode,execute,fetch,forward,front_decode,predict,rotate}.sv \
         "$root/rtl/cpu/arm925t_alu.sv" "$root/rtl/cpu/arm925t_ram_nopipe.sv" \
-        "$root/rtl/cpu/arm925t_mode_decoder.sv" "$root/rtl/cpu/arm925t_register_file.sv" \
+        "$root/rtl/cpu/arm925t_mode_decoder.sv" "$root/rtl/cpu/arm925t_register_file.sv" "$root/rtl/cpu/arm925t_ram.sv" \
         "$root/sim/cpu/units/front_execute.sv" \
         "$here/arm925t_execute_trial.sv" > "$out/arm925t_gen.v"
     printf '// Component top included in arm925t_gen.v\n' > "$out/cpu_trial.v"
@@ -55,7 +55,7 @@ if [[ $trial == arm925t_execute ]]; then
 elif [[ $trial == arm925t_decode ]]; then
     sv2v -I "$root/rtl/cpu" --top=cpu_trial "$root"/rtl/cpu/arm925t_{core,decode,execute,fetch,forward,front_decode,predict,rotate}.sv \
         "$root/rtl/cpu/arm925t_ram_nopipe.sv" \
-        "$root/rtl/cpu/arm925t_mode_decoder.sv" "$root/rtl/cpu/arm925t_register_file.sv" \
+        "$root/rtl/cpu/arm925t_mode_decoder.sv" "$root/rtl/cpu/arm925t_register_file.sv" "$root/rtl/cpu/arm925t_ram.sv" \
         "$here/arm925t_decode_trial.sv" > "$out/arm925t_gen.v"
     printf '// Component top included in arm925t_gen.v\n' > "$out/cpu_trial.v"
     rsync -a "$out/arm925t_gen.v" "$out/cpu_trial.v" "$host:$dir/"
