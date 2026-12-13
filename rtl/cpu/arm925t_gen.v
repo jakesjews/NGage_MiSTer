@@ -1985,6 +1985,7 @@ module arm925t_core (
 	wire [5:0] load_valid;
 	wire [5:0] load_speculate;
 	wire d_load_wait;
+	wire d_writer_check;
 	wire [3:0] d_pending;
 	wire [127:0] mw_value;
 	wire [23:0] mw_tag;
@@ -2711,6 +2712,7 @@ module arm925t_core (
 		.i_load_speculate(load_speculate),
 		.i_a_finish(a_a_can_finish),
 		.o_load_wait(d_load_wait),
+		.o_writer_check(d_writer_check),
 		.i_early_tag(early_tag),
 		.i_early_valid(early_valid),
 		.i_wr_data_a(wb_data0),
@@ -2797,6 +2799,8 @@ module arm925t_core (
 		.i_pending(d_pending),
 		.i_admit(backend_ready),
 		.i_load_wait(d_load_wait),
+		.i_writer_check(d_writer_check),
+		.i_lock_any(i_dc_lock_any),
 		.i_load_owner(pair_load),
 		.i_load_hit(backend_ready && w_load_hit),
 		.i_load_trust(i_data_short_trust),
@@ -6090,6 +6094,7 @@ module arm925t_decode (
 	o_return_match,
 	i_a_finish,
 	o_load_wait,
+	o_writer_check,
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
@@ -6194,6 +6199,7 @@ module arm925t_decode (
 	output reg [3:0] o_return_match;
 	input wire i_a_finish;
 	output reg o_load_wait;
+	output wire o_writer_check;
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
@@ -6959,31 +6965,34 @@ module arm925t_decode (
 	reg [1:0] writer_wait;
 	reg [1:0] new_wait;
 	reg [1:0] still_waiting;
+	reg [1:0] block_new;
+	reg [1:0] block_held;
+	assign o_writer_check = |writer_wait;
 	reg [11:2] reserve_writer;
 	function automatic is_locked;
 		input reg [5:0] tag;
 		is_locked = i_locked[6] && (i_locked[5:0] == tag);
 	endfunction
-	always @(writer_wait or i_w_load_hit or reserve_writer or i_w_load_hit or i_load_tag or issued[90-:12] or i_load_valid or issued[90-:12] or i_locked[5:0] or i_locked[6] or _sv2v_0) begin : sv2v_autoblock_19
+	always @(i_forward_advance or i_forward_advance or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or issued[90-:12] or i_locked[5:0] or i_locked[6] or writer_wait or i_w_load_hit or reserve_writer or i_w_load_hit or i_load_tag or issued[90-:12] or i_load_valid or _sv2v_0) begin : sv2v_autoblock_19
 		reg signed [31:0] dst;
 		if (_sv2v_0)
 			;
 		for (dst = 0; dst < 2; dst = dst + 1)
 			begin : sv2v_autoblock_20
-				reg live;
-				reg request;
-				live = is_locked(issued[79 + (dst * 6)+:6]);
-				request = 0;
+				reg [5:1] live;
+				reg [5:1] request;
 				begin : sv2v_autoblock_21
 					reg signed [31:0] k;
 					for (k = 1; k < 6; k = k + 1)
 						begin
-							live = live | ((i_load_valid[k] && (issued[79 + (dst * 6)+:6] == i_load_tag[k * 6+:6])) && ((k != 4) || !i_w_load_hit));
-							request = request | (reserve_writer[(k * 2) + dst] && ((k != 4) || !i_w_load_hit));
+							live[k] = (i_load_valid[k] && (issued[79 + (dst * 6)+:6] == i_load_tag[k * 6+:6])) && ((k != 4) || !i_w_load_hit);
+							request[k] = reserve_writer[(k * 2) + dst] && ((k != 4) || !i_w_load_hit);
 						end
 				end
-				still_waiting[dst] = writer_wait[dst] && live;
-				new_wait[dst] = request;
+				still_waiting[dst] = writer_wait[dst] && (|live || is_locked(issued[79 + (dst * 6)+:6]));
+				new_wait[dst] = |request;
+				block_held[dst] = writer_wait[dst] && (((is_locked(issued[79 + (dst * 6)+:6]) || |live[5:4]) || |live[2:1]) || (live[3] && !i_forward_advance));
+				block_new[dst] = (|request[5:4] || |request[2:1]) || (request[3] && !i_forward_advance);
 			end
 	end
 	always @(posedge i_clk)
@@ -6993,18 +7002,22 @@ module arm925t_decode (
 			writer_wait <= 0;
 		end
 		else if (out_valid && !i_ready) begin
-			o_load_wait <= (held_wait || |still_waiting) || keep_early;
+			o_load_wait <= (held_wait || |block_held) || keep_early;
 			early_lock <= keep_early;
 			writer_wait <= still_waiting;
 		end
 		else begin
-			o_load_wait <= (d2_wait || |new_wait) || early_hazard;
+			o_load_wait <= (d2_wait || |block_new) || early_hazard;
 			early_lock <= early_hazard;
 			writer_wait <= new_wait;
 		end
 	always @(posedge i_clk)
-		if ((!i_reset && !i_flush) && out_valid)
-			;
+		if (((!i_reset && !i_flush) && out_valid) && i_ready) begin : sv2v_autoblock_22
+			reg signed [31:0] dst;
+			for (dst = 0; dst < 2; dst = dst + 1)
+				if (writer_wait[dst])
+					;
+		end
 	assign next_remaining = clear_first(d2[35-:16]);
 	assign next_register = first16(d2[34:20]);
 	assign taken_match = d2[243-:32] == {d2[76:46], d2[149]};
@@ -7032,22 +7045,22 @@ module arm925t_decode (
 			;
 	end
 	reg [5:0] producer_hazard;
-	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or d2[94-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_22
+	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or d2[94-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_23
 		reg [3:0] reads;
 		reg [1:0] writes;
 		if (_sv2v_0)
 			;
 		reserve_writer = 0;
-		begin : sv2v_autoblock_23
+		begin : sv2v_autoblock_24
 			reg signed [31:0] pending;
 			for (pending = 0; pending < 6; pending = pending + 1)
 				begin
-					begin : sv2v_autoblock_24
+					begin : sv2v_autoblock_25
 						reg signed [31:0] src;
 						for (src = 0; src < 4; src = src + 1)
 							reads[src] = d2[95 + src] && (d2[99 + (src * 6)+:6] == i_load_tag[pending * 6+:6]);
 					end
-					begin : sv2v_autoblock_25
+					begin : sv2v_autoblock_26
 						reg signed [31:0] dst;
 						for (dst = 0; dst < 2; dst = dst + 1)
 							writes[dst] = d2[77 + dst] && (d2[79 + (dst * 6)+:6] == i_load_tag[pending * 6+:6]);
@@ -7137,7 +7150,7 @@ module arm925t_decode (
 	reg [3:0] wt_hit_b;
 	reg [3:0] wt_hit_c;
 	reg [15:0] wt_select;
-	always @(*) begin : sv2v_autoblock_26
+	always @(*) begin : sv2v_autoblock_27
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7152,7 +7165,7 @@ module arm925t_decode (
 				wt_select[n * 4] = ((!wt_hit_c[n] && i_wen) && !wt_hit_b[n]) && wt_hit_a[n];
 			end
 	end
-	always @(*) begin : sv2v_autoblock_27
+	always @(*) begin : sv2v_autoblock_28
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7160,7 +7173,7 @@ module arm925t_decode (
 			o_value[n * 32+:32] = (((values[n * 32+:32] & {32 {write_through_match[(n * 4) + 3]}}) | (write_through_data[0+:32] & {32 {write_through_match[n * 4]}})) | (write_through_data[32+:32] & {32 {write_through_match[(n * 4) + 1]}})) | (write_through_data[64+:32] & {32 {write_through_match[(n * 4) + 2]}});
 	end
 	always @(posedge i_clk)
-		if (!i_reset && out_valid) begin : sv2v_autoblock_28
+		if (!i_reset && out_valid) begin : sv2v_autoblock_29
 			reg signed [31:0] n;
 			for (n = 0; n < 4; n = n + 1)
 				;
@@ -7187,7 +7200,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_29
+				begin : sv2v_autoblock_30
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7229,7 +7242,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_30
+				begin : sv2v_autoblock_31
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7239,7 +7252,7 @@ module arm925t_decode (
 				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
-				begin : sv2v_autoblock_31
+				begin : sv2v_autoblock_32
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						o_pending[src] <= ((d2[95 + src] && i_load_valid[4]) && !i_w_load_hit) && (d2[99 + (src * 6)+:6] == i_load_tag[24+:6]);
@@ -7347,6 +7360,8 @@ module arm925t_execute (
 	i_flush,
 	i_admit,
 	i_load_wait,
+	i_writer_check,
+	i_lock_any,
 	i_flags_refresh,
 	o_serial_continue,
 	i_pending,
@@ -7475,6 +7490,8 @@ module arm925t_execute (
 	input wire i_flush;
 	input wire i_admit;
 	input wire i_load_wait;
+	input wire i_writer_check;
+	input wire i_lock_any;
 	input wire i_flags_refresh;
 	output reg o_serial_continue;
 	input wire [3:0] i_pending;
@@ -7892,7 +7909,15 @@ module arm925t_execute (
 	assign o_multiply_wait = product_phase || mac_phase;
 	wire can_skip = (((a[269] && !i_predicted) && !i_fault) && (i_kind == DP)) && (i_dest[0+:6] != 15);
 	wire annul = (a_valid && condition_pass) && can_skip;
-	wire operands_ready = !(|a_w) && !(|a_block);
+	reg writer_blocked;
+	always @(posedge i_clk)
+		if ((i_reset || i_flush) || o_redirect)
+			writer_blocked <= 0;
+		else if (a_space)
+			writer_blocked <= i_writer_check && !(i_load_hit && i_load_trust);
+		else if (i_ready && !i_lock_any)
+			writer_blocked <= 0;
+	wire operands_ready = (!(|a_w) && !(|a_block)) && !writer_blocked;
 	wire a_ready = (operands_ready && !start_product) && !save_product;
 	(* keep, maxfan = 32 *) wire a_space = !a_valid || (a_ready && i_ready);
 	always @(posedge i_clk) begin
@@ -8806,6 +8831,7 @@ module arm925t_front_decode (
 	o_return_match,
 	i_a_finish,
 	o_load_wait,
+	o_writer_check,
 	i_forward_tag,
 	i_advance_tag,
 	i_forward_advance,
@@ -8926,6 +8952,7 @@ module arm925t_front_decode (
 	output wire [3:0] o_return_match;
 	input wire i_a_finish;
 	output wire o_load_wait;
+	output wire o_writer_check;
 	input wire [23:0] i_forward_tag;
 	input wire [23:0] i_advance_tag;
 	input wire i_forward_advance;
@@ -9119,6 +9146,7 @@ module arm925t_front_decode (
 		.o_return_match(o_return_match),
 		.i_a_finish(i_a_finish),
 		.o_load_wait(o_load_wait),
+		.o_writer_check(o_writer_check),
 		.i_forward_tag(i_forward_tag),
 		.i_advance_tag(i_advance_tag),
 		.i_forward_advance(i_forward_advance),

@@ -68,7 +68,7 @@ module arm925t_decode  (
     // Producer 0's tag; producer 1's matches come from the forwarding-tag
     // candidates.
     input logic i_a_finish,
-    output logic o_load_wait,
+    output logic o_load_wait,o_writer_check,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance,
@@ -705,44 +705,49 @@ module arm925t_decode  (
                 assert (issued.tag[n]!=i_early_tag[w])
                     else $fatal(1,"Unresolved A writer on early operand");
     // synthesis translate_on
-    // An independent write may enter S behind a speculative load.
-    // Reserve each affected destination while its producer is in A,
-    // M, the skid slot, W or a background fill. A read of that same
-    // register already carries a data dependency. At W a trusted hit
-    // releases the reservation on the same edge as the register write.
-    logic [1:0] writer_wait, new_wait, still_waiting;
+    // An independent writer must not retire before an older load
+    // to the same register. Keep a reservation for each destination.
+    // If only M is in the way and the pair advances, the writer can
+    // sample W on the S/A edge. A holds it on an untrusted response.
+    // A stopped backend cannot accept S. Recheck both reservations
+    // while held, including transfers to the background fill.
+    logic [1:0] writer_wait, new_wait, still_waiting, block_new, block_held;
+    assign o_writer_check=|writer_wait;
     logic [5:1][1:0] reserve_writer;
     function automatic logic is_locked(input logic [5:0] tag);
         return i_locked[6] && i_locked[5:0]==tag;
     endfunction
     always_comb for(int dst=0;dst<2;dst++)begin
-        logic live, request;
-        live=is_locked(issued.dest[dst]);
-        request=0;
+        logic [5:1] live, request;
         for(int k=1;k<6;k++)begin
-            live|=i_load_valid[k]&&issued.dest[dst]==i_load_tag[k]&&(k!=4||!i_w_load_hit);
-            request|=reserve_writer[k][dst]&&(k!=4||!i_w_load_hit);
+            live[k]=i_load_valid[k]&&issued.dest[dst]==i_load_tag[k]&&(k!=4||!i_w_load_hit);
+            request[k]=reserve_writer[k][dst]&&(k!=4||!i_w_load_hit);
         end
-        still_waiting[dst]=writer_wait[dst]&&live;
-        new_wait[dst]=request;
+        still_waiting[dst]=writer_wait[dst]&&((|live)||is_locked(issued.dest[dst]));
+        new_wait[dst]=|request;
+        block_held[dst]=writer_wait[dst]&&(is_locked(issued.dest[dst])||
+            (|live[5:4])||(|live[2:1])||(live[3]&&!i_forward_advance));
+        block_new[dst]=(|request[5:4])||(|request[2:1])||(request[3]&&!i_forward_advance);
     end
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
             o_load_wait<=0;early_lock<=0;
             writer_wait<=0;
         end else if(out_valid&&!i_ready)begin
-            o_load_wait<=held_wait||(|still_waiting)||keep_early;
+            o_load_wait<=held_wait||(|block_held)||keep_early;
             early_lock<=keep_early;
             writer_wait<=still_waiting;
         end else begin
-            o_load_wait<=d2_wait||(|new_wait)||early_hazard;
+            o_load_wait<=d2_wait||(|block_new)||early_hazard;
             early_lock<=early_hazard;
             writer_wait<=new_wait;
         end
     end
     // synthesis translate_off
-    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid)
-        assert (!(|writer_wait)||o_load_wait) else $fatal(1,"Writer passed an outstanding load");
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&i_ready)
+        for(int dst=0;dst<2;dst++)if(writer_wait[dst])
+            assert (i_load_valid[4]&&issued.dest[dst]==i_load_tag[4]&&!is_locked(issued.dest[dst]))
+                else $fatal(1,"Writer bypassed its reservation outside W");
     // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
     assign next_register=first16(d2.remaining[14:0]);

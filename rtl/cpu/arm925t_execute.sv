@@ -44,6 +44,7 @@ module arm925t_execute #(
     parameter bit DIRECT_PORTS = 0
 ) (
     input logic i_clk,i_reset,i_flush,i_admit,i_load_wait,
+    input logic i_writer_check,i_lock_any,
     input logic i_flags_refresh,
     output logic o_serial_continue,
     input logic [3:0] i_pending,
@@ -393,7 +394,17 @@ module arm925t_execute #(
     // Accept controls validity. Only the current A owner can keep
     // the payload. A blocked S, a register shift or an empty decode
     // slot can leave a bubble but never need to preserve that data.
-    wire operands_ready=!(|a_w)&&!(|a_block);
+    // W is allowed to miss after a younger writer has reached S.
+    // Quarantine that writer in A. A stalled backend stays closed
+    // until W has retired or handed the register to the cache. Then
+    // wait for the background return before releasing the writer.
+    logic writer_blocked;
+    always_ff @(posedge i_clk)begin
+        if(i_reset||i_flush||o_redirect)writer_blocked<=0;
+        else if(a_space)writer_blocked<=i_writer_check&&!(i_load_hit&&i_load_trust);
+        else if(i_ready&&!i_lock_any)writer_blocked<=0;
+    end
+    wire operands_ready=!(|a_w)&&!(|a_block)&&!writer_blocked;
     wire a_ready=operands_ready&&!start_product&&!save_product;
     (* keep, maxfan = 32 *) wire a_space=!a_valid||(a_ready&&i_ready);
     always_ff @(posedge i_clk)begin

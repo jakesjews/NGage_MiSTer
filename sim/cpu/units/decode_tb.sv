@@ -79,13 +79,14 @@ module decode_tb;
     logic [5:0][5:0] i_load_tag='0;
     logic [5:0] i_load_valid=0,i_load_speculate=0;
     logic i_w_load_hit=0;
-    wire o_load_wait;
+    wire o_load_wait,o_writer_check;
+    logic pair_moves=0;
     logic o_redirect, o_redirect_thumb;
     logic [31:0] o_redirect_target, o_redirect_link;
     logic [2:0] o_redirect_pointer;
     logic [3:0] o_redirect_count;
     logic [1:0] o_redirect_action;
-    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.*);
+    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(pair_moves),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.*);
     wire unused = &{1'b0,o_self_dep,o_shift_pre,o_tag_class,o_ready,o_valid,o_pc,o_instruction,o_pc_base,o_next_pc,o_raw,o_mode,o_thumb,o_fault,o_force_align,o_reg_shift,o_kind,o_condition,o_tag,o_used,o_value,o_dest,o_first,o_last,o_reg_count,o_offset,o_writeback_offset,o_transfer_reg,o_branch_target,o_direct,o_match_taken,o_match_fallthrough,o_predicted,o_pred_hit,o_pred_target,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count,o_hazard,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action};
     int checks=0,cycles=0,redirects=0;
     logic [31:0] last_target=0;
@@ -261,6 +262,17 @@ module decode_tb;
         i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
         i_w_load_hit=1;tick();
         check(o_valid&&!o_load_wait,"release on W hit");
+        // With a running pair, an M reservation reaches W with S.
+        // A stopped pair must still interlock the very same writer.
+        i_load_valid=0;i_load_speculate=0;i_w_load_hit=0;i_ready=1;tick();
+        i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        pair_moves=1;single(32'he1a02003,0);
+        check(o_valid&&!o_load_wait&&o_writer_check,"carry M reservation to W");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        i_ready=0;pair_moves=0;tick();
+        check(o_load_wait&&o_writer_check,"retain writer on stopped W");
+        i_w_load_hit=1;tick();
+        check(!o_load_wait&&!o_writer_check,"release after trusted W");
         i_ready=1;i_load_valid=0;i_load_speculate=0;i_load_tag=0;i_w_load_hit=0;tick();
         // Shifted operands can leave D2 while waiting for an ALU writer.
         // S must keep the lock while the producer is held in A.

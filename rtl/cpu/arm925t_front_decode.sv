@@ -27,7 +27,7 @@ module arm925t_front_decode #(
     input logic [5:0] i_return_next_tag,
     output logic [3:0] o_return_match,
     input logic i_a_finish,
-    output logic o_load_wait,
+    output logic o_load_wait,o_writer_check,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance,
