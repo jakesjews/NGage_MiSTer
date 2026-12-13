@@ -11319,7 +11319,10 @@ module arm925t_predict (
 	(* dont_retime *) reg popped;
 	reg [31:0] ras_top;
 	(* dont_retime *) reg holding;
-	(* dont_retime *) reg [7:0] restore_slot;
+	(* dont_retime *) reg restoring;
+	(* dont_retime *) reg bypassing;
+	(* dont_retime *) reg [31:0] restored_top;
+	(* dont_retime *) reg [31:0] pending_top;
 	(* dont_retime *) reg push_r_v;
 	(* dont_retime *) reg push_a_v;
 	(* dont_retime *) reg [2:0] push_ptr_r;
@@ -11393,18 +11396,22 @@ module arm925t_predict (
 	wire [7:0] repair_slot = (repair_pop ? {at_repair[1:0], at_repair[7:2]} : {at_repair[0], at_repair[7:1]});
 	wire [7:0] written = (push_r_v ? 8'b00000001 << push_ptr_r : (push_a_v ? 8'b00000001 << push_ptr_a : 8'b00000000));
 	wire [31:0] new_link = (push_r_v ? push_link_r : push_link_a);
+	wire restore = (!i_reset && i_repair) && (i_repair_action != CALL);
+	wire overwriting = |(repair_slot & written);
 	reg [31:0] pop_top;
+	reg [31:0] repair_top;
 	always @(*) begin
 		if (_sv2v_0)
 			;
 		pop_top = 0;
-		ras_top = (((held_top & {32 {holding}}) | (popped_top & {32 {popped}})) | (push_link_r & {32 {push_r_v}})) | (push_link_a & {32 {push_a_v}});
+		repair_top = 0;
+		ras_top = (((((held_top & {32 {holding}}) | (popped_top & {32 {popped}})) | (restored_top & {32 {restoring}})) | (pending_top & {32 {bypassing}})) | (push_link_r & {32 {push_r_v}})) | (push_link_a & {32 {push_a_v}});
 		begin : sv2v_autoblock_1
 			reg signed [31:0] k;
 			for (k = 0; k < 8; k = k + 1)
 				begin
 					pop_top = pop_top | (stack[k] & {32 {pop_slot[k]}});
-					ras_top = ras_top | (stack[k] & {32 {restore_slot[k]}});
+					repair_top = repair_top | (stack[k] & {32 {repair_slot[k]}});
 				end
 		end
 	end
@@ -11433,7 +11440,10 @@ module arm925t_predict (
 	assign o_pointer = pointer;
 	assign o_count = count;
 	always @(posedge i_clk) begin
-		restore_slot <= ((!i_reset && i_repair) && (i_repair_action != CALL) ? repair_slot : 8'b00000000);
+		restoring <= restore && !overwriting;
+		bypassing <= restore && overwriting;
+		restored_top <= repair_top;
+		pending_top <= new_link;
 		holding <= i_reset || ((!i_repair && !push_call) && !pop_return);
 		held_top <= ras_top;
 		popped_top <= pop_top;

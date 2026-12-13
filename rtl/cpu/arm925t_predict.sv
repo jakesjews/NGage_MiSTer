@@ -76,12 +76,11 @@ module arm925t_predict #(
     (* dont_retime *) logic [31:0] held_top, popped_top;
     (* dont_retime *) logic popped;
     logic [31:0] ras_top;
-    // A repair selects a slot now, before reading it. The previous
-    // pending push reaches stack on that same edge. On the next
-    // clock a return can read this slot directly, even during another
-    // redirect. A repairing CALL already supplies its own link.
-    (* dont_retime *) logic holding;
-    (* dont_retime *) logic [7:0] restore_slot;
+    // Read the repair candidate in parallel with the normal pop.
+    // A pending push commits on the same edge. If it names the
+    // repair slot, use the pushed link instead of the old entry.
+    (* dont_retime *) logic holding, restoring, bypassing;
+    (* dont_retime *) logic [31:0] restored_top, pending_top;
     // STACK_STAGED: the write decided in the clock before, a repair's or an accepted call's.
     (* dont_retime *) logic push_r_v, push_a_v;
     (* dont_retime *) logic [2:0] push_ptr_r, push_ptr_a;
@@ -149,9 +148,7 @@ module arm925t_predict #(
     assign o_target = read_entry.kind == RETURN && count != 0 ?
                       ras_top : read_entry.target;
 
-    // The repair already owns a one-hot slot. Give the normal
-    // push, pop and idle cases their own bits on that same edge.
-    // A return can then select any source in a single OR tree.
+    // Keep stack reads out of the following PC selection.
     wire push_call = !i_reset && !i_repair && !i_clear && i_accept &&
                      o_taken && read_entry.kind == CALL;
     wire pop_return = !i_reset && !i_repair && !i_clear && i_accept &&
@@ -168,16 +165,21 @@ module arm925t_predict #(
     wire [7:0] written = push_r_v ? 8'b1 << push_ptr_r :
                          push_a_v ? 8'b1 << push_ptr_a : 8'b0;
     wire [31:0] new_link = push_r_v ? push_link_r : push_link_a;
-    logic [31:0] pop_top;
+    wire restore = !i_reset && i_repair && i_repair_action != CALL;
+    wire overwriting = |(repair_slot & written);
+    logic [31:0] pop_top, repair_top;
     always_comb begin
         pop_top = 0;
+        repair_top = 0;
         ras_top = (held_top & {32{holding}}) |
                   (popped_top & {32{popped}}) |
+                  (restored_top & {32{restoring}}) |
+                  (pending_top & {32{bypassing}}) |
                   (push_link_r & {32{push_r_v}}) |
                   (push_link_a & {32{push_a_v}});
         for (int k = 0; k < 8; k++) begin
             pop_top |= stack[k] & {32{pop_slot[k]}};
-            ras_top |= stack[k] & {32{restore_slot[k]}};
+            repair_top |= stack[k] & {32{repair_slot[k]}};
         end
     end
     // synthesis translate_off
@@ -185,7 +187,7 @@ module arm925t_predict #(
         assert (!(|(pop_slot & written)))
             else $fatal(1, "Pending return-stack write at the pop target");
     always @(posedge i_clk) if (!i_reset)
-        assert ($onehot({restore_slot, holding, popped, push_r_v, push_a_v}))
+        assert ($onehot({restoring, bypassing, holding, popped, push_r_v, push_a_v}))
             else $fatal(1, "Invalid return-stack source");
     // synthesis translate_on
     always_ff @(posedge i_clk) begin
@@ -207,7 +209,10 @@ module arm925t_predict #(
     // restored, not contents: corruption of speculative history can only
     // cause another checked prediction miss, never an architectural write.
     always_ff @(posedge i_clk) begin
-        restore_slot <= !i_reset && i_repair && i_repair_action != CALL ? repair_slot : 8'b0;
+        restoring <= restore && !overwriting;
+        bypassing <= restore && overwriting;
+        restored_top <= repair_top;
+        pending_top <= new_link;
         holding <= i_reset || (!i_repair && !push_call && !pop_return);
         held_top <= ras_top;
         popped_top <= pop_top;
