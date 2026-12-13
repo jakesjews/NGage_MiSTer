@@ -615,32 +615,61 @@ end
 assign dirty_scan = dirty_group_q[WAY_W'(blk_ctr_ff >> (SET_W-4))];
 always_ff @(posedge i_clk) if (!i_hold || tag_ram_clean || line_clear) dirty_read_bit_ff <= rd_set[3:0];
 
-// ARM925T: metadata uses RAM banks; the short port compares captured
-// descriptors after their RAM-read edge, as the tag/byte data port does.
-// Valid and dirty maintenance enables are deliberately independent.
+// The current install bypass and the pending RAM write are separate.
+// For the D-cache, compare the current sets at the RAM input so the
+// equality is ready before hit and victim selection. A clear can advance
+// valid while a clean advances dirty, even when the data port is held.
 logic [SET_W-1:0] meta_v_read, meta_v_write, meta_v_pending;
 logic [SET_W-1:0] meta_d_write;
 logic [SET_W-5:0] meta_d_read;
-logic [SET_W-1:0] meta_now_v_read, meta_now_v_write, meta_now_d_read, meta_now_d_write;
-logic [WAYS-1:0] meta_now_v_en,meta_now_d_en,meta_pending_en;
+logic [WAYS-1:0] meta_now_v_en, meta_now_d_en, meta_pending_en;
 logic meta_now_dirty;
-if (1) begin : g_short_descriptors
-    always_ff @(posedge i_clk) begin
-        if (!i_hold || tag_ram_clear || line_clear) begin
-            meta_v_read<=rd_set;meta_v_write<=valid_write_set;meta_v_pending<=pend_addr;
-            meta_pending_en<=pend_sel&{WAYS{pend_en}};
-            meta_now_v_read<=rd_set;meta_now_v_write<=tag_ram_wr_addr;
-            meta_now_v_en<=wr_sel&{WAYS{tag_ram_wr_en}};
+wire meta_v_step = !i_hold || tag_ram_clear || line_clear;
+wire meta_d_step = !i_hold || tag_ram_clean || line_clear;
+logic meta_v_match, meta_d_match;
+
+if (REG_COLLISION) begin : g_meta_match
+        wire same_set = rd_set == tag_ram_wr_addr;
+        always_ff @(posedge i_clk) begin
+                if (meta_v_step) meta_v_match <= same_set;
+                if (meta_d_step) meta_d_match <= same_set;
         end
-        if (!i_hold || tag_ram_clean || line_clear) begin
-            meta_d_read<=dirty_read_group;meta_d_write<=dirty_write_set;
-            meta_now_d_read<=rd_set;meta_now_d_write<=tag_ram_wr_addr;
-            meta_now_d_en<=wr_sel&{WAYS{tag_ram_wr_en}};
-            meta_now_dirty<=i_cache_tag_dirty;
+end else begin : g_meta_addresses
+        logic [SET_W-1:0] v_read, v_write, d_read, d_write;
+        always_ff @(posedge i_clk) begin
+                if (meta_v_step) begin
+                        v_read <= rd_set;
+                        v_write <= tag_ram_wr_addr;
+                end
+                if (meta_d_step) begin
+                        d_read <= rd_set;
+                        d_write <= tag_ram_wr_addr;
+                end
         end
-        if (i_reset) begin meta_now_v_en<=0;meta_now_d_en<=0;meta_pending_en<=0;end
-    end
-end : g_short_descriptors
+        assign meta_v_match = v_read == v_write;
+        assign meta_d_match = d_read == d_write;
+end
+
+always_ff @(posedge i_clk) begin
+        if (meta_v_step) begin
+                meta_v_read <= rd_set;
+                meta_v_write <= valid_write_set;
+                meta_v_pending <= pend_addr;
+                meta_pending_en <= pend_sel & {WAYS{pend_en}};
+                meta_now_v_en <= wr_sel & {WAYS{tag_ram_wr_en}};
+        end
+        if (meta_d_step) begin
+                meta_d_read <= dirty_read_group;
+                meta_d_write <= dirty_write_set;
+                meta_now_d_en <= wr_sel & {WAYS{tag_ram_wr_en}};
+                meta_now_dirty <= i_cache_tag_dirty;
+        end
+        if (i_reset) begin
+                meta_now_v_en <= '0;
+                meta_now_d_en <= '0;
+                meta_pending_en <= '0;
+        end
+end
 
 for (genvar w=0; w<WAYS; w++) begin : g_metadata
         logic [LINES/VALID_GROUP-1:0] valid_live;
@@ -754,8 +783,8 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         end
         assign dirty_s1_raw[w] = dirty_group_q[w][dirty_read_bit_ff];
         if (1) begin : g_short
-                assign valid_q[w] = (meta_now_v_en[w] && meta_now_v_write==meta_now_v_read) || valid_s1_raw[w];
-                assign dirty_q[w] = meta_now_d_en[w] && meta_now_d_write==meta_now_d_read ? meta_now_dirty : dirty_s1_raw[w];
+                assign valid_q[w] = (meta_now_v_en[w] && meta_v_match) || valid_s1_raw[w];
+                assign dirty_q[w] = meta_now_d_en[w] && meta_d_match ? meta_now_dirty : dirty_s1_raw[w];
         end : g_short
 end
 
