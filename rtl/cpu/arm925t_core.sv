@@ -254,7 +254,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic d_self_dep;
     logic [3:0][1:0][1:0] d_forward_match;
     logic [3:0][4:0] d_forward_grant;
-    logic [1:0][1:0] forward_write;
     logic [31:0] a_btb_pc;
     logic a_btb_thumb,a_record_pred_hit,a_record_thumb;
     logic [2:0] a_record_pointer;
@@ -494,8 +493,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic [3:0] early_valid;
     logic [5:0][5:0] load_tag;
     logic [5:0] load_valid,load_speculate;
-    logic [5:0] next_load_tag;
-    logic [1:0] next_load_valid;
     logic d_load_wait;
     logic [3:0] d_pending;
     logic [1:0][1:0][31:0] mw_value;
@@ -595,39 +592,29 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic [1:0][1:0][5:0] advance_tag;
     (* keep, maxfan = 32 *) wire forward_advance=(memory_state==RUN&&done_forward)||memory_state==RELOAD1||quick_forward;
     assign advance_tag={m.dest,(memory_state==RELOAD1||memory_state==HOLD)?skid.dest:input_record.dest};
-    always_comb begin
-        forward_write={mw_write[1],mw_write[0]};
-        forward_load={w.load_writer,m.load_writer};
-        if(memory_state==RUN&&done_forward)begin
-            forward_write[0]=input_record.writes|{1'b0,input_record.load_writer};
-            forward_load={m.load_writer,input_record.load_writer};
-            forward_write[1]=m.writes|{1'b0,m.load_writer};
-        end
-        if(memory_state==RELOAD1||quick_forward)begin
-            forward_write[0]=skid.writes|{1'b0,skid.load_writer};
-            forward_load={m.load_writer,skid.load_writer};
-            forward_write[1]=m.writes|{1'b0,m.load_writer};
-        end
-        if((memory_state==HOLD&&done_forward&&!quick_forward)||(memory_state==ABORT&&done_forward)||
-            (memory_state==LOAD_RETURN&&!w_locked&&w.kind!=SWP&&done_forward))begin forward_write[1]=0;forward_load[1]=0;end
-        next_load_tag=a_a_dest[0];
-        next_load_valid={m.load_writer,a_a_load&&!a_a_can_finish};
-        if(d_valid&&a_execute_ready)begin
-            next_load_tag=d_dest[0];
-            next_load_valid[0]=!d_fault&&((d_kind==MEM||d_kind==BLOCK)?d_instruction[20]:d_kind==SWP||(d_kind==CP&&d_instruction[20]&&d_dest[0]!=15));
-        end
-        if(memory_state==RUN&&done_forward)next_load_valid[1]=input_record.load_writer;
-        if(memory_state==RELOAD1||quick_forward)next_load_valid[1]=skid.load_writer;
-        if(a_redirect)next_load_valid[0]=0;
-        if(wb_flush)begin forward_write=0;forward_load=0;next_load_valid=0;end
+    // Prepare the advancing M owner independently of W's completion.
+    // With no advance, M stays and at most W is removed.
+    wire use_skid=memory_state==RELOAD1||memory_state==HOLD;
+    wire advance_m_load=use_skid ? skid.load_writer : input_record.load_writer;
+    wire [1:0] advance_m_write=use_skid ?
+        skid.writes|{1'b0,skid.load_writer} :
+        input_record.writes|{1'b0,input_record.load_writer};
+    wire drop_w=done_forward&&((memory_state==HOLD&&!quick_forward)||memory_state==ABORT||
+        (memory_state==LOAD_RETURN&&!w_locked&&w.kind!=SWP));
+    assign forward_load=wb_flush ? 2'b0 : forward_advance ? {m.load_writer,advance_m_load} :
+        {w.load_writer&&!drop_w,m.load_writer};
+    // synthesis translate_off
+    // Check the precomputed identities against the actual M/W records,
+    // including the load which reserves a lane before the data is ready.
+    always @(posedge i_clk) if (!i_reset&&!wb_flush)begin
+        assert ((forward_advance ? {mw_write[0],advance_m_write} :
+            {drop_w ? 2'b0 : mw_write[1],mw_write[0]})==
+            {w_next.writes|{1'b0,w_next.load_writer},m_next.writes|{1'b0,m_next.load_writer}})
+            else $fatal(1,"mismatched forwarding candidates");
+        assert (forward_load=={w_next.load_writer,m_next.load_writer})
+            else $fatal(1,"mismatched load candidates");
     end
-    // LATE_HOLD_STATIC: forward_write with A's record not entering M.
-    logic [1:0][1:0] forward_write_hold;
-    always_comb begin
-        forward_write_hold=forward_write;
-        if(memory_state==RUN&&done_forward)forward_write_hold[0]=0;
-        if(wb_flush)forward_write_hold=0;
-    end
+    // synthesis translate_on
     assign wc=i_dc_reg_idx[39:0];
     assign train=w_train||a_btb_update;
     assign train_pc=w_train?w_train_pc:a_btb_pc;
@@ -1021,7 +1008,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust;
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
         .i_w_load_hit(w_load_hit),.o_self_dep(d_self_dep),.o_pending(d_pending),.o_writes(d_writes),.o_early(d_early),.i_forward_tag(mw_tag),.i_advance_tag(advance_tag),.i_forward_advance(forward_advance),
-        .i_forward_load(forward_load),.o_forward_grant(d_forward_grant),.i_forward_write(forward_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
+        .i_forward_load({advance_m_load,m.load_writer}),
+        .i_forward_drop(drop_w),.i_forward_new(advance_m_write),
+        .o_forward_grant(d_forward_grant),.i_forward_write(mw_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_valid(return_next_valid),.i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
         .i_reset(i_reset),
         .i_flush(wb_flush||a_redirect),
@@ -1033,7 +1022,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
         .i_wr_addr_c(wc),
         .i_locked(locked),
-        .i_rf_value(rf_value),.o_rf_next(rf_next),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_next_load_tag(next_load_tag),.i_next_load_valid(next_load_valid),.o_load_wait(d_load_wait),
+        .i_rf_value(rf_value),.o_rf_next(rf_next),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
         .i_wr_data_a(wb_data0),
@@ -1117,7 +1106,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_return_next_valid(return_next_valid),.i_return_next_tag(w.dest[0]),
         .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_advance_tag(advance_tag),.i_next_advance(forward_advance),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
-        .i_advance_skid(memory_state==RELOAD1||memory_state==HOLD),.i_next_write(forward_write),.i_next_write_hold(forward_write_hold),.i_early(d_early),
+        .i_advance_skid(use_skid),.i_next_write(mw_write),.i_next_write_hold(mw_write),
+        .i_adv_write(advance_m_write),.i_drop_w(drop_w),.i_early(d_early),
         .o_btb_pc(a_btb_pc),.o_btb_thumb(a_btb_thumb),
         .o_record_pointer(a_record_pointer),.o_record_count(a_record_count),
         .o_record_pred_hit(a_record_pred_hit),.o_record_pred_state(a_record_pred_state),.o_record_thumb(a_record_thumb),

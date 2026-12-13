@@ -674,7 +674,16 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         localparam integer EARLY = REG_COLLISION && SET_W > VG_W + 2 ? 2 : 0;
         localparam integer ROWS = (LINES/VALID_GROUP) >> EARLY;
         logic [ROWS-1:0] valid_flags;
-        wire valid_live_q = valid_flags[meta_v_read[SET_W-1:VG_W+EARLY]];
+        // A lookup which stalls across an install or invalidation must
+        // keep the flag it actually read. Refresh the row samples every
+        // clock and retain only that one bit while the lookup is held.
+        logic valid_held, saved_valid;
+        wire valid_live_q = valid_held ? saved_valid :
+                valid_flags[meta_v_read[SET_W-1:VG_W+EARLY]];
+        always_ff @(posedge i_clk) begin
+                valid_held <= i_reset || (i_hold && !tag_ram_clear && !line_clear);
+                saved_valid <= !i_reset && valid_live_q;
+        end
         for (genvar r=0; r<ROWS; r++) begin : g_row
                 wire [2**EARLY-1:0] flags = valid_live[r*(2**EARLY) +: 2**EARLY];
                 logic selected;
@@ -683,10 +692,7 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                 end else begin : g_quarter
                         assign selected = flags[rd_set[VG_W +: 2]];
                 end
-                always_ff @(posedge i_clk) begin
-                        if (!i_hold || tag_ram_clear || line_clear) valid_flags[r] <= selected;
-                        if (i_reset) valid_flags[r] <= 1'b0;
-                end
+                always_ff @(posedge i_clk) valid_flags[r] <= selected;
         end
         logic [VALID_GROUP-1:0] valid_group_q;
         logic [VG_W-1:0] valid_read_bit;
@@ -732,9 +738,7 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         // has a synchronous read and one update port; no array read mux.
         if (TRACK_DIRTY) begin : g_dirty
         logic [LINES/16-1:0] dirty_initialized;
-        logic [LINES/16-1:0] dirty_flags;
-        wire dirty_initialized_q = dirty_flags[meta_d_read];
-        logic dirty_update_q;
+        logic dirty_held, saved_dirty;
         // ARM925T: a dirty write has two sources, the pending tag write
         // (pend_*) and the walk's or line operation's line (rd_flat_ff),
         // registers both; which it is (dirty_walk) is known last, a clean
@@ -757,11 +761,8 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                         if (walk_here) dirty_initialized[rd_flat_ff[SET_W-1:4]] <= 1'b1;
                 end
                 else if (pend_here) dirty_initialized[pend_addr[SET_W-1:4]] <= 1'b1;
-                if (!i_hold || tag_ram_clean || line_clear)
-                        dirty_flags <= dirty_initialized;
-                if (!i_hold || tag_ram_clean || line_clear) dirty_update_q<=dirty_write_here;
-                if (i_reset) dirty_update_q<=0;
-                if (i_reset) dirty_flags <= '0;
+                dirty_held <= i_reset || (i_hold && !tag_ram_clean && !line_clear);
+                saved_dirty <= !i_reset && dirty_group_live[w];
         end
         logic [15:0] dirty_lane_we, dirty_lane_wd, dirty_lane_q;
         if (1) begin : g_dirty_lanes
@@ -774,7 +775,11 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
                 );
         end : g_dirty_lanes
         wire same_row = meta_d_write[SET_W-1:4] == meta_d_read;
-        assign dirty_group_live[w] = dirty_initialized_q || (dirty_update_q && same_row);
+        // The first write to a group sets its initialized bit on this
+        // read edge. Reading that updated table includes a same-row
+        // write, just like forwarding it into the old table. Only reset
+        // clears a bit. On a stall, freeze the selected bit as above.
+        assign dirty_group_live[w] = dirty_held ? saved_dirty : dirty_initialized[meta_d_read];
         for (genvar b=0; b<16; b++) begin : g_bank
                 logic read_bit, collision, forward_bit;
                 wire pend_bank = pend_here && (!pend_initialized || pend_addr[3:0] == b[3:0]);

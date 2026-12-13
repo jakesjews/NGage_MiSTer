@@ -69,14 +69,14 @@ module arm925t_decode  (
     output logic [3:0] o_return_match,
     // Producer 0's tag; producer 1's matches come from the forwarding-tag
     // candidates.
-    input logic [5:0] i_next_load_tag,
-    input logic [1:0] i_next_load_valid,
+    input logic i_a_finish,
     output logic o_load_wait,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
-    input logic i_forward_advance,
+    input logic i_forward_advance, i_forward_drop,
+    input logic [1:0] i_forward_new,
     input logic [1:0][1:0] i_forward_write,
-    input logic [1:0] i_forward_load,
+    input logic [1:0] i_forward_load,   // M load on {advance, stay}
     (* dont_retime *) output logic [3:0][4:0] o_forward_grant,
     (* dont_retime *) output logic [3:0][1:0][1:0] o_forward_match,
     output logic [3:0] o_early,
@@ -584,61 +584,70 @@ module arm925t_decode  (
         held_candidate_match[0][src][prod][lane]=issued.tag[src]==i_forward_tag[prod][lane];
         held_candidate_match[1][src][prod][lane]=issued.tag[src]==i_advance_tag[prod][lane];
     end
-    always_ff @(posedge i_clk)begin
-        if(i_reset||i_flush)o_forward_match<=0;
-        else for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-            if(!out_valid||i_ready)o_forward_match[src][prod][lane]<=d2.used[src]&&
-                i_forward_write[prod][lane]&&d2_candidate_match[i_forward_advance][src][prod][lane];
-            else o_forward_match[src][prod][lane]<=issued.used[src]&&
-                i_forward_write[prod][lane]&&held_candidate_match[i_forward_advance][src][prod][lane];
+    // W's response selects an already resolved match and data grant.
+    // A missing M load still owns its match but cannot supply data.
+    // W may supply a load value, with S interlocked until a hit.
+    function automatic logic [4:0] grant(input logic [1:0][1:0] hits,input logic m_load);
+        if(hits[0][1])grant=5'b00001;
+        else if(hits[0][0]&&!m_load)grant=5'b00010;
+        else if(hits[1][1])grant=5'b00100;
+        else if(hits[1][0])grant=5'b01000;
+        else grant=5'b10000;
+    endfunction
+    localparam integer KEEP_BOTH=0, DROP_W=1, ADVANCE=2;
+    logic [1:0][2:0][3:0][1:0][1:0] matches_next;
+    (* keep *) logic [1:0][2:0][3:0][4:0] grant_next;
+    wire [1:0] transition=i_forward_advance ? 2'd2 : i_forward_drop ? 2'd1 : 2'd0;
+    always_comb for(int h=0;h<2;h++)for(int src=0;src<4;src++)begin
+        logic [3:0] used;
+        used={4{h==0?d2.used[src]:issued.used[src]}};
+        matches_next[h][KEEP_BOTH][src]=used&i_forward_write&
+            (h==0?d2_candidate_match[0][src]:held_candidate_match[0][src]);
+        matches_next[h][DROP_W][src]=matches_next[h][KEEP_BOTH][src]&4'b0011;
+        matches_next[h][ADVANCE][src]=used&{i_forward_write[0],i_forward_new}&
+            (h==0?d2_candidate_match[1][src]:held_candidate_match[1][src]);
+        for(int k=0;k<3;k++)
+            grant_next[h][k][src]=grant(matches_next[h][k][src],i_forward_load[k==ADVANCE]);
     end
-    // Data grants are distinct from full age/pending matches. Resolve
-    // M's unavailable load and the lane priority before the D2/S edge.
-    // W's permission-qualified hit arrives on that SAME edge; the grant
-    // is the one that holds if W's load hits (a source whose producer's
-    // load has no accepted hit waits in S and never consumes the word).
-    logic [3:0][4:0] grant_next;
-    always_comb begin
-        logic [1:0][1:0] data_match;
-        logic seen;
-        grant_next='0;
-        for(int src=0;src<4;src++)begin
-            for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                data_match[prod][lane]=i_forward_write[prod][lane]&&
-                    ((!out_valid||i_ready)?d2.used[src]&&d2_candidate_match[i_forward_advance][src][prod][lane]:
-                                          issued.used[src]&&held_candidate_match[i_forward_advance][src][prod][lane])&&
-                    !(lane==0&&i_forward_load[prod]&&prod==0);
-            seen=0;
-            for(int rank=0;rank<4;rank++)begin
-                grant_next[src][rank]=data_match[rank/2][1-rank%2]&&!seen;
-                seen|=data_match[rank/2][1-rank%2];
-            end
-            grant_next[src][4]=!seen;
+    always_ff @(posedge i_clk)begin
+        if(i_reset||i_flush)begin
+            o_forward_match<=0;
+            for(int src=0;src<4;src++)o_forward_grant[src]<=5'b10000;
+        end else if(out_valid&&!i_ready)begin
+            o_forward_match<=matches_next[1][transition];
+            o_forward_grant<=grant_next[1][transition];
+        end else begin
+            o_forward_match<=matches_next[0][transition];
+            o_forward_grant<=grant_next[0][transition];
         end
     end
-    always_ff @(posedge i_clk) begin
-        if(i_reset||i_flush)for(int src=0;src<4;src++)
-            o_forward_grant[src]<=5'b10000;
-        else o_forward_grant<=grant_next;
-    end
-    // Retain the latency separation when a backend hold compresses the
-    // relative positions of load and consumer. All comparisons terminate
-    // in the S-entry register; cache ACK never qualifies S admission.
-    logic load_wait_next;
-    // Producer 1 is the next M record, already represented by the two
-    // forwarding-tag candidates. Select their one-bit equality after W's
-    // completion decision instead of comparing a late six-bit tag mux.
+    // Compare both possible S owners against the current producers
+    // before deciding whether S transfers. A new A owner is the old S,
+    // otherwise A may be staying. An early operand must also check the
+    // two possible M owners. Reuse their forwarding comparisons.
+    logic [1:0] d2_m_wait, held_m_wait;
+    logic d2_s_wait, d2_a_wait, held_a_wait;
     always_comb begin
-        load_wait_next=0;
-        for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)
-            if(!out_valid||i_ready)load_wait_next|=d2.used[src]&&
-                (prod==0||d2.early[src])&&i_next_load_valid[prod]&&(prod==1 ? d2_candidate_match[i_forward_advance][src][0][0] : d2.tag[src]==i_next_load_tag);
-            else load_wait_next|=issued.used[src]&&
-                (prod==0||issued.early[src])&&i_next_load_valid[prod]&&(prod==1 ? held_candidate_match[i_forward_advance][src][0][0] : issued.tag[src]==i_next_load_tag);
+        d2_s_wait=0;d2_a_wait=0;held_a_wait=0;
+        d2_m_wait=0;held_m_wait=0;
+        for(int src=0;src<4;src++)begin
+            d2_s_wait|=d2.used[src]&&d2.tag[src]==i_load_tag[0];
+            d2_a_wait|=d2.used[src]&&d2.tag[src]==i_load_tag[1];
+            held_a_wait|=issued.used[src]&&issued.tag[src]==i_load_tag[1];
+            for(int k=0;k<2;k++)begin
+                d2_m_wait[k]|=d2.used[src]&&d2.early[src]&&d2_candidate_match[k][src][0][0];
+                held_m_wait[k]|=issued.used[src]&&issued.early[src]&&held_candidate_match[k][src][0][0];
+            end
+        end
     end
+    wire a_stays=i_load_valid[1]&&!i_a_finish;
+    wire d2_wait=(out_valid ? i_load_valid[0]&&d2_s_wait : a_stays&&d2_a_wait) ||
+        (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1] : d2_m_wait[0]&&i_forward_load[0]);
+    wire held_wait=(a_stays&&held_a_wait) ||
+        (i_forward_advance ? held_m_wait[1]&&i_forward_load[1] : held_m_wait[0]&&i_forward_load[0]);
     always_ff @(posedge i_clk)
         if(i_reset||i_flush)o_load_wait<=0;
-        else o_load_wait<=load_wait_next;
+        else o_load_wait<=out_valid&&!i_ready ? held_wait : d2_wait;
     assign next_remaining=clear_first(d2.remaining);
     assign next_register=first16(d2.remaining[14:0]);
     assign taken_match=d2.p.pred_target=={d2.target[31:1],d2.p.thumb};

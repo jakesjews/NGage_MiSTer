@@ -74,7 +74,8 @@ module arm925t_execute  (
     input logic [3:0][1:0][1:0] i_forward_match,
     input logic [3:0][4:0] i_forward_grant,
     input logic [1:0][1:0][5:0] i_next_tag, i_advance_tag,
-    input logic i_next_advance,
+    input logic i_next_advance, i_drop_w,
+    input logic [1:0] i_adv_write,
     input logic [1:0][5:0] i_advance_a_tag,i_advance_skid_tag,
     input logic i_advance_skid,
     input logic [1:0][1:0] i_next_write,
@@ -202,29 +203,21 @@ module arm925t_execute  (
         a_return_match[src]={i_return_select[{26'd0,a.tag[src]}],i_return_ready&&return_a_match[src]};
     end
 
-    // Matches are already registered at D2/S and S/A. A short hit is itself
-    // a registered permission-qualified response. No ACK drives admission.
-    always_comb begin
-        s_wait=holding?s_pending:i_pending;a_wait=a.pending;
-        // Resolve readiness in exactly the data network's age order. A
-        // newer ready ALU writer cancels an older load's pending token;
-        // a newer unresolved load shadows an older hit/return.
-        for(int src=0;src<4;src++)for(int prod=1;prod>=0;prod--)begin
-            if(|i_forward_match[src][prod])
-                s_wait[src]=i_forward_match[src][prod][0]&&
-                    i_load_owner[prod]&&(prod==0||!s_load_hit);
-            if(|a.late[src][prod])
-                a_wait[src]=a.late[src][prod][0]&&
-                    i_load_owner[prod]&&(prod==0||!a_load_hit);
-        end
+    // Identify the winning producer before the short response arrives.
+    // M shadows W, and either masks a saved wait, even on an ALU write.
+    logic [3:0] s_block,a_block,s_w,a_w;
+    always_comb for(int src=0;src<4;src++)begin
+        s_block[src]=(|i_forward_match[src][0]) ?
+            i_forward_match[src][0][0]&&i_load_owner[0] :
+            !(|i_forward_match[src][1])&&(holding?s_pending[src]:i_pending[src]);
+        a_block[src]=(|a.late[src][0]) ?
+            a.late[src][0][0]&&i_load_owner[0] :
+            !(|a.late[src][1])&&a.pending[src];
+        s_w[src]=!(|i_forward_match[src][0])&&i_forward_match[src][1][0]&&i_load_owner[1];
+        a_w[src]=!(|a.late[src][0])&&a.late[src][1][0]&&i_load_owner[1];
     end
-    // A's waits with W's short hit taken as absent (o_a_can_finish_nohit).
-    logic [3:0] a_wait_nohit;
-    always_comb begin
-        a_wait_nohit=a.pending;
-        for(int src=0;src<4;src++)for(int prod=1;prod>=0;prod--)
-            if(|a.late[src][prod])a_wait_nohit[src]=a.late[src][prod][0]&&i_load_owner[prod];
-    end
+    assign s_wait=s_block|(s_w&{4{!s_load_hit}});
+    assign a_wait=a_block|(a_w&{4{!a_load_hit}});
     logic [31:0] shifted;
     logic [7:0] shift_amount;
     logic [1:0] shift_type;
@@ -236,7 +229,7 @@ module arm925t_execute  (
     wire [31:0] byte_shifted = a.ins[5] ?
         (right_a >> {a.ins[11:10],3'b000}) : (right_a << {a.ins[11:10],3'b000});
     logic [3:0] alu_flags,next_flags;
-    logic condition_pass,finish,accept,space,product_phase,mac_phase,will_write_flags;
+    logic condition_pass,finish,accept,product_phase,mac_phase,will_write_flags;
     logic [1:0] planned_writes;
     logic [63:0] product,mac_result,mult_result;
     logic [31:0] actual_target;
@@ -355,7 +348,6 @@ module arm925t_execute  (
     wire mul_z64=a.ins[21]?zero_sum64(product_saved,{left_a,store_a}):product==0;
     assign product_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&!multiply_product_ready;
     assign mac_phase=a_valid&&(a.kind==MUL||a.kind==MULL)&&multiply_product_ready&&a.ins[21]&&!multiply_accumulate;
-    assign space=!a_valid||finish;
     assign o_shift_wait=i_valid&&i_reg_shift&&!prepared;
     assign o_multiply_wait=product_phase||mac_phase;
     // Bcc +0 skips one ARM or Thumb instruction. When the fetch stream
@@ -365,14 +357,26 @@ module arm925t_execute  (
     wire can_skip = a.short_skip && !i_predicted && !i_fault &&
         i_kind==DP && i_dest[0]!=15;
     wire annul = a_valid && condition_pass && can_skip;
-    assign o_ready_payload=i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&!o_shift_wait;
+    // Resolve the whole S/A handoff for a hit and for a miss in
+    // parallel. S only needs its early operands. An empty A never
+    // constrains S, even if its unowned payload still names W.
+    wire a_depends=a_valid&&(|a_w);
+    wire s_depends=|(s_w&i_early);
+    wire a_available=!(|a_block)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
+    wire possible=i_admit&&!i_load_wait&&!(|(s_block&i_early))&&
+                  (!a_valid||(a_available&&i_ready));
+    (* keep *) wire without_hit=possible&&!a_depends&&!s_depends;
+    (* keep *) wire with_hit=possible&&(i_load_trust||
+        (!(a_depends&&a.self_dep)&&!(s_depends&&i_self_dep)));
+    wire can_prepare=without_hit||(with_hit&&i_load_hit);
+    assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
-    assign o_valid=a_valid&&!(|a_wait)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
+    assign o_valid=a_valid&&a_available&&(!a_depends||a_load_hit);
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
     assign o_a_can_finish=finish;
-    assign o_a_can_finish_nohit=a_valid&&!(|a_wait_nohit)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect&&i_ready;
+    assign o_a_can_finish_nohit=a_valid&&a_available&&!a_depends&&i_ready;
     wire [1:0] writes_lanes={i_kind==MULL||i_kind==MEM||i_kind==BLOCK,
         i_kind==DP||i_kind==MRS||i_kind==MUL||i_kind==MULL||i_kind==BR||i_kind==PREFIX||i_kind==SUFFIX};
     assign planned_writes=i_writes&writes_lanes;
@@ -461,13 +465,28 @@ module arm925t_execute  (
         a_new_m_match[0][src][lane]=a.tag[src]==i_advance_a_tag[lane];
         a_new_m_match[1][src][lane]=a.tag[src]==i_advance_skid_tag[lane];
     end
-    // a.late's next value on a held edge and on acceptance.
-    logic [3:0][1:0][1:0] late_hold,late_accept;
-    always_comb for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)begin
-        late_hold[src][prod][lane]=a.late_used[src]&&(i_next_write_hold[prod][lane])&&
-            a_candidate_match[i_next_advance][src][prod][lane];
-        late_accept[src][prod][lane]=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src]&&
-            i_next_write[prod][lane]&&s_candidate_match[i_next_advance][src][prod][lane];
+    // Resolve the priority for each possible M/W transition while W
+    // waits for the cache. On an advance M becomes W and A (or skid)
+    // enters M. A held A record cannot also be a new M producer.
+    localparam integer STAY=0, RETIRE=1, MOVE=2;
+    logic [2:0][3:0][1:0][1:0] hold_match,enter_match;
+    (* keep *) logic [2:0][3:0][5:0] hold_pick,enter_pick;
+    wire [1:0] transition=i_next_advance ? 2'd2 : i_drop_w ? 2'd1 : 2'd0;
+    always_comb for(int src=0;src<4;src++)begin
+        logic use_s;
+        use_s=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
+        hold_match[STAY][src]={4{a.late_used[src]}}&i_next_write_hold&a_candidate_match[0][src];
+        enter_match[STAY][src]={4{use_s}}&i_next_write&s_candidate_match[0][src];
+        hold_match[RETIRE][src]={2'b0,hold_match[STAY][src][0]};
+        enter_match[RETIRE][src]={2'b0,enter_match[STAY][src][0]};
+        hold_match[MOVE][src]={4{a.late_used[src]}}&a_candidate_match[1][src]&
+            {i_next_write_hold[0],i_advance_skid?i_adv_write:2'b0};
+        enter_match[MOVE][src]={4{use_s}}&s_candidate_match[1][src]&
+            {i_next_write[0],i_adv_write};
+        for(int k=0;k<3;k++)begin
+            hold_pick[k][src]=take_of(hold_match[k][src],src==0&&a.kind==BLOCK&&!a.first);
+            enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first);
+        end
     end
     always_comb for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)begin
         s_candidate_match[0][src][prod][lane]=i_tag[src]==i_next_tag[prod][lane];
@@ -517,7 +536,7 @@ module arm925t_execute  (
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
                     if(s_wait[src]&&!(|i_forward_match[src])&&s_return_match[src][port])s_pending[src]<=0;
             end
-            if(i_valid&&i_admit&&space&&!i_load_wait&&!(|(s_wait&i_early))&&i_reg_shift&&!prepared)
+            if(i_valid&&can_prepare&&i_reg_shift&&!prepared)
                 prepared<=1;
             if(i_valid&&!prepared)begin
                 if(i_reg_shift)begin held_amount<=operand[2][7:0];held_rot<=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];end
@@ -534,8 +553,8 @@ module arm925t_execute  (
                         a.pending[src]<=0;
                     end
                 for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                    a.late[src][prod][lane]<=late_hold[src][prod][lane];
-                for(int src=0;src<4;src++)a.take[src]<=take_of(late_hold[src],src==0&&a.kind==BLOCK&&!a.first);
+                    a.late[src][prod][lane]<=hold_match[transition][src][prod][lane];
+                for(int src=0;src<4;src++)a.take[src]<=hold_pick[transition][src];
             end
             // BTB_FREE: what a finishing branch trains the predictor with.
             if(a_valid)begin
@@ -582,8 +601,8 @@ module arm925t_execute  (
                             a.pending[src]<=1;
                     a.late_used[src]<=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
                     for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                        a.late[src][prod][lane]<=late_accept[src][prod][lane];
-                    a.take[src]<=take_of(late_accept[src],src==0&&i_kind==BLOCK&&!i_first);
+                        a.late[src][prod][lane]<=enter_match[transition][src][prod][lane];
+                    a.take[src]<=enter_pick[transition][src];
                 end
                 if(i_kind==MEM)begin
                     a.op<=i_instruction[23]?4'd4:4'd2;a.rrx<=rrx;
