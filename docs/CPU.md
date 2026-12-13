@@ -164,10 +164,20 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-It has a branch predictor with a four-entry return stack (the ARM925T has
-none) and a fetch queue between F2 and D1. A correctly predicted branch
-loses no fetch slot. CP15 operations are carried out in order while the
-pipeline waits.
+A 4,096-entry branch predictor and an eight-entry return stack feed a
+queue between F2 and D1. The index XORs PC[12:1] with PC[24:13].
+A hit checks the rest of the PC, the ARM or Thumb state and an eight-bit
+generation. Clearing the predictor advances the generation. When it
+wraps, the predictor misses while it clears the table one entry per
+clock. A correctly predicted branch loses no fetch slot. CP15 operations
+run in order while the pipeline waits.
+
+A conditional LDM or STM still issues its first transfer for the normal
+condition, fault and interrupt checks. Decode can stop walking the list
+once it knows the condition fails. It waits until earlier instructions
+can no longer change the flags. This shortcut excludes transfers involving
+the PC or the S bit. See `conditional_block.S` for both outcomes of each
+conditional predicate.
 
 The cycle shapes are pinned by tests with exact counts (`arm9_cycles`,
 `arm9_slots`, `arm9_branch_slots`, `arm9_predict`, `arm9_stream_timing`,
@@ -231,14 +241,15 @@ of the code.
 
 Derived from ZAP's (rtl/cpu/NOTICE):
 
-- Caches: the ARM925T's geometry, 2-way set-associative with its LRU
-  replacement, virtually indexed and tagged, write-back with write
-  allocate (and write-through per page, below), 16-byte lines. Each way
-  is a tag RAM and a data RAM read at the same set (I: 512 sets, VA[12:4];
-  D: 256 sets, VA[11:4]); one LRU bit per set names the way to fill next,
-  updated on hits and fills, an invalid way filled first; a dirty victim
-  is written back before the fill. The D-cache keeps each line's physical
-  address, so cleaning needs no table walk. A way's valid bits are a live
+- Both 32 KiB caches are two-way, virtually indexed and tagged, with
+  16-byte lines. Each way has 1,024 sets. The D-cache uses VA[13:4].
+  The I-cache XORs VA[17:14] into the low four bits of that index to
+  spread code spaced 16 KiB apart across sets. The full virtual tag
+  remains in the RAM. The TLB and memory bus see the original address.
+  A hit or fill updates one LRU bit per set. A fill takes an invalid
+  way first and writes back a dirty victim before reusing its way.
+  The D-cache keeps each line's physical address, so cleaning needs no
+  table walk. A way's valid bits are a live
   flag for every sixteen sets (flip-flops, cleared in one clock by an
   invalidate) and a block RAM with a lane a set, which the first install
   into a dead group rewrites whole; its dirty bits are the same by
@@ -397,18 +408,21 @@ Functional:
   off without cleaning it first; the ARM925T keeps them.
 - Store misses and the write buffer (since 2026-11-09, `arm925t_store_queue.sv`):
   with control bit W set and the MMU on, a write-back store miss is posted
-  to a four-entry queue of permission-checked physical writes and
-  allocates no line, as on the TI925T (read-allocate: TI SPRU671,
+  to a 16-entry queue of permission-checked physical writes and
+  allocates no line, as on the TI925T (read-allocate in TI SPRU671,
   Table 1). Write-through stores (hits update their line as well) and
   bufferable uncached stores (C=0, B=1) are posted too (Table 2). The
   queue drains in order ahead of any later fill, table walk or
   maintenance write, c7,c10,4 waits for it, and a bus error on a posted
-  write is dropped. Still unlike the part: four entries instead of 17
-  words (the phone measures 16 to 17); an uncached SWP stays synchronous; a store miss whose victim is
-  a dirty copy of the same physical line cleans and fills as before; with
-  W clear a store miss allocates, as every store miss did until this
-  change ([the write-allocation analysis](consults/2026-10-23-codex-walloc-report.md)).
-  Tests: walloc_posted_rtl.S, buffer_modes.S; the allocation tests
+  write is dropped. The queue now holds 16 words, near the 16 to 17
+  measured on the phone. The data, byte enables and address share an
+  MLAB entry. Reads bypass the pending write and the last committed
+  word to handle RAM collisions. An uncached SWP stays synchronous.
+  A store miss whose victim is a dirty copy of the same physical line
+  cleans and fills as before. With W clear a store miss
+  [allocates a line](consults/2026-10-23-codex-walloc-report.md).
+  `store_queue_tb.sv`, `walloc_posted_rtl.S` and `buffer_modes.S` cover
+  the queue and its ordering. The allocation tests
   (walloc, dstore, dcsize, dhold, dhum) run with W clear.
 - The TLBs are a buffer per page size instead of the ARM925T's 64-entry
   fully associative TLBs (measured on the phone: 64 entries on each
@@ -461,8 +475,9 @@ ARM9TDMI's; see The pipeline above for where the exact counts are kept):
 
 Measured on a real N-Gage QD (2026-11-30). `tools/phoneprobe` builds
 QDProbe, a program for the phone's menu that times loops against the
-64 Hz tick; the same file ran on the core (NGage_20261128.rbf, CPU caches
-Real). The results are in `tools/phoneprobe/results`, and
+64 Hz tick. The core column below is historical. It uses the same file on
+NGage_20261128.rbf with CPU caches set to Real and the older four-entry
+store queue. The results are in `tools/phoneprobe/results`, and
 `report.py PHONE CORE` prints them side by side. In clocks, the loop's
 own instructions taken off; the full table and the method are in
 docs/PROGRESS-LOG.md (2026-11-30):

@@ -992,6 +992,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_reset(i_reset),
         .i_flush(wb_flush||a_redirect),
         .i_serial_continue(a_serial_continue||w_serial_continue),
+        .i_block_flags(a_flags),
+        .i_block_flags_stable(!w_serial_continue&&(!a_a_valid||a_kind==BLOCK)),
         .i_mode(cpsr[4:0]),
         .i_wen(wb_valid),
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),

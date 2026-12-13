@@ -36,6 +36,8 @@
 module arm925t_decode  (
     input logic i_clk, i_reset, i_flush,
     input logic i_serial_continue,
+    input logic [3:0] i_block_flags,
+    input logic i_block_flags_stable,
     input logic i_valid,
     output logic o_ready,
     input logic [31:0] i_pc, i_word,
@@ -429,6 +431,32 @@ module arm925t_decode  (
         fast_branch.first=1;fast_branch.last=1;fast_branch.direct=1;
         fast_branch.target=i_thumb?fast_thumb_sum:fast_arm_sum;
     end
+    // A failed conditional LDM or STM has no transfers. Keep its first
+    // issue for the usual condition, fault and interrupt checks. Suppress
+    // the remaining beats only when the flags cannot change before A:
+    // no flag refresh or serial fence and each older slot is empty or
+    // another block transfer. Retry at the next beat if the producing
+    // instruction is still in flight. Leave PC and PSR forms alone.
+    function automatic logic block_fails(input logic [3:0] cond, input logic [3:0] f);
+        logic base;
+        case(cond[3:1])
+            0:base=f[2];
+            1:base=f[1];
+            2:base=f[3];
+            3:base=f[0];
+            4:base=f[1]&&!f[2];
+            5:base=f[3]==f[0];
+            6:base=!f[2]&&f[3]==f[0];
+            default:base=1;
+        endcase
+        block_fails=cond[3:1]!=7&&base==cond[0];
+    endfunction
+    wire stable_flags=i_block_flags_stable&&!fenced&&(!out_valid||issued.kind==K_BLOCK);
+    wire end_front=stable_flags&&(!d2_valid||d2.kind==K_BLOCK)&&!front.ins[22]&&!front.ins[15]&&
+        block_fails(front.ins[31:28],i_block_flags);
+    wire end_next=stable_flags&&!d2.p.ins[22]&&!d2.p.ins[15]&&
+        block_fails(d2.p.ins[31:28],i_block_flags);
+
     always_comb begin
         decoded=decoded_t'(0);decoded.p=front;
         decoded.kind=(d1_kind[0]&{4{head_select[0]}})|(d1_kind[1]&{4{head_select[1]}});
@@ -468,7 +496,7 @@ module arm925t_decode  (
             K_BLOCK:begin
                 decoded.tag[3]=bank({1'b0,front.first},transfer_mode);
                 decoded.dest[0]=decoded.tag[3];decoded.used[0]=1;decoded.used[3]=!front.ins[20];
-                decoded.last=front.nregs==1;
+                decoded.last=front.nregs==1||end_front;
                 decoded.used[2]=front.ins[20]&&front.ins[22]&&decoded.last&&front.first==15;
             end
             K_CP:decoded.used[3]=!front.ins[20];
@@ -770,7 +798,7 @@ module arm925t_decode  (
                 else prefix_valid<=0;
                 if(d2.last)d2_valid<=0;
                 else begin
-                    d2_q.first<=0;d2_q.left<=d2.left-1'b1;d2_q.last<=d2.left==2;
+                    d2_q.first<=0;d2_q.left<=d2.left-1'b1;d2_q.last<=d2.left==2||end_next;
                     d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
                     d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;

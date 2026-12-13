@@ -14,6 +14,14 @@ verilator --binary --timing --assert -j 8 --top-module tlb_buffer_tb --Mdir "$di
 }
 "$dir/Vtlb_buffer_tb"
 
+dir=$build/store_queue
+verilator --binary --timing --assert -j 4 --top-module store_queue_tb --Mdir "$dir" \
+    "$root/sim/stubs/altdpram.sv" "$root/rtl/cpu/arm925t_store_queue.sv" \
+    "$root/sim/cpu/units/store_queue_tb.sv" > "$dir.log" 2>&1 || {
+    cat "$dir.log"; exit 1;
+}
+"$dir/Vstore_queue_tb"
+
 for latency in 0 3 9; do
     dir=$build/lat-$latency
     # Cache is the actual committed sv2v netlist. Unused debug outputs are

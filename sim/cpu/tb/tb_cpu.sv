@@ -175,6 +175,25 @@ module tb_cpu #(
     assign cp_drain_done = dut.u_top.u_core.u_cp15.o_cp_done &&
         (dut.u_top.u_core.u_cp15.i_cp_word[27:0] & 28'hfff0fff) == 28'he070f9a;
 	`define A9 dut.u_top.u_core
+        // Count accepted beats independently of decode's list walker.
+        // A transfer that retires a shorter list must fail its predicate.
+        logic [4:0] block_issued;
+        logic cut_in_a;
+        always @(posedge clk) begin
+            if (reset || `A9.wb_flush || `A9.a_redirect) begin
+                block_issued <= 0;
+                cut_in_a <= 0;
+            end else begin
+                if (cut_in_a && `A9.a_a_valid)
+                    assert (!`A9.a_condition_pass) else $fatal(1, "Passing block transfer shortened");
+                if (`A9.d_valid && `A9.a_execute_ready) begin
+                    cut_in_a <= `A9.d_kind == 6 && `A9.d_last && !`A9.d_thumb &&
+                        !`A9.d_fault && $countones(`A9.d_instruction[15:0]) >
+                        (`A9.d_first ? 1 : 1 + int'(block_issued));
+                    block_issued <= `A9.d_first ? 5'd1 : block_issued + 1'b1;
+                end
+            end
+        end
     assign p_dwalk_ctx = {`A9.request, 4'(`A9.memory_state)};
 
     // Snapshot before retirement changes the backend owners. These counters

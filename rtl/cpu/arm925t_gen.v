@@ -2596,6 +2596,8 @@ module arm925t_core (
 		.i_reset(i_reset),
 		.i_flush(wb_flush || a_redirect),
 		.i_serial_continue(a_serial_continue || w_serial_continue),
+		.i_block_flags(a_flags),
+		.i_block_flags_stable(!w_serial_continue && (!a_a_valid || (a_kind == BLOCK))),
 		.i_mode(cpsr[4:0]),
 		.i_wen(wb_valid),
 		.i_wr_tag_a(wb_tag0),
@@ -5892,6 +5894,8 @@ module arm925t_decode (
 	i_reset,
 	i_flush,
 	i_serial_continue,
+	i_block_flags,
+	i_block_flags_stable,
 	i_valid,
 	o_ready,
 	i_pc,
@@ -5993,6 +5997,8 @@ module arm925t_decode (
 	input wire i_reset;
 	input wire i_flush;
 	input wire i_serial_continue;
+	input wire [3:0] i_block_flags;
+	input wire i_block_flags_stable;
 	input wire i_valid;
 	output wire o_ready;
 	input wire [31:0] i_pc;
@@ -6478,6 +6484,27 @@ module arm925t_decode (
 		fast_branch[45] = 1;
 		fast_branch[77-:32] = (i_thumb ? fast_thumb_sum : fast_arm_sum);
 	end
+	function automatic block_fails;
+		input reg [3:0] cond;
+		input reg [3:0] f;
+		reg base;
+		begin
+			case (cond[3:1])
+				0: base = f[2];
+				1: base = f[1];
+				2: base = f[3];
+				3: base = f[0];
+				4: base = f[1] && !f[2];
+				5: base = f[3] == f[0];
+				6: base = !f[2] && (f[3] == f[0]);
+				default: base = 1;
+			endcase
+			block_fails = (cond[3:1] != 7) && (base == cond[0]);
+		end
+	endfunction
+	wire stable_flags = (i_block_flags_stable && !fenced) && (!out_valid || (issued[131-:4] == K_BLOCK));
+	wire end_front = (((stable_flags && (!d2_valid || (d2[131-:4] == K_BLOCK))) && !front[199]) && !front[192]) && block_fails(front[208:205], i_block_flags);
+	wire end_next = ((stable_flags && !d2[331]) && !d2[324]) && block_fails(d2[340:337], i_block_flags);
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -6534,7 +6561,7 @@ module arm925t_decode (
 				decoded[80+:6] = decoded[118+:6];
 				decoded[96] = 1;
 				decoded[99] = !front[197];
-				decoded[42] = front[27-:5] == 1;
+				decoded[42] = (front[27-:5] == 1) || end_front;
 				decoded[98] = ((front[197] && front[199]) && decoded[42]) && (front[22-:4] == 15);
 			end
 			K_CP: decoded[99] = !front[197];
@@ -6973,7 +7000,7 @@ module arm925t_decode (
 				else begin
 					d2_q[43] <= 0;
 					d2_q[40-:5] <= d2[40-:5] - 1'b1;
-					d2_q[42] <= d2[40-:5] == 2;
+					d2_q[42] <= (d2[40-:5] == 2) || end_next;
 					d2_q[79] <= ((d2[40-:5] == 2) && d2[330]) && !(d2[329] && d2[181 + d2[328:325]]);
 					d2_q[35-:16] <= next_remaining;
 					d2_q[19-:4] <= next_register;
@@ -8465,6 +8492,8 @@ module arm925t_front_decode (
 	i_reset,
 	i_flush,
 	i_serial_continue,
+	i_block_flags,
+	i_block_flags_stable,
 	o_ready,
 	i_mode,
 	i_wen,
@@ -8582,6 +8611,8 @@ module arm925t_front_decode (
 	input wire i_reset;
 	input wire i_flush;
 	input wire i_serial_continue;
+	input wire [3:0] i_block_flags;
+	input wire i_block_flags_stable;
 	output wire o_ready;
 	input wire [4:0] i_mode;
 	input wire i_wen;
@@ -8772,6 +8803,8 @@ module arm925t_front_decode (
 		.i_reset(i_reset),
 		.i_flush(i_flush),
 		.i_serial_continue(i_serial_continue),
+		.i_block_flags(i_block_flags),
+		.i_block_flags_stable(i_block_flags_stable),
 		.o_ready(o_ready),
 		.i_mode(i_mode),
 		.i_wen(i_wen),
@@ -11586,7 +11619,7 @@ module arm925t_store_queue (
 	o_ben_nxt
 );
 	reg _sv2v_0;
-	parameter integer AW = 2;
+	parameter integer AW = 4;
 	input wire i_clk;
 	input wire i_reset;
 	input wire i_push;
@@ -11601,14 +11634,65 @@ module arm925t_store_queue (
 	output wire [31:0] o_data_nxt;
 	output wire [3:0] o_ben_nxt;
 	localparam integer DEPTH = 1 << AW;
-	reg [67:0] entries [0:DEPTH - 1];
+	reg pending;
+	reg committed;
+	reg [AW - 1:0] pending_slot;
+	reg [AW - 1:0] committed_slot;
+	reg [67:0] pending_word;
+	reg [67:0] committed_word;
+	wire [67:0] stored_word;
 	reg [AW - 1:0] head;
 	reg [AW - 1:0] tail;
 	wire [AW - 1:0] read_index;
 	reg [AW:0] count;
 	reg [AW:0] count_nxt;
 	assign read_index = head + {{AW - 1 {1'b0}}, i_take};
-	assign {o_address_nxt, o_data_nxt, o_ben_nxt} = entries[read_index];
+	assign {o_address_nxt, o_data_nxt, o_ben_nxt} = (pending && (pending_slot == read_index) ? pending_word : (committed && (committed_slot == read_index) ? committed_word : stored_word));
+	altdpram #(
+		.width(68),
+		.widthad(AW),
+		.numwords(DEPTH),
+		.intended_device_family("Cyclone V"),
+		.ram_block_type("MLAB"),
+		.indata_reg("INCLOCK"),
+		.wraddress_reg("INCLOCK"),
+		.wrcontrol_reg("INCLOCK"),
+		.rdaddress_reg("UNREGISTERED"),
+		.rdcontrol_reg("UNREGISTERED"),
+		.outdata_reg("UNREGISTERED"),
+		.indata_aclr("OFF"),
+		.wraddress_aclr("OFF"),
+		.wrcontrol_aclr("OFF"),
+		.rdaddress_aclr("OFF"),
+		.rdcontrol_aclr("OFF"),
+		.outdata_aclr("OFF"),
+		.outdata_sclr("OFF"),
+		.read_during_write_mode_mixed_ports("DONT_CARE")
+	) entries(
+		.inclock(i_clk),
+		.inclocken(1'b1),
+		.outclock(1'b0),
+		.outclocken(1'b1),
+		.aclr(1'b0),
+		.sclr(1'b0),
+		.wren(pending),
+		.rden(1'b1),
+		.byteena(1'b1),
+		.wraddressstall(1'b0),
+		.rdaddressstall(1'b0),
+		.wraddress(pending_slot),
+		.data(pending_word),
+		.rdaddress(read_index),
+		.q(stored_word)
+	);
+	always @(posedge i_clk) begin
+		pending <= !i_reset && i_push;
+		pending_slot <= tail;
+		pending_word <= {i_address, i_data, i_ben};
+		committed <= !i_reset && pending;
+		committed_slot <= pending_slot;
+		committed_word <= pending_word;
+	end
 	assign o_cyc_nxt = count > {{AW {1'b0}}, i_take};
 	assign o_busy = count != 0;
 	always @(*) begin
@@ -11631,11 +11715,9 @@ module arm925t_store_queue (
 		end
 		else begin
 			count <= count_nxt;
-			o_full <= count_nxt == DEPTH;
-			if (i_push) begin
-				entries[tail] <= {i_address, i_data, i_ben};
+			o_full <= count_nxt == {1'b1, {AW {1'b0}}};
+			if (i_push)
 				tail <= tail + 1'b1;
-			end
 			if (i_take)
 				head <= head + 1'b1;
 		end
