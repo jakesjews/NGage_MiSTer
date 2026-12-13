@@ -1192,7 +1192,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_load_hit(w_hit_candidate&&i_data_short_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
         .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),
         .i_return_next_tag(w.dest[0]),
-        .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_advance_tag(advance_tag),.i_next_advance(forward_advance),
+        .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_next_advance(forward_advance),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
         .i_advance_skid(use_skid),.i_next_write(mw_write),.i_next_write_hold(mw_write),
         .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_drop_w(drop_w),.i_early(d_early),

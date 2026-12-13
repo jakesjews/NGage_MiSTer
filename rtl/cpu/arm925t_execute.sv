@@ -30,15 +30,19 @@
 // MUL_FAST_Z: a flag-setting multiply's Z from the final adder's two inputs
 // without the carry ((x ^ y) == (x | y) << 1 is x + y == 0, as arm925t_alu's
 // FAST_Z), instead of a zero test of the 64-bit sum.
-// LATE_HOLD_STATIC: A's held late matches take i_next_write_hold (the next
-// producers' writes with A's own record not entering M), the only case in
-// which they are used, so A's finish is not among their inputs.
+// The A match bits travel with the M and W records. A held instruction
+// can only acquire a new producer when a saved memory record is reloaded.
+// Only that record needs fresh tag comparisons against the held sources.
 // BTB_FREE: the predictor's training fields (o_btb_pc, _thumb, _taken, _hit,
 // _target, _state, _kind) load on every clock with a record in A, from that
 // record, and only o_btb_update waits for A's finish. The clock a record
 // finishes they load what they always did, and the predictor reads them
 // under o_btb_update alone, so the late finish is out of their enables.
-module arm925t_execute  (
+module arm925t_execute #(
+    // Standalone benches can replace both ports independently of
+    // pipeline motion. In the CPU each M producer advances to W.
+    parameter bit DIRECT_PORTS = 0
+) (
     input logic i_clk,i_reset,i_flush,i_admit,i_load_wait,
     input logic i_flags_refresh,
     output logic o_serial_continue,
@@ -70,7 +74,7 @@ module arm925t_execute  (
     input logic [3:0] i_used,i_early,
     input logic [3:0][1:0][1:0] i_forward_match,
     input logic [3:0][4:0] i_forward_grant,
-    input logic [1:0][1:0][5:0] i_next_tag, i_advance_tag,
+    input logic [1:0][1:0][5:0] i_next_tag,
     input logic i_next_advance, i_drop_w,
     input logic [1:0] i_adv_write,
     input logic i_advance_live,
@@ -148,6 +152,7 @@ module arm925t_execute  (
         logic [3:0] track_m, track_w, track_pending;
         logic [3:0][5:0] tag;
         logic [3:0] late_used,pending;
+        logic [3:0][1:0][1:0] match;
         logic self_dep;
         logic byte_move;
         logic signed [7:0] wb_offset;
@@ -230,7 +235,7 @@ module arm925t_execute  (
     logic [63:0] product,mac_result,mult_result;
     logic [31:0] actual_target;
     logic actual_thumb,wrong_prediction;
-    wire unused=&{1'b0,i_cpsr[27:0],i_used[2],i_mw_tag,i_mw_valid,CP,UND,SWI,actual_target[0]};
+    wire unused=&{1'b0,i_cpsr[27:0],i_used[2],i_mw_tag,i_mw_valid,i_next_tag,i_next_write,i_next_write_hold,CP,UND,SWI,actual_target[0]};
     arm925t_forward u_forward(.i_value(holding?held:i_value),.i_grant(i_forward_grant),
         .i_producer_value(i_mw_value),.o_value(forwarded));
     logic [3:0] tag_pc,tag_psr;
@@ -473,16 +478,23 @@ module arm925t_execute  (
                 o_record_pred_hit=a.pred_hit;o_record_pred_state=a.pred_state;
                 o_record_thumb=a.kind==BX?right_a[0]:a.thumb;
     end
-    (* keep *) logic [1:0][3:0][1:0][1:0] s_candidate_match, a_candidate_match;
-    // Compare both possible next-M owners before selecting a reload.
-    // Memory state chooses one match bit, rather than a six-bit tag
-    // feeding another equality comparator on the acceptance path.
-    (* keep *) logic [1:0][3:0][1:0] s_new_m_match,a_new_m_match;
+    // Each source already knows both M and W producers. Keep those
+    // matches on a stall and shift M to W on advance. S can see a new
+    // producer from A or a saved record. A held A can see only the latter.
+    logic [3:0][1:0][1:0] s_current,a_current;
+    (* keep *) logic [3:0][1:0] s_from_a,s_from_skid,a_from_skid;
     always_comb for(int src=0;src<4;src++)for(int lane=0;lane<2;lane++)begin
-        s_new_m_match[0][src][lane]=i_tag[src]==i_advance_a_tag[lane];
-        s_new_m_match[1][src][lane]=i_tag[src]==i_advance_skid_tag[lane];
-        a_new_m_match[0][src][lane]=a.tag[src]==i_advance_a_tag[lane];
-        a_new_m_match[1][src][lane]=a.tag[src]==i_advance_skid_tag[lane];
+        s_from_a[src][lane]=i_tag[src]==i_advance_a_tag[lane];
+        s_from_skid[src][lane]=i_tag[src]==i_advance_skid_tag[lane];
+        a_from_skid[src][lane]=a.tag[src]==i_advance_skid_tag[lane];
+        for(int prod=0;prod<2;prod++)begin
+            s_current[src][prod][lane]=DIRECT_PORTS ?
+                i_next_write[prod][lane]&&i_tag[src]==i_next_tag[prod][lane] :
+                i_forward_match[src][prod][lane];
+            a_current[src][prod][lane]=DIRECT_PORTS ?
+                i_next_write_hold[prod][lane]&&a.tag[src]==i_next_tag[prod][lane] :
+                a.match[src][prod][lane];
+        end
     end
     // Resolve the priority for each possible M/W transition while W
     // waits for the cache. On an advance M becomes W and A (or skid)
@@ -500,14 +512,14 @@ module arm925t_execute  (
     always_comb for(int src=0;src<4;src++)begin
         logic use_s;
         use_s=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
-        hold_match[STAY][src]={4{a.late_used[src]}}&i_next_write_hold&a_candidate_match[0][src];
-        enter_match[STAY][src]={4{use_s}}&i_next_write&s_candidate_match[0][src];
+        hold_match[STAY][src]={4{a.late_used[src]}}&a_current[src];
+        enter_match[STAY][src]={4{use_s}}&s_current[src];
         hold_match[RETIRE][src]={2'b0,hold_match[STAY][src][0]};
         enter_match[RETIRE][src]={2'b0,enter_match[STAY][src][0]};
-        hold_match[MOVE][src]={4{a.late_used[src]}}&a_candidate_match[1][src]&
-            {i_next_write_hold[0],i_advance_skid?i_adv_write:2'b0};
-        enter_match[MOVE][src]={4{use_s}}&s_candidate_match[1][src]&
-            {i_next_write[0],i_adv_write};
+        hold_match[MOVE][src]={hold_match[STAY][src][0],
+            a_from_skid[src]&i_adv_write&{2{i_advance_skid&&a.late_used[src]}}};
+        enter_match[MOVE][src]={enter_match[STAY][src][0],
+            (i_advance_skid?s_from_skid[src]:s_from_a[src])&i_adv_write&{2{use_s}}};
         hold_match[BUBBLE][src]={hold_match[MOVE][src][1],2'b0};
         enter_match[BUBBLE][src]={enter_match[MOVE][src][1],2'b0};
         for(int k=0;k<4;k++)begin
@@ -517,17 +529,17 @@ module arm925t_execute  (
             enter_pick[k][src]=take_of(enter_match[k][src],src==0&&i_kind==BLOCK&&!i_first);
         end
     end
-    always_comb for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)begin
-        s_candidate_match[0][src][prod][lane]=i_tag[src]==i_next_tag[prod][lane];
-        // Current M becomes W on advance. Its match is already registered
-        // at D2/S, and is refreshed there throughout a hold.
-        s_candidate_match[1][src][prod][lane]=prod==1?i_forward_match[src][0][lane]:
-            s_new_m_match[i_advance_skid][src][lane];
-        a_candidate_match[0][src][prod][lane]=a.tag[src]==i_next_tag[prod][lane];
-        a_candidate_match[1][src][prod][lane]=prod==1?a.tag[src]==i_advance_tag[prod][lane]:
-            a_new_m_match[i_advance_skid][src][lane];
-    end
     // synthesis translate_off
+    always @(posedge i_clk) if(!DIRECT_PORTS&&!i_reset&&!i_flush&&!o_redirect) begin
+        for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)begin
+            if(a_valid)assert(a.match[src][prod][lane]==(a.late_used[src]&&
+                i_mw_valid[prod][lane]&&a.tag[src]==i_mw_tag[prod][lane]))
+                else $fatal(1,"A match moved without its producer");
+            if(i_valid)assert(i_forward_match[src][prod][lane]==(i_used[src]&&
+                i_mw_valid[prod][lane]&&i_tag[src]==i_mw_tag[prod][lane]))
+                else $fatal(1,"S match moved without its producer");
+        end
+    end
     always @(posedge i_clk) if(!i_reset&&finish&&o_memory) begin
         assert (o_address==(base_only ? left_a : address_sum))
             else $fatal(1,"Registered address operands disagree with ALU");
@@ -602,6 +614,7 @@ module arm925t_execute  (
                 for(int src=0;src<4;src++)begin
                     {a.track_m[src],a.track_w[src],a.track_pending[src]}<=hold_track[transition][src];
                     a.take[src]<=hold_pick[transition][src];
+                    a.match[src]<=hold_match[transition][src];
                 end
             end
             // BTB_FREE: what a finishing branch trains the predictor with.
@@ -647,11 +660,12 @@ module arm925t_execute  (
                 for(int src=0;src<4;src++)begin
                     a.pending[src]<=i_used[src]&&!i_early[src]&&s_wait[src];
                     for(int prod=0;prod<2;prod++)
-                        if(i_used[src]&&!i_early[src]&&i_next_load_owner[prod]&&s_candidate_match[i_next_advance][src][prod][0])
+                        if(i_used[src]&&!i_early[src]&&i_next_load_owner[prod]&&enter_match[transition][src][prod][0])
                             a.pending[src]<=1;
                     a.late_used[src]<=i_used[src]&&!i_early[src]&&!tag_pc[src]&&!tag_psr[src];
                     {a.track_m[src],a.track_w[src],a.track_pending[src]}<=enter_track[transition][src];
                     a.take[src]<=enter_pick[transition][src];
+                    a.match[src]<=enter_match[transition][src];
                 end
                 if(i_kind==MEM)begin
                     a.op<=i_instruction[23]?4'd4:4'd2;a.rrx<=rrx;
