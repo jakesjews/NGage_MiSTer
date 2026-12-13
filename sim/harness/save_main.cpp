@@ -17,6 +17,8 @@
 //  * a block written again while its write-back is on its way to the file is
 //    written back a second time, with the new data;
 //  * a program committed just as the last queued write completes also reaches the file;
+//  * filling the PMM queue and changing a block as the bitmap scan finishes
+//    saves the new contents, including on the next cold boot;
 //  * "Save C: now" writes back at once and reports it; with nothing to save it
 //    reports at once;
 //  * a stream of changes is written back at the latest MAX_CLKS after the
@@ -57,7 +59,8 @@ struct Hps {
 	uint32_t hold_lba = ~0u;         // a write of this block waits hold_clks before its ack
 	int hold_clks = 0;
 	bool held = false;
-	bool finish_on_program = false;  // hold the last acknowledgement for the queue-empty test
+	uint32_t finish_lba = ~0u;       // finish this write when the next program starts
+	bool manual_on_program = false;  // request a save when the next program starts
 };
 
 struct Bench {
@@ -99,6 +102,11 @@ struct Bench {
 		t->sd_buff_wr = 0;
 		switch (h.st) {
 		case Hps::IDLE:
+			if (h.manual_on_program && t->ddram_we) {
+				t->save_now = 1;
+				ddr.busy = true;
+				h.manual_on_program = false;
+			}
 			if (t->sd_rd || t->sd_wr) {
 				if (t->sd_rd && t->sd_wr) sim::fail("sd_rd and sd_wr together");
 				h.wr = t->sd_wr;
@@ -138,12 +146,12 @@ struct Bench {
 				}
 				h.word++;
 			} else {
-				if (h.wr && h.finish_on_program) {
+				if (h.wr && h.lba == h.finish_lba) {
 					if (!t->ddram_we) { h.gap = 1; break; }
 					// End the SD transfer now. One DDR wait state commits the
-					// new program on the following queue-empty check.
+					// new program on the following completion check.
 					ddr.busy = true;
-					h.finish_on_program = false;
+					h.finish_lba = ~0u;
 				}
 				t->sd_ack = 0;
 				if (h.wr) { h.writes++; h.written.push_back(h.lba); } else h.reads++;
@@ -216,6 +224,19 @@ struct Bench {
 		while (((r16(word) ^ want) & 0x80) && ++polls < 5000) {}
 		run(100);
 		CHECK_EQ(chip_word(word), want, "programmed word");
+	}
+	// Hold the last word of this write until the guest changes flash.
+	void program_at_completion(uint32_t lba, uint32_t word, uint16_t value) {
+		hps.finish_lba = lba;
+		uint64_t end = cyc + 1000000;
+		while (!(t->sd_ack && hps.lba == lba && hps.word == 256) && cyc < end) tick();
+		CHECK(cyc < end, "last write waiting for completion");
+		const int busy_pct = ddr.prof.busy_pct;
+		ddr.prof.busy_pct = 0;
+		program(word, value);
+		ddr.prof.busy_pct = busy_pct;
+		CHECK_EQ(hps.finish_lba, ~0u, "program released the write");
+		settle(1000000);
 	}
 	void erase_sector(uint32_t word) {
 		unlock(); w16(0x555, 0x80); unlock(); w16(word, 0x30);
@@ -328,6 +349,17 @@ int check_pmm(uint32_t seed, bool nem4) {
 	check_written(b, dirty, "PMM program and sector erase");
 	CHECK_EQ(b.saved_pulses, 1, "manual PMM flush completes");
 	CHECK_EQ(b.file_mismatches(), 0, "saved PMM bytes");
+
+	// The PMM queue holds 127 blocks. The final block goes through the
+	// bitmap scan. Change block zero just as that scan finishes.
+	b.hps.written.clear();
+	for (uint32_t block = 0; block < 128; ++block)
+		b.program(first + block * 256 + 1, 0xA000 + block);
+	CHECK(b.hps.written.empty(), "all 128 PMM blocks dirty before write-back");
+	b.program_at_completion(127, first + 2, 0x4321);
+	CHECK_EQ(b.hps.written.size(), 129, "revisit block zero after bitmap scan");
+	CHECK(!b.hps.written.empty() && b.hps.written.back() == 0, "late PMM block");
+	CHECK_EQ(b.file_mismatches(), 0, "file after the last bitmap check");
 
 	Bench reloaded(seed + 1, true, nem4);
 	reloaded.mount(&b.hps.img, b.hps.img.size(), true);
@@ -457,16 +489,8 @@ int main(int argc, char **argv) {
 	// that block reaches the file, even if the guest makes no more writes.
 	printf("change at the end of write-back\n");
 	b.hps.written.clear();
-	b.hps.finish_on_program = true;
 	b.program(0x3F0100, 0x1234);
-	b.run(QUIET + SCAN);
-	CHECK(b.t->sd_ack && b.hps.word == 256, "last write waiting for completion");
-	const int busy_pct = b.ddr.prof.busy_pct;
-	b.ddr.prof.busy_pct = 0;
-	b.program(0x3F0200, 0x5678);
-	b.ddr.prof.busy_pct = busy_pct;
-	CHECK(!b.hps.finish_on_program, "second program released the first write");
-	b.settle(1000000);
+	b.program_at_completion(0x3F01, 0x3F0200, 0x5678);
 	check_written(b, {0x3F01, 0x3F02}, "change at the end of write-back");
 	CHECK_EQ(b.file_mismatches(), 0, "file after the last queue check");
 
@@ -498,6 +522,21 @@ int main(int argc, char **argv) {
 	b.settle(1000000);
 	check_written(b, {0x3801}, "save now as write-back ends");
 	CHECK_EQ(b.saved_pulses, 1, "manual save at the end of automatic write-back");
+
+	// The first program can coincide with the acknowledgement of
+	// a manual save on an idle drive. Wait for that program too.
+	b.saved_pulses = 0;
+	b.hps.manual_on_program = true;
+	const int busy_pct = b.ddr.prof.busy_pct;
+	b.ddr.prof.busy_pct = 0;
+	b.program(0x380200, 0x4444);
+	b.ddr.prof.busy_pct = busy_pct;
+	CHECK(b.t->save_now, "new program triggered the manual save");
+	b.t->save_now = 0;
+	CHECK_EQ(b.saved_pulses, 0, "no confirmation before the file write");
+	b.settle(1000000);
+	CHECK_EQ(b.saved_pulses, 1, "manual save on the first change");
+	CHECK_EQ(b.file_mismatches(), 0, "file after a save coincident with the first change");
 
 	// a stream of changes: written back MAX_CLKS after the first at the latest
 	printf("stream of changes\n");
