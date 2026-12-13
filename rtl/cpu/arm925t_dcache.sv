@@ -207,6 +207,17 @@ assign o_short_hit = tr_cache_hit && tlb_hit_ok_short;
 assign o_short_trust = live_trust;
 localparam integer SET_W = $clog2(CACHE_SIZE / WAYS / CACHE_LINE);
 localparam integer LINE_W = $clog2(CACHE_LINE);
+// The selected victim fans out to the whole write-back line.
+// Compare both physical and virtual tags before choosing the way.
+(* keep *) logic [WAYS-1:0] alias_way, probe_way;
+always_comb for (int w=0; w<WAYS; w++) begin
+    alias_way[w] = tlb_phy_addr[31:LINE_W] == way_tag_ff[w][`ARM925T_CACHE_TAG__PA];
+    probe_way[w] = i_address_check[31:LINE_W+SET_W] == way_tag_ff[w][`ARM925T_CACHE_TAG__TAG];
+end
+wire victim_alias = (WAYS > 1 && victim_ff[0]) ? alias_way[WAYS-1] : alias_way[0];
+wire victim_probe = i_address_check[LINE_W +: SET_W] == i_address[LINE_W +: SET_W] &&
+                    ((WAYS > 1 && victim_ff[0]) ? probe_way[WAYS-1] : probe_way[0]);
+
 logic [31:0]                     lookup_address;
 
 // ARM925T: the RAMs look up what the CPU presents, in every clock. While a
@@ -273,6 +284,8 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .i_cache_word           (tr_cache_word),
         .i_cache_tag_dirty      (tr_cache_tag_dirty),
         .i_cache_tag            (tr_cache_tag),
+        .i_victim_alias         (victim_alias),
+        .i_victim_probe         (victim_probe),
         .i_cache_tag_valid      (tr_cache_tag_valid),
         .i_cache_hit            (tr_cache_hit),
         .i_cache_hit_dirty      (tr_cache_hit_dirty),

@@ -118,6 +118,7 @@ input   logic    [31:0]                 i_cache_word,       // ARM925T: the shor
 
 input   logic                           i_cache_tag_dirty,
 input   logic  [`ARM925T_CACHE_TAG_WDT-1:0] i_cache_tag,
+input logic i_victim_alias, i_victim_probe,
 input   logic                           i_cache_tag_valid,
 // ARM925T: the tag RAM's hit and way of interest for i_address; the way a
 // tag or line write goes to (the lookup's way, kept across a fill).
@@ -215,7 +216,7 @@ localparam [31:0] ADR_PAD_MINUS_2      =  ADR_PAD - 32'd2;
 
 logic                                     cache_dirty;
 logic                                     defer_writeback;
-logic                                     victim_alias;
+wire victim_alias = i_victim_alias;
 
 // ARM925T: keep the one-hot control boundary. Retiming these bits through
 // the output muxes reconnects cache writes to the whole next-state tree.
@@ -349,7 +350,15 @@ assign o_post_push = state_ff[IDLE] && post_eligible && !i_post_full &&
                     !i_align_fault && !i_fault && !i_busy;
 // A VIVT synonym that replaces the same physical line must read the dirty
 // bytes after cleaning them. Retain the old order in that exceptional case.
-assign victim_alias = i_phy_addr[31:$clog2(CACHE_LINE)] == i_cache_tag[`ARM925T_CACHE_TAG__PA];
+// synthesis translate_off
+always @(posedge i_clk) if(!i_reset && o_idle && i_cache_tag_valid && (i_rd || i_wr)) begin
+        assert (victim_alias == (i_phy_addr[31:LINE_W] == i_cache_tag[`ARM925T_CACHE_TAG__PA]))
+                else $fatal(1, "Victim physical alias mismatch");
+        assert (i_victim_probe == (i_address_check[31:LINE_W] ==
+                {i_cache_tag[`ARM925T_CACHE_TAG__TAG], i_address[LINE_W +: SET_W]}))
+                else $fatal(1, "Virtual victim probe mismatch");
+end
+// synthesis translate_on
 always_ff @(posedge i_clk)
         if (state_ff[IDLE]) defer_writeback <= !victim_alias;
 
@@ -589,9 +598,7 @@ always_comb begin
         victim_safe_nxt = victim_safe_ff;
         if (!cpu_wait) begin
                 if (o_idle) begin
-                        victim_safe_nxt = !i_cache_tag_valid ||
-                            i_address_check[31:LINE_W] !=
-                            {i_cache_tag[`ARM925T_CACHE_TAG__TAG], i_address[LINE_W +: SET_W]};
+                        victim_safe_nxt = !i_cache_tag_valid || !i_victim_probe;
                         line_safe_nxt = victim_safe_nxt &&
                             i_address_check[31:LINE_W] != i_address[31:LINE_W];
                 end else begin
