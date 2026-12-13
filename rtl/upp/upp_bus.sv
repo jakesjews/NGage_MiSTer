@@ -569,18 +569,27 @@ module upp_bus #(
 			fe_wd_hi <= wb_dat_i[31:16];
 			fl_wdata <= (wb_sel[1:0] != 2'b00 || wb_sel == 4'b0000) ? wb_dat_i[15:0] : wb_dat_i[31:16];
 		end
+		// Capture the two flash addresses while idle. Only the request
+		// and halfword controls need to wait for target selection.
+		if (state == S_IDLE || fe_ahead) begin
+			fe_adr  <= fs_adr;
+			fe_next <= nxt(fs_adr, wb_bte);
+		end
 		if (fs_go) begin
 			fl_req     <= 1'b1;
 			fl_we      <= fs_we;
-			fe_adr     <= fs_adr;
 			fe_prev    <= fe_adr;            // fs_adr = nxt(fe_adr) when it matters
 			fe_hi      <= !fs_h[0];
 			fe_need_hi <= fs_h[0] && fs_h[1];
-			fe_next    <= nxt(fs_adr, wb_bte);
 		end
 
 		case (state)
 			S_IDLE: begin
+				// S_SDR_RD consumes these words only after a hit. On a
+				// miss the valid mask is cleared and new data replaces
+				// them. Keep the address comparison off all 128 enables.
+				for (int i = 0; i < 4; i++) lb[i] <= pb[i];
+				blk <= wb_adr[31:4];
 				if (wb_cyc && wb_stb) begin
 					// Registered with target acceptance, ahead of its first ACK.
 					// A wrap-4 fill cannot cross a decode boundary. RAM and
@@ -640,7 +649,6 @@ module upp_bus #(
 								end
 							end else if (is_sdr && wb_we) begin
 								if (sdr_free) begin
-									blk    <= wb_adr[31:4];
 									blk_oc <= tgt == T_ONCHIP;
 									sdr_we <= 1'b1;
 									sdr_addr <= sdr_word(wb_adr, tgt == T_ONCHIP);
@@ -657,13 +665,11 @@ module upp_bus #(
 								end
 							end else if (is_sdr) begin
 								if (rd_go) begin
-									blk      <= wb_adr[31:4];
 									blk_oc   <= tgt == T_ONCHIP;
 									sdr_we   <= 1'b0;
 									state    <= S_SDR_RD;
 									if (pb_hit) begin
 										// the read-ahead line is this fill
-										for (int i = 0; i < 4; i++) lb[i] <= pb[i];
 										lb_v <= 4'b1111;
 									end else begin
 										lb_v     <= 4'b0000;

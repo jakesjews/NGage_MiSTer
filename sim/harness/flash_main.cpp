@@ -619,11 +619,22 @@ void test_chip_erase(Bench &b) {
 	b.unlock(); b.wr(0x555, 0x80); b.unlock(); b.wr(0x555, 0x10);
 	uint16_t s1 = b.rd(0), s2 = b.rd(0);
 	CHECK((s1 ^ s2) & 0x40, "chip erase status");
+	// The list of sectors to erase is a snapshot. Change the lock
+	// on the last two sectors while the chip erase is suspended.
+	uint32_t neighbour = sector_base(b.aw, locked - 1);
+	b.wr(0x123, 0xB0);
+	b.ticks(20);
+	CHECK(!b.t->busy, "chip erase suspended");
+	b.wr(0, 0x60); b.wr(lb, 0x60); b.wr(lb + 0x42, 0x60);
+	b.wr(0, 0x60); b.wr(neighbour, 0x60); b.wr(neighbour, 0x60);
+	b.wr(0, 0x30);
 	uint64_t t = b.wait_done(0);
 	int bad = 0;
 	for (uint32_t a = 0; a < lb; a++) if (b.mem[a] != 0xFFFF && bad++ < 3) sim::fail("chip erase left %06x = %04x", a, b.mem[a]);
 	check_range(b, lb, 4096, false, "locked sector in a chip erase");
 	CHECK(t >= (uint64_t)SECTOR_ERASE_CLKS * (sectors(b.aw) - 1), "chip erase took %llu clocks", (unsigned long long)t);
+	CHECK_EQ(lock_status(b, lb), 0, "unlock survives the suspended erase");
+	CHECK_EQ(lock_status(b, neighbour), 1, "lock survives the suspended erase");
 	printf("chip erase: %llu clocks for %d sectors\n", (unsigned long long)t, sectors(b.aw));
 }
 

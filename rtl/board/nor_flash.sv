@@ -172,24 +172,6 @@ module nor_flash #(
 		end
 	endfunction
 
-	// v[sector_of(a)], with the main and the small sectors looked up side by
-	// side (no sector number on the way)
-	function automatic logic bit_at(input logic [NSECT-1:0] v, input logic [AW-1:0] a);
-		logic [NMAIN:0] vm;
-		logic [7:0]     vs;
-		if (TOP_BOOT) begin
-			vm = {1'b0, v[NMAIN-1:0]};
-			vs = v[NMAIN +: 8];
-			if (c_mid_sectors && a[AW-1:15] == C_MID_BLOCK)
-				return v[SW'(TOP_END) + SW'(a[14:13])];
-			return (&a[AW-1:15]) ? vs[{a[14:13], a[12] && !nem4}] : vm[a[AW-1:15]];
-		end else begin
-			vm = {v[TOP_END-1:8], 1'b0};
-			vs = v[7:0];
-			return (a[AW-1:15] == '0) ? vs[a[14:12]] : vm[a[AW-1:15]];
-		end
-	endfunction
-
 	function automatic logic is_small(input logic [SW-1:0] s);
 		return TOP_BOOT ? (s >= NMAIN_S) : (s < EIGHT_S);
 	endfunction
@@ -347,17 +329,48 @@ module nor_flash #(
 	// erase engine
 	logic [1:0]        e_state;
 	logic              e_fast;                // blank erase owes one busy read
-	logic [NSECT-1:0]  sel;
-	logic [NSECT-1:0]  lock;
-	// A sector's erase selection or lock bit is set a clock after the command
-	// that names it, from a registered sector number: the decode of bus_addr
-	// into NSECT bits stays off the bus path (it was the core's worst path).
-	// The erase engine looks at sel only after the erase window, and the next
-	// bus access comes clocks later, so the delay shows nowhere.
-	logic              sec_set_q, lock_set_q, lock_v_q;
-	logic [SW-1:0]     sec_q;
+	// Keep sector locks and erase selections in rows of 16. A validity
+	// bit per row resets the map without clearing the RAM. A command
+	// reads a whole row beside its address, then changes one bit on
+	// the existing delayed sector-write edge.
+	localparam int RW = SW - 4;
+	localparam int ROWS = 1 << RW;
+	typedef logic [15:0] row_t;
+	(* ramstyle = "MLAB" *) row_t locked_row [ROWS];
+	(* ramstyle = "MLAB" *) row_t selected_row [ROWS];
+	logic [ROWS-1:0] lock_valid, sel_valid;
+	logic chip_erase;
+	logic sec_set_q, lock_set_q, lock_v_q;
+	logic [SW-1:0] sec_q;
+	row_t old_lock, old_sel;
+	wire [RW-1:0] wr_row = sec_q[SW-1:4];
+	wire [15:0] bit_mask = 16'b1 << sec_q[3:0];
+
+	// Chip erase selects every unlocked sector in the active map.
+	// A lock change during suspend must preserve that snapshot. In
+	// this mode the stored selection bit records whether the lock
+	// has changed since the erase started.
+	function automatic logic selected(input logic [SW-1:0] sec,
+	                                  input logic locked, marked);
+		if (!chip_erase) return marked;
+		if (upper_half_only && sec < UPPER_FIRST) return 1'b0;
+		if (sec >= SW'(TOP_END)) return c_mid_sectors && !(locked ^ marked);
+		if (c_mid_sectors && sec == SW'(C_MID_BLOCK)) return 1'b0;
+		if (nem4 && is_small(sec) && sec[0] != NMAIN_S[0]) return 1'b0;
+		return !(locked ^ marked);
+	endfunction
+
+	function automatic row_t locks(input logic [RW-1:0] r);
+		return lock_valid[r] ? locked_row[r] : {16{LOCKED_AT_RESET}};
+	endfunction
+	function automatic row_t marks(input logic [RW-1:0] r);
+		return sel_valid[r] ? selected_row[r] : '0;
+	endfunction
 	logic [NBANKS-1:0] bank_sel;
 	logic [SW-1:0]     e_sector;
+	wire [15:0] scan_lock = locks(e_sector[SW-1:4]);
+	wire [15:0] scan_sel = marks(e_sector[SW-1:4]);
+	wire scan_selected = selected(e_sector, scan_lock[e_sector[3:0]], scan_sel[e_sector[3:0]]);
 	logic [1:0]        e_step;
 	logic [AW-1:0]     e_ptr;
 	logic [15:0]       e_left;
@@ -407,15 +420,17 @@ module nor_flash #(
 	wire                  rq_pend = bus_req && !bus_ack && !b_wait && !bus_lreq && !l_active && !p_fast;
 	wire                  rq_fast = alive && !bus_we && mode == M_READ && p_state == P_IDLE && e_state == E_IDLE;
 	logic                 d_v = 1'b0;         // rq_pend's second clock: decide it
-	logic                 d_we, d_sel, d_lock;
+	logic                 d_we;
+	row_t                 d_locks, d_marks;
+	wire [SW-1:0]         bus_sec = sector_of(bus_addr);
 	logic [AW-1:0]        d_addr;
 	logic [15:0]          d_wdata;
 	logic [SW-1:0]        d_sec;
 
 	wire [BANKS_LOG2-1:0] rq_bank = bank_of(d_addr);
 	wire [SW-1:0]         rq_sec  = d_sec;
-	wire                  rq_sel  = d_sel;
-	wire                  rq_lock = d_lock;
+	wire                  rq_lock = d_locks[d_sec[3:0]];
+	wire                  rq_sel  = selected(d_sec, rq_lock, d_marks[d_sec[3:0]]);
 	wire                  rq_blank = c_blank && d_addr[AW-1];
 	wire                  rq_ul1  = d_addr[10:0] == 11'h555 || (nem4 && d_addr[9:0] == 10'h155);
 	wire                  rq_ul2  = d_addr[10:0] == 11'h2AA || (nem4 && d_addr[9:0] == 10'h2AA);
@@ -449,11 +464,8 @@ module nor_flash #(
 	endtask
 
 	task automatic start_chip_erase();
-		for (int i = 0; i < NSECT; i++)
-			sel[i] <= !lock[i] && (!upper_half_only || i >= int'(UPPER_FIRST)) &&
-			          (i >= TOP_END ? c_mid_sectors :
-			           (!c_mid_sectors || i != int'(C_MID_BLOCK)) &&
-			           (!nem4 || !is_small(SW'(i)) || ((i - NMAIN) % 2 == 0)));
+		chip_erase <= 1'b1;
+		sel_valid <= '0;
 		bank_sel <= '1;
 		e_state  <= E_RUN;
 		e_sector <= upper_half_only ? UPPER_FIRST : '0;
@@ -464,7 +476,7 @@ module nor_flash #(
 	task automatic start_sector_erase(input logic pmm_command);
 		// Known blank C: skips the timer, array writes and suspend/resume,
 		// but must expose busy once, with the erase window already closed.
-		sec_set_q         <= 1'b1;        // sel[rq_sec], unless locked, next clock
+		sec_set_q         <= 1'b1;        // mark the sector unless locked
 		sec_q             <= rq_sec;
 		bank_sel[rq_bank] <= 1'b1;
 		e_state           <= rq_blank || pmm_command ? E_RUN : E_WINDOW;
@@ -478,8 +490,20 @@ module nor_flash #(
 	task automatic sector_bits();
 		sec_set_q  <= 1'b0;
 		lock_set_q <= 1'b0;
-		if (sec_set_q && !lock[sec_q]) sel[sec_q] <= 1'b1;
-		if (lock_set_q) lock[sec_q] <= lock_v_q;
+		old_lock <= d_locks;
+		old_sel  <= d_marks;
+		if (sec_set_q) begin
+			selected_row[wr_row] <= old_sel | (bit_mask & ~old_lock);
+			sel_valid[wr_row] <= 1'b1;
+		end
+		if (lock_set_q) begin
+			locked_row[wr_row] <= (old_lock & ~bit_mask) | ({16{lock_v_q}} & bit_mask);
+			lock_valid[wr_row] <= 1'b1;
+			if (chip_erase) begin
+				selected_row[wr_row] <= old_sel ^ (bit_mask & (old_lock ^ {16{lock_v_q}}));
+				sel_valid[wr_row] <= 1'b1;
+			end
+		end
 	endtask
 
 	task automatic bus_write();
@@ -502,7 +526,8 @@ module nor_flash #(
 			end else begin
 				// anything else ends the window and the erase with it
 				e_state  <= E_IDLE;
-				sel      <= '0;
+				sel_valid  <= '0;
+				chip_erase <= 1'b0;
 				bank_sel <= '0;
 				cseq     <= C_IDLE;
 			end
@@ -619,9 +644,9 @@ module nor_flash #(
 		d_we    <= bus_we;
 		d_addr  <= bus_addr;
 		d_wdata <= bus_wdata;
-		d_sec   <= sector_of(bus_addr);
-		d_sel   <= bit_at(sel, bus_addr);
-		d_lock  <= bit_at(lock, bus_addr);
+		d_sec   <= bus_sec;
+		d_locks <= locks(bus_sec[SW-1:4]);
+		d_marks <= marks(bus_sec[SW-1:4]);
 		if (rq_pend && !d_v && rq_fast) begin
 			b_wait <= 1'b1;
 			b_addr <= bus_addr;
@@ -652,7 +677,8 @@ module nor_flash #(
 					fast_toggle <= ~fast_toggle;
 					e_fast   <= 1'b0;
 					e_state  <= E_IDLE;
-					sel      <= '0;
+					sel_valid  <= '0;
+					chip_erase <= 1'b0;
 					bank_sel <= '0;
 				end else begin
 					bus_rdata <= status(1'b0, tog6, 1'b0, e_state == E_RUN, rq_sel ? tog2 : 1'b1);
@@ -698,9 +724,10 @@ module nor_flash #(
 					S_FIND: begin
 						if (e_sector == NSECT_S) begin
 							e_state  <= E_IDLE;
-							sel      <= '0;
+							sel_valid  <= '0;
+							chip_erase <= 1'b0;
 							bank_sel <= '0;
-						end else if (sel[e_sector]) begin
+						end else if (scan_selected) begin
 							e_ptr   <= sector_base(e_sector);
 							e_left  <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
 							e_timer <= 32'(SECTOR_ERASE_CLKS);
@@ -793,9 +820,10 @@ module nor_flash #(
 			e_state  <= E_IDLE;
 			e_fast   <= 1'b0;
 			fast_toggle <= 1'b0;
-			sel      <= '0;
+			sel_valid  <= '0;
+			chip_erase <= 1'b0;
 			bank_sel <= '0;
-			lock     <= {NSECT{LOCKED_AT_RESET}};
+			lock_valid <= '0;
 			sec_set_q  <= 1'b0;
 			lock_set_q <= 1'b0;
 			b_wait   <= 1'b0;
