@@ -415,11 +415,9 @@ begin
                 state_ff <= SELECT_CCH;
                 o_wb_stb <= 1'd0;
                 o_wb_cyc <= 1'd0;
-                o_wb_adr <= 'x;
                 o_wb_cti <= CTI_EOB;
                 o_wb_bte <= 2'b00;
                 o_wb_sel <= 'x;
-                o_wb_dat <= 'x;
                 o_wb_wen <= 'x;
         end
         else
@@ -427,14 +425,46 @@ begin
                 state_ff <= state_nxt;
                 o_wb_stb <= o_wb_stb_nxt;
                 o_wb_cyc <= o_wb_cyc_nxt;
-                o_wb_adr <= o_wb_adr_nxt;
                 o_wb_cti <= o_wb_cti_nxt;
                 o_wb_bte <= o_wb_bte_nxt;
                 o_wb_sel <= o_wb_sel_nxt;
-                o_wb_dat <= o_wb_dat_nxt;
                 o_wb_wen <= o_wb_wen_nxt;
         end
 end
+
+// Capture the addresses and write words alongside the grant. The
+// external arbiter takes its request from these registers, so the
+// acknowledge can change the owner without selecting a 32-bit payload
+// before the edge. Keep the unregistered ports for the cache benches.
+(* dont_retime *) logic [31:0] manager_data [2:0];
+(* dont_retime *) logic [31:0] manager_address [2:0];
+always_ff @(posedge i_clk)
+        for (int m=0; m<3; m++) begin
+                manager_address[m] <= wb_adr[m];
+                manager_data[m] <= wb_dat[m];
+        end
+always_comb begin
+        o_wb_adr = 0;
+        o_wb_dat = 0;
+        for (int m=0; m<3; m++) begin
+                o_wb_adr |= manager_address[m] & {32{state_ff[m]}};
+                o_wb_dat |= manager_data[m] & {32{state_ff[m]}};
+        end
+end
+// synthesis translate_off
+logic [31:0] expected_address, expected_data;
+always @(posedge i_clk) begin
+        expected_address <= o_wb_adr_nxt;
+        expected_data <= o_wb_dat_nxt;
+        if (!i_reset && o_wb_stb) begin
+                assert ($onehot(state_ff) && o_wb_adr == expected_address)
+                        else $fatal(1,"Address and bus grant disagree");
+                if (o_wb_wen)
+                        assert (o_wb_dat == expected_data)
+                                else $fatal(1,"Write data and bus grant disagree");
+        end
+end
+// synthesis translate_on
 
 // Next state logic.
 always_comb

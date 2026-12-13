@@ -5856,7 +5856,6 @@ module arm925t_dcache (
 			state_ff <= SELECT_CCH;
 			o_wb_stb <= 1'd0;
 			o_wb_cyc <= 1'd0;
-			o_wb_adr <= 1'sbx;
 			o_wb_cti <= CTI_EOB;
 			o_wb_bte <= 2'b00;
 			o_wb_sel <= 1'sbx;
@@ -5866,33 +5865,44 @@ module arm925t_dcache (
 			state_ff <= state_nxt;
 			o_wb_stb <= o_wb_stb_nxt;
 			o_wb_cyc <= o_wb_cyc_nxt;
-			o_wb_adr <= o_wb_adr_nxt;
 			o_wb_cti <= o_wb_cti_nxt;
 			o_wb_bte <= o_wb_bte_nxt;
 			o_wb_sel <= o_wb_sel_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
 	(* dont_retime *) reg [31:0] manager_data [3:0];
+	(* dont_retime *) reg [31:0] manager_address [3:0];
 	always @(posedge i_clk) begin : sv2v_autoblock_5
 		reg signed [31:0] m;
 		for (m = 0; m < 4; m = m + 1)
-			manager_data[m] <= wb_dat[m];
+			begin
+				manager_address[m] <= wb_adr[m];
+				manager_data[m] <= wb_dat[m];
+			end
 	end
 	always @(*) begin
 		if (_sv2v_0)
 			;
+		o_wb_adr = 0;
 		o_wb_dat = 0;
 		begin : sv2v_autoblock_6
 			reg signed [31:0] m;
 			for (m = 0; m < 4; m = m + 1)
-				o_wb_dat = o_wb_dat | (manager_data[m] & {32 {state_ff[m]}});
+				begin
+					o_wb_adr = o_wb_adr | (manager_address[m] & {32 {state_ff[m]}});
+					o_wb_dat = o_wb_dat | (manager_data[m] & {32 {state_ff[m]}});
+				end
 		end
 	end
+	reg [31:0] expected_address;
 	reg [31:0] expected_data;
 	always @(posedge i_clk) begin
+		expected_address <= o_wb_adr_nxt;
 		expected_data <= o_wb_dat_nxt;
-		if ((!i_reset && o_wb_stb) && o_wb_wen)
-			;
+		if (!i_reset && o_wb_stb) begin
+			if (o_wb_wen)
+				;
+		end
 	end
 	always @(*) begin
 		if (_sv2v_0)
@@ -10501,24 +10511,54 @@ module arm925t_icache (
 			state_ff <= SELECT_CCH;
 			o_wb_stb <= 1'd0;
 			o_wb_cyc <= 1'd0;
-			o_wb_adr <= 1'sbx;
 			o_wb_cti <= CTI_EOB;
 			o_wb_bte <= 2'b00;
 			o_wb_sel <= 1'sbx;
-			o_wb_dat <= 1'sbx;
 			o_wb_wen <= 1'sbx;
 		end
 		else begin
 			state_ff <= state_nxt;
 			o_wb_stb <= o_wb_stb_nxt;
 			o_wb_cyc <= o_wb_cyc_nxt;
-			o_wb_adr <= o_wb_adr_nxt;
 			o_wb_cti <= o_wb_cti_nxt;
 			o_wb_bte <= o_wb_bte_nxt;
 			o_wb_sel <= o_wb_sel_nxt;
-			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	(* dont_retime *) reg [31:0] manager_data [2:0];
+	(* dont_retime *) reg [31:0] manager_address [2:0];
+	always @(posedge i_clk) begin : sv2v_autoblock_1
+		reg signed [31:0] m;
+		for (m = 0; m < 3; m = m + 1)
+			begin
+				manager_address[m] <= wb_adr[m];
+				manager_data[m] <= wb_dat[m];
+			end
+	end
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		o_wb_adr = 0;
+		o_wb_dat = 0;
+		begin : sv2v_autoblock_2
+			reg signed [31:0] m;
+			for (m = 0; m < 3; m = m + 1)
+				begin
+					o_wb_adr = o_wb_adr | (manager_address[m] & {32 {state_ff[m]}});
+					o_wb_dat = o_wb_dat | (manager_data[m] & {32 {state_ff[m]}});
+				end
+		end
+	end
+	reg [31:0] expected_address;
+	reg [31:0] expected_data;
+	always @(posedge i_clk) begin
+		expected_address <= o_wb_adr_nxt;
+		expected_data <= o_wb_dat_nxt;
+		if (!i_reset && o_wb_stb) begin
+			if (o_wb_wen)
+				;
+		end
+	end
 	always @(*) begin
 		if (_sv2v_0)
 			;
