@@ -90,7 +90,7 @@ test_main:
 .Lbase:
 	@ A load in W supplies a new address in S. The older load can
 	@ still miss or block. The dependent operation must wait in A
-	@ for the same address in the ALU and cache address registers.
+	@ for the correct base for both write-back and memory.
 	@ Each pointer occupies a fresh line, then runs warm as well.
 	.macro BASEUSE gap
 	.rept 4
@@ -148,6 +148,81 @@ test_main:
 	mov	r5, #0x20000000
 	.irp n, 0, 1, 2, 3, 4, 5
 	BASEUSE	\n
+	.endr
+	CHECKPOINT
+	@ Exercise a base and an unshifted offset from two different
+	@ producers, on fresh lines and on hits. A failing conditional
+	@ write must leave the older load visible. Pre-indexed stores
+	@ change the base, post-indexed loads use its old value.
+	.macro ADDRESS gap
+	mov	r1, #4
+	str	r8, [r5]
+	str	r1, [r5, #4]
+	str	r1, [r5, #16]
+	str	r1, [r5, #32]
+	str	r1, [r5, #48]
+	mov	r10, #2
+.Laddress\@:
+	mov	r0, #0
+	mov	r1, #0
+	ldmia	r9, {r0,r1}
+	.rept	\gap
+	nop
+	.endr
+	ldr	r2, [r0, r1]!
+	sub	r3, r0, r8
+	CHECK	r2, 0x72
+	CHECK	r3, 4
+
+	mov	r2, #0x39
+	mov	r1, #0
+	ldr	r1, [r9, #16]
+	.rept	\gap
+	nop
+	.endr
+	strh	r2, [r0, -r1]!
+	sub	r3, r0, r8
+	ldrh	r6, [r8]
+	CHECK	r3, 0
+	CHECK	r6, 0x39
+
+	mov	r1, #0
+	cmp	r1, #0
+	ldr	r1, [r9, #32]
+	movne	r1, #8
+	.rept	\gap
+	nop
+	.endr
+	ldr	r2, [r0], r1
+	sub	r3, r0, r8
+	CHECK	r2, 0x39
+	CHECK	r3, 4
+
+	mov	r2, #0x41
+	mov	r1, #0
+	ldr	r1, [r9, #48]
+	.rept	\gap
+	nop
+	.endr
+	str	r2, [r0, -r1]
+	ldr	r3, [r8]
+	CHECK	r3, 0x41
+
+	@ RRX is the special case of ROR #0. It still consumes Rm in S.
+	cmp	r3, #0x42
+	mov	r1, #8
+	ldr	r2, [r8, r1, rrx]
+	CHECK	r2, 0x72
+	subs	r10, r10, #1
+	bne	.Laddress\@
+	add	r9, r9, #64
+	add	r5, r5, #64
+	b	.Lnextaddr\@
+	.ltorg
+.Lnextaddr\@:
+	.endm
+	.irp n, 0, 1, 2, 3, 4, 5
+	ADDRESS	\n
 	.endr
 	CHECKPOINT
 	@ The faulting instruction must leave its base and destination
