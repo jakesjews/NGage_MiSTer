@@ -89,7 +89,7 @@ output  logic [5:0]     o_lock_tag,
 input logic [5:0] i_lock_owner_hold, i_lock_owner_advance,
 input logic i_lock_owner_move,
 output  logic           o_lock_any, o_lock_owner,
-output  logic           o_lock_return,   // ARM925T: arm925t_dcache_fsm
+output  logic           o_lock_return, o_returning,   // ARM925T: arm925t_dcache_fsm
 output  logic           o_ack_fast,      // ARM925T: arm925t_dcache_fsm
 output  logic           o_err_fast,      // ARM925T: arm925t_dcache_fsm
 output  logic           o_fill_busy_nxt, // ARM925T: arm925t_dcache_fsm
@@ -308,6 +308,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .o_lock_any             (o_lock_any),
         .o_lock_owner           (o_lock_owner),
         .o_lock_return          (o_lock_return),
+        .o_returning            (o_returning),
         .o_ack_fast             (o_ack_fast),
         .o_err_fast             (o_err_fast),
         .o_fill_busy_nxt        (o_fill_busy_nxt),

@@ -50,8 +50,8 @@ always @* begin
         assert (retain_lock == waiting);
         assert (!lock_set_nxt || !retain_lock);
         assert (!critical_take || retain_lock);
-        assert (!returning || o_lock_any);
-        assert (o_reg_idx == (returning ? bitmap : 0));
+        assert (!o_returning || o_lock_any);
+        assert (o_reg_idx == (o_returning ? bitmap : 0));
         assert (bitmap == (o_lock_any ? 64'd1 << o_lock_tag : 64'd0));
         assert (o_lock_any == (|bitmap));
         assert (o_lock_owner == bitmap[owner]);

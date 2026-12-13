@@ -197,6 +197,7 @@ input   logic [31:0]                     i_dc_reg_dat, // Register data.
 input   logic [5:0]                      i_dc_lock_tag, // Background load destination.
 input   logic                            i_dc_lock_any, i_dc_lock_owner,
 input   logic                            i_dc_lock_return,       // RETURN_READY_FF
+input   logic                            i_dc_returning,         // critical beat returned
 output logic [5:0] o_dc_lock_owner_hold, o_dc_lock_owner_advance,
 output logic o_dc_lock_owner_move,
 output  logic [5:0]                      o_dc_reg_idx_bin, // Binary index.
@@ -416,7 +417,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_dc_lock_owner_hold=w.dest[0];
     assign o_dc_lock_owner_advance=m.dest[0];
     assign o_dc_lock_owner_move=(memory_state==RUN&&done)||memory_state==RELOAD1||quick_reload;
-    wire w_return=(|i_dc_reg_idx)&&w.dest[0]==i_dc_lock_tag;
+    wire w_return=i_dc_returning&&w.dest[0]==i_dc_lock_tag;
     wire scalar_replay=1'b0; // Retain consumers; scalar completion never flushes independent work.
     (* dont_retime *) logic [31:0] return_data;
     logic return_next_valid,return_ready;
@@ -1150,7 +1151,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_pending(d_pending),.i_admit(backend_ready),.i_load_wait(d_load_wait),
         .i_load_owner({w.load_writer,m.load_writer}),.i_next_load_owner(forward_load),
         .i_load_hit(w_hit_candidate&&i_data_short_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
-        .i_return_select(i_dc_reg_idx),.i_return_data(operand_return_data),
+        .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),
         .i_return_next_tag(w.dest[0]),
         .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_advance_tag(advance_tag),.i_next_advance(forward_advance),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),

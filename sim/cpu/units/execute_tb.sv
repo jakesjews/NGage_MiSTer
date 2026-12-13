@@ -12,9 +12,11 @@ module execute_tb;
     logic [63:0] normal_return_select;
     logic [31:0] normal_return_data;
     logic [3:0] normal_s_match;
-    logic [5:0] normal_return_tag;
+    logic [5:0] normal_return_tag, fill_tag;
     always_comb begin
         normal_return_tag=0;
+        fill_tag=0;
+        for(int n=0;n<64;n++)if(i_return_select[1][n])fill_tag=6'(n);
         for(int n=0;n<64;n++)if(i_return_select[0][n])normal_return_tag=6'(n);
         for(int src=0;src<4;src++)normal_s_match[src]=normal_return_select[i_tag[src]];
     end
@@ -243,7 +245,7 @@ module execute_tb;
             end
         end
     end
-    arm925t_execute dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_advance_tag('0),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_drop_w(1'b0),.i_advance_a_tag('0),.i_advance_skid_tag('0),.i_advance_skid(1'b0),.i_w_load_data(real_value[1][0]),.i_w_alu_data(real_value[1][0]),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_next_load_owner(i_next_load_owner),.i_load_hit(i_load_hit),.i_return_select(i_return_select[1]),.i_return_data({i_return_data[1],normal_return_data}),
+    arm925t_execute dut(.i_flags_refresh(1'b0),.o_serial_continue(unused_serial_continue),.i_advance_tag('0),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_drop_w(1'b0),.i_advance_a_tag('0),.i_advance_skid_tag('0),.i_advance_skid(1'b0),.i_w_load_data(real_value[1][0]),.i_w_alu_data(real_value[1][0]),.i_pending(i_pending),.i_load_owner(i_load_owner),.i_next_load_owner(i_next_load_owner),.i_load_hit(i_load_hit),.i_fill_valid(|i_return_select[1]),.i_fill_tag(fill_tag),.i_return_data({i_return_data[1],normal_return_data}),
         .i_return_next_tag(normal_return_tag),
         .i_return_ready(|normal_return_select),.i_return_s_match(normal_s_match),.i_load_wait(1'b0),.i_ready(ready_m),.i_mw_tag(real_tag),.i_mw_value(real_value),.i_mw_valid(real_write),
 .o_valid(raw_o_valid),.o_pc(raw_o_pc),.o_instruction(raw_o_instruction),.o_cpsr(raw_o_cpsr),.o_cpsr_next(raw_o_cpsr_next),.o_kind(raw_o_kind),.o_thumb(raw_o_thumb),.o_fault(raw_o_fault),.o_first(raw_o_first),.o_last(raw_o_last),.o_condition_pass(raw_o_condition_pass),.o_dest(raw_o_dest),.o_result(raw_o_result),.o_write(raw_o_write),.o_write_flags(raw_o_write_flags),.o_pc_write(raw_o_pc_write),.o_memory(raw_o_memory),.o_store(raw_o_store),.o_address(raw_o_address),.o_store_data(raw_o_store_data),.o_psr_source(raw_o_psr_source),.o_saved_psr(raw_o_saved_psr),.o_original_base(raw_o_original_base),.o_next_pc(raw_o_next_pc),.o_prediction_target(raw_o_prediction_target),.o_spsr_tag(raw_o_spsr_tag),.o_predicted(raw_o_predicted),.*);

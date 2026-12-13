@@ -49,7 +49,8 @@ module arm925t_execute  (
     // line, not the fill-end clock). i_self_dep: the S record writes a
     // register it reads; only such a writer needs the accepted hit.
     input logic i_load_trust,i_self_dep,
-    input logic [63:0] i_return_select, // Registered background port C.
+    input logic i_fill_valid, // Registered background port C.
+    input logic [5:0] i_fill_tag,
     input logic i_return_ready,
     input logic [5:0] i_return_next_tag,
     input logic [3:0] i_return_s_match,
@@ -195,8 +196,8 @@ module arm925t_execute  (
                 (accept?i_tag[src]:a.tag[src]);
     end
     always_comb for(int src=0;src<4;src++) begin
-        s_return_match[src]={i_return_select[{26'd0,i_tag[src]}],i_return_ready&&i_return_s_match[src]};
-        a_return_match[src]={i_return_select[{26'd0,a.tag[src]}],i_return_ready&&return_a_match[src]};
+        s_return_match[src]={i_fill_valid&&i_tag[src]==i_fill_tag,i_return_ready&&i_return_s_match[src]};
+        a_return_match[src]={i_fill_valid&&a.tag[src]==i_fill_tag,i_return_ready&&return_a_match[src]};
     end
 
     // Identify the winning producer before the short response arrives.

@@ -1538,6 +1538,7 @@ module arm925t_core (
 	i_dc_lock_any,
 	i_dc_lock_owner,
 	i_dc_lock_return,
+	i_dc_returning,
 	o_dc_lock_owner_hold,
 	o_dc_lock_owner_advance,
 	o_dc_lock_owner_move,
@@ -1660,6 +1661,7 @@ module arm925t_core (
 	input wire i_dc_lock_any;
 	input wire i_dc_lock_owner;
 	input wire i_dc_lock_return;
+	input wire i_dc_returning;
 	output wire [5:0] o_dc_lock_owner_hold;
 	output wire [5:0] o_dc_lock_owner_advance;
 	output wire o_dc_lock_owner_move;
@@ -1852,7 +1854,7 @@ module arm925t_core (
 	wire resume_pair = (memory_state == 4'd1) || (memory_state == 4'd6);
 	wire quick_reload = ((resume_pair && done) && !(m[541] && m[535])) && !(skid[541] && skid[535]);
 	assign o_dc_lock_owner_move = (((memory_state == 4'd0) && done) || (memory_state == 4'd3)) || quick_reload;
-	wire w_return = |i_dc_reg_idx && (w[92+:6] == i_dc_lock_tag);
+	wire w_return = i_dc_returning && (w[92+:6] == i_dc_lock_tag);
 	wire scalar_replay = 1'b0;
 	(* dont_retime *) reg [31:0] return_data;
 	wire return_next_valid;
@@ -2674,7 +2676,8 @@ module arm925t_core (
 		.i_load_hit(w_hit_candidate && i_data_short_hit),
 		.i_load_trust(i_data_short_trust),
 		.i_self_dep(d_self_dep),
-		.i_return_select(i_dc_reg_idx),
+		.i_fill_valid(i_dc_returning),
+		.i_fill_tag(i_dc_lock_tag),
 		.i_return_data(operand_return_data),
 		.i_return_next_tag(w[92+:6]),
 		.i_return_ready(return_ready),
@@ -3830,6 +3833,7 @@ module arm925t_dcache_fsm (
 	o_lock_any,
 	o_lock_owner,
 	o_lock_return,
+	o_returning,
 	o_ack_fast,
 	o_err_fast,
 	o_fill_busy_nxt,
@@ -3938,6 +3942,7 @@ module arm925t_dcache_fsm (
 	(* dont_retime *) output reg o_lock_any;
 	(* dont_retime *) output reg o_lock_owner;
 	(* dont_retime *) output reg o_lock_return;
+	(* dont_retime *) output reg o_returning;
 	output wire o_ack_fast;
 	output wire o_err_fast;
 	output wire o_fill_busy_nxt;
@@ -4406,8 +4411,7 @@ module arm925t_dcache_fsm (
 	assign o_wb_bte_nxt = (state_ff[FETCH_SINGLE] && (CACHE_LINE == 16) ? 2'b01 : 2'b00);
 	reg [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] way;
 	wire lock_set_nxt = ((((((state_ff[IDLE] && i_rd) && !i_align_fault) && !i_fault) && !i_busy) && i_cache_en) && i_cacheable) && !i_cache_hit;
-	(* dont_retime *) reg returning;
-	wire retain_lock = o_lock_any && !returning;
+	wire retain_lock = o_lock_any && !o_returning;
 	wire owner_held_locked = (retain_lock && (o_lock_tag == i_lock_owner_hold)) || (lock_set_nxt && (i_reg_idx_bin == i_lock_owner_hold));
 	wire owner_advance_locked = (retain_lock && (o_lock_tag == i_lock_owner_advance)) || (lock_set_nxt && (i_reg_idx_bin == i_lock_owner_advance));
 	reg [63:0] lock_reference;
@@ -4492,7 +4496,7 @@ module arm925t_dcache_fsm (
 			o_reg_idx <= 64'b0000000000000000000000000000000000000000000000000000000000000000;
 		else
 			o_reg_idx <= (critical_take ? 64'd1 << o_lock_tag : 64'd0);
-		returning <= !i_reset && critical_take;
+		o_returning <= !i_reset && critical_take;
 		if (critical_take)
 			reg_dat_ff <= ld_transform(i_wb_dat, ldfmt);
 	end
@@ -4998,6 +5002,7 @@ module arm925t_dcache (
 	o_lock_any,
 	o_lock_owner,
 	o_lock_return,
+	o_returning,
 	o_ack_fast,
 	o_err_fast,
 	o_fill_busy_nxt,
@@ -5093,6 +5098,7 @@ module arm925t_dcache (
 	output wire o_lock_any;
 	output wire o_lock_owner;
 	output wire o_lock_return;
+	output wire o_returning;
 	output wire o_ack_fast;
 	output wire o_err_fast;
 	output wire o_fill_busy_nxt;
@@ -5493,6 +5499,7 @@ module arm925t_dcache (
 		.o_lock_any(o_lock_any),
 		.o_lock_owner(o_lock_owner),
 		.o_lock_return(o_lock_return),
+		.o_returning(o_returning),
 		.o_ack_fast(o_ack_fast),
 		.o_err_fast(o_err_fast),
 		.o_fill_busy_nxt(o_fill_busy_nxt),
@@ -7177,7 +7184,8 @@ module arm925t_execute (
 	i_load_hit,
 	i_load_trust,
 	i_self_dep,
-	i_return_select,
+	i_fill_valid,
+	i_fill_tag,
 	i_return_ready,
 	i_return_next_tag,
 	i_return_s_match,
@@ -7308,7 +7316,8 @@ module arm925t_execute (
 	input wire i_load_hit;
 	input wire i_load_trust;
 	input wire i_self_dep;
-	input wire [63:0] i_return_select;
+	input wire i_fill_valid;
+	input wire [5:0] i_fill_tag;
 	input wire i_return_ready;
 	input wire [5:0] i_return_next_tag;
 	input wire [3:0] i_return_s_match;
@@ -7484,8 +7493,8 @@ module arm925t_execute (
 			;
 		for (src = 0; src < 4; src = src + 1)
 			begin
-				s_return_match[src * 2+:2] = {i_return_select[{26'd0, i_tag[src * 6+:6]}], i_return_ready && i_return_s_match[src]};
-				a_return_match[src * 2+:2] = {i_return_select[{26'd0, a[42 + (src * 6)+:6]}], i_return_ready && return_a_match[src]};
+				s_return_match[src * 2+:2] = {i_fill_valid && (i_tag[src * 6+:6] == i_fill_tag), i_return_ready && i_return_s_match[src]};
+				a_return_match[src * 2+:2] = {i_fill_valid && (a[42 + (src * 6)+:6] == i_fill_tag), i_return_ready && return_a_match[src]};
 			end
 	end
 	reg [3:0] s_block;
@@ -13955,6 +13964,7 @@ module arm925t_top (
 	wire dc_lock_any;
 	wire dc_lock_owner;
 	wire dc_lock_return;
+	wire dc_returning;
 	wire dc_ack_fast;
 	wire dc_err_fast;
 	wire data_fill_busy_nxt;
@@ -14101,6 +14111,7 @@ module arm925t_top (
 		.i_dc_lock_any(dc_lock_any),
 		.i_dc_lock_owner(dc_lock_owner),
 		.i_dc_lock_return(dc_lock_return),
+		.i_dc_returning(dc_returning),
 		.i_data_ack_fast(dc_ack_fast),
 		.i_data_err_fast(dc_err_fast),
 		.i_data_fill_busy_nxt(data_fill_busy_nxt),
@@ -14212,6 +14223,7 @@ module arm925t_top (
 		.o_lock_any(dc_lock_any),
 		.o_lock_owner(dc_lock_owner),
 		.o_lock_return(dc_lock_return),
+		.o_returning(dc_returning),
 		.o_ack_fast(dc_ack_fast),
 		.o_err_fast(dc_err_fast),
 		.o_fill_busy_nxt(data_fill_busy_nxt),

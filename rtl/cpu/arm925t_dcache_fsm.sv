@@ -69,6 +69,7 @@ input logic i_lock_owner_move,
 // ARM925T: register the next lock match for the old W owner. On the next clock, the
 // lock of the register W held on this one (the core's return_tag).
 (* dont_retime *) output logic     o_lock_return,
+(* dont_retime *) output logic     o_returning,
 // ARM925T: an acknowledge that is certain from registered predicates
 // alone (a cacheable IDLE access without fault, walk or alignment error,
 // hit or miss; a hit under a miss; or UNC_DONE, a registered state). It
@@ -275,8 +276,7 @@ logic  [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] way;       // ARM925T: the line's way
 // the victim must be cleaned first. Decode that before miss dispatch.
 wire lock_set_nxt = state_ff[IDLE] && i_rd && !i_align_fault && !i_fault &&
                     !i_busy && i_cache_en && i_cacheable && !i_cache_hit;
-(* dont_retime *) logic returning;
-wire retain_lock = o_lock_any && !returning;
+wire retain_lock = o_lock_any && !o_returning;
 wire owner_held_locked = (retain_lock && o_lock_tag == i_lock_owner_hold) ||
                          (lock_set_nxt && i_reg_idx_bin == i_lock_owner_hold);
 wire owner_advance_locked = (retain_lock && o_lock_tag == i_lock_owner_advance) ||
@@ -292,7 +292,7 @@ always_ff @(posedge i_clk) begin
                         else $fatal(1, "Cache fill destination changed before return");
                 assert (!lock_set_nxt || !retain_lock)
                         else $fatal(1, "Multiple cache fill owners");
-                assert (o_reg_idx == (returning ? lock_reference : 64'd0))
+                assert (o_reg_idx == (o_returning ? lock_reference : 64'd0))
                         else $fatal(1, "Background return did not match lock");
                 assert (!critical_take || o_lock_any)
                         else $fatal(1, "Cache returned a load without a destination");
@@ -405,7 +405,7 @@ begin
                 o_reg_idx <= 64'b0;
         else
                 o_reg_idx <= critical_take ? 64'd1 << o_lock_tag : 64'd0;
-        returning <= !i_reset && critical_take;
+        o_returning <= !i_reset && critical_take;
 
         if ( critical_take )
         begin
