@@ -1,17 +1,18 @@
+# Dependent S and A operands wait for the W load register.
 # Four repetitions plus the trailing marker, all accesses hitting.
 # nouse has an independent add, use adds the loaded value, copy stores it.
 # over adds and then overwrites the destination. dead loads twice in a row.
 # same reuses one destination and diff rotates through four.
-nouse_same 9
+nouse_same 12
 nouse_diff 9
-use_same 13
-use_diff 13
-copy_same 13
+use_same 17
+use_diff 17
+copy_same 17
 over_same 21
-dead_same 16
-thumb_nouse_same 9
+dead_same 23
+thumb_nouse_same 12
 thumb_nouse_diff 9
-thumb_use_same 13
-thumb_copy_same 13
+thumb_use_same 17
+thumb_copy_same 17
 thumb_over_same 21
-thumb_dead_same 16
+thumb_dead_same 23

@@ -13,11 +13,9 @@
 // the producer's hit, a newer producer or the return replaces it. The hit
 // and the trust then reach only the waits, not the 32-bit selects.
 // FAST_Z: the ALU's carry-free zero (arm925t_alu).
-// W_ROTATE: W's load word, the forward network's last-arriving input, has
-// a rotator of its own in S with the record's shift controls; the main
-// rotator's input excludes that lane, and the grant selects the finished
-// value. The operand multiplexer is no longer between the cache and the
-// shifter.
+// Registered load operands. When W supplies a shift input that
+// really needs rotation, S waits for its operand register. Only a
+// plain late Rm can accept the word on the W edge.
 // WRITES_PRE: S's planned writes are decode's registered destination mask
 // (i_writes, issued.writes) without the lanes a load or an SPSR write
 // fills later, by the kind alone, instead of being decoded again from the
@@ -32,8 +30,6 @@
 // MUL_FAST_Z: a flag-setting multiply's Z from the final adder's two inputs
 // without the carry ((x ^ y) == (x | y) << 1 is x + y == 0, as arm925t_alu's
 // FAST_Z), instead of a zero test of the 64-bit sum.
-// o_a_can_finish_nohit: A's finish as if W's short hit were absent (A's
-// late operands from W's load still wait), for the core's early locks.
 // LATE_HOLD_STATIC: A's held late matches take i_next_write_hold (the next
 // producers' writes with A's own record not entering M), the only case in
 // which they are used, so A's finish is not among their inputs.
@@ -121,7 +117,6 @@ module arm925t_execute  (
     output logic [1:0] o_record_pred_state,
     output logic [1:0] o_btb_state,o_btb_kind,
     output logic o_a_valid,o_a_can_finish,
-    output logic o_a_can_finish_nohit,   // A finishes without W's short hit (EARLY_NOHIT)
     output logic [1:0] o_s_write,
     output logic [1:0][5:0] o_a_dest,
     output logic [1:0] o_a_write,
@@ -258,9 +253,6 @@ module arm925t_execute  (
         shift_amount=prepared&&i_reg_shift?held_amount:i_shift_pre[13:6];
         shift_rot=prepared&&i_reg_shift?held_rot:i_shift_pre[5:1];
     end
-    // W_ROTATE: route the load word directly to its rotator, before the
-    // W load/ALU selection. W's ALU result joins the ordinary operand
-    // mux; the registered load-owner bit selects the finished rotation.
     // Keep the PC, PSR and immediate overrides off the M/W data
     // path. The instruction class and forwarding grants arrive
     // registered, so qualify each source before the OR tree.
@@ -280,18 +272,23 @@ module arm925t_execute  (
         ((i_pc_base + 32'd4) & {32{op1_pc && i_reg_shift}}) |
         ({flags,i_cpsr[27:8],interrupt_mask,i_cpsr[5:0]} & {32{op1_psr}}) |
         ({24'd0,i_instruction[7:0]} & {32{op1_imm}});
-    logic [31:0] shifted_main,shifted_w;
-    logic carry_main,preserve_main,rrx_main,carry_w,preserve_w,rrx_w;
+    logic [31:0] shifted_main;
+
     arm925t_rotate u_rotate(.i_value(shift_input_nw),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
         .i_register(shift_register),.i_carry(1'b0),.o_value(shifted_main),
-        .o_carry(carry_main),.o_preserve(preserve_main),.o_rrx(rrx_main));
-    arm925t_rotate u_rotate_w(.i_value(i_w_load_data),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
-        .i_register(shift_register),.i_carry(1'b0),.o_value(shifted_w),
-        .o_carry(carry_w),.o_preserve(preserve_w),.o_rrx(rrx_w));
-    assign shifted=w_take?shifted_w:shifted_main;
-    assign shift_carry=w_take?carry_w:carry_main;
-    assign carry_preserve=w_take?preserve_w:preserve_main;
-    assign rrx=w_take?rrx_w:rrx_main;
+        .o_carry(shift_carry),.o_preserve(carry_preserve),.o_rrx(rrx));
+    assign shifted=w_take?i_w_load_data:shifted_main;
+    // synthesis translate_off
+    logic [31:0] rotated_load;
+    logic load_carry,load_preserve,load_rrx;
+    arm925t_rotate check_rotate(.i_value(i_w_load_data),.i_amount(shift_amount),.i_type(shift_type),.i_rot(shift_rot),
+        .i_register(shift_register),.i_carry(1'b0),.o_value(rotated_load),
+        .o_carry(load_carry),.o_preserve(load_preserve),.o_rrx(load_rrx));
+    always @(posedge i_clk) if(!i_reset&&accept&&w_take)
+        assert (rotated_load==i_w_load_data && {load_carry,load_preserve,load_rrx}==
+                {shift_carry,carry_preserve,rrx})
+            else $fatal(1,"Forwarded W word needed a rotation");
+    // synthesis translate_on
     // Late data bypass: tag comparisons were captured at S/A, and are
     // refreshed each held edge. Only registered M/W words enter A.
     // FREE_SELECT: the selects no longer depend on the hit, so they are
@@ -311,7 +308,7 @@ module arm925t_execute  (
     always_comb begin
         late_own={a.store_data,a.special,a.right,a.left};
         for(int src=0;src<4;src++)
-            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_mw_value[1][0])|
+            late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_w_alu_data)|
                 ({32{a.take[src][1]}}&i_mw_value[1][1])|({32{a.take[src][2]}}&i_mw_value[0][0])|
                 ({32{a.take[src][3]}}&i_mw_value[0][1])|({32{a.take[src][5]}}&block_base);
     end
@@ -358,26 +355,21 @@ module arm925t_execute  (
     wire can_skip = a.short_skip && !i_predicted && !i_fault &&
         i_kind==DP && i_dest[0]!=15;
     wire annul = a_valid && condition_pass && can_skip;
-    // Resolve the whole S/A handoff for a hit and for a miss in
-    // parallel. S only needs its early operands. An empty A never
-    // constrains S, even if its unowned payload still names W.
+    // A cache response can only update an operand or its pending
+    // bit. S/A advance on registered availability, so the hit and
+    // permission signals never have to reach the pipeline enables.
     wire a_depends=a_valid&&(|a_w);
     wire s_depends=|(s_w&i_early);
     wire a_available=!(|a_block)&&!product_phase&&!mac_phase&&!i_flush&&!o_redirect;
-    wire possible=i_admit&&!i_load_wait&&!(|(s_block&i_early))&&
-                  (!a_valid||(a_available&&i_ready));
-    (* keep *) wire without_hit=possible&&!a_depends&&!s_depends;
-    (* keep *) wire with_hit=possible&&(i_load_trust||
-        (!(a_depends&&a.self_dep)&&!(s_depends&&i_self_dep)));
-    wire can_prepare=without_hit||(with_hit&&i_load_hit);
+    wire can_prepare=i_admit&&!i_load_wait&&!(|(s_block&i_early))&&
+        !a_depends&&!s_depends&&(!a_valid||(a_available&&i_ready));
     assign o_ready_payload=can_prepare&&!o_shift_wait;
     assign o_ready=o_ready_payload&&!i_flush&&!o_redirect;
     assign accept=i_valid&&o_ready;
-    assign o_valid=a_valid&&a_available&&(!a_depends||a_load_hit);
+    assign o_valid=a_valid&&a_available&&!a_depends;
     assign finish=o_valid&&i_ready;
     assign o_a_valid=a_valid;
     assign o_a_can_finish=finish;
-    assign o_a_can_finish_nohit=a_valid&&a_available&&!a_depends&&i_ready;
     wire [1:0] writes_lanes={i_kind==MULL||i_kind==MEM||i_kind==BLOCK,
         i_kind==DP||i_kind==MRS||i_kind==MUL||i_kind==MULL||i_kind==BR||i_kind==PREFIX||i_kind==SUFFIX};
     assign planned_writes=i_writes&writes_lanes;
@@ -550,7 +542,12 @@ module arm925t_execute  (
                 if(i_reg_shift)begin held_amount<=operand[2][7:0];held_rot<=shift_type==0?5'(-operand[2][4:0]):operand[2][4:0];end
             end
             if(a_valid)begin
-                a.left<=left_a;a.right<=right_a;a.store_data<=store_a;a.special<=special_a;
+                // Route a matching W load to the held operand only.
+                // The live ALU bypass from W carries ALU results.
+                a.left<=a.take[0][0]&&i_load_owner[1] ? i_w_load_data : left_a;
+                a.right<=a.take[1][0]&&i_load_owner[1] ? i_w_load_data : right_a;
+                a.special<=a.take[2][0]&&i_load_owner[1] ? i_w_load_data : special_a;
+                a.store_data<=a.take[3][0]&&i_load_owner[1] ? i_w_load_data : store_a;
                 a.pending<=a_wait;
                 for(int src=0;src<4;src++)for(int port=0;port<2;port++)
                     if(a_wait[src]&&!(|a.late[src])&&a_return_match[src][port])begin

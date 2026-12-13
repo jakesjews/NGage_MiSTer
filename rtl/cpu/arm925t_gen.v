@@ -1753,7 +1753,6 @@ module arm925t_core (
 	wire a_memory;
 	wire a_store;
 	wire [31:0] a_data_address;
-	wire a_a_can_finish_nohit;
 	wire [31:0] a_store_data;
 	wire [3:0] a_flags;
 	wire a_redirect;
@@ -1980,7 +1979,7 @@ module arm925t_core (
 	assign cpsr = o_dbg_wb_cpsr;
 	assign backend_ready = (memory_state == 4'd0) && !wb_flush;
 	assign early_tag = {a_a_dest, d_dest};
-	assign early_valid = {a_a_write & {2 {a_a_valid && !a_a_can_finish_nohit}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
+	assign early_valid = {a_a_write & {2 {a_a_valid && !a_a_can_finish}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
 	assign load_tag = {skid[92+:6], w[92+:6], m[92+:6], a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
 	assign load_valid = {skid[541] && skid[1], w[541] && w[1], m[541] && m[1], 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
 	assign load_speculate = {skid[0], w[0], m[0], 1'b0, ((a_kind == MEM) || ((a_kind == BLOCK) && a_last)) && (a_dest[0+:6] != 15), ((d_kind == MEM) || ((d_kind == BLOCK) && d_last)) && (d_dest[0+:6] != 15)};
@@ -2766,7 +2765,6 @@ module arm925t_core (
 		.o_btb_kind(a_btb_kind),
 		.o_a_valid(a_a_valid),
 		.o_a_can_finish(a_a_can_finish),
-		.o_a_can_finish_nohit(a_a_can_finish_nohit),
 		.o_s_write(a_s_write),
 		.o_a_dest(a_a_dest),
 		.o_a_write(a_a_write),
@@ -7258,7 +7256,6 @@ module arm925t_execute (
 	o_btb_kind,
 	o_a_valid,
 	o_a_can_finish,
-	o_a_can_finish_nohit,
 	o_s_write,
 	o_a_dest,
 	o_a_write,
@@ -7390,7 +7387,6 @@ module arm925t_execute (
 	output reg [1:0] o_btb_kind;
 	output wire o_a_valid;
 	output wire o_a_can_finish;
-	output wire o_a_can_finish_nohit;
 	output wire [1:0] o_s_write;
 	output wire [11:0] o_a_dest;
 	output wire [1:0] o_a_write;
@@ -7561,13 +7557,6 @@ module arm925t_execute (
 	wire w_take = i_load_owner[1] && grant1[3];
 	wire [31:0] shift_input_nw = (((((((((i_mw_value[32+:32] & {32 {grant1[0]}}) | (i_mw_value[0+:32] & {32 {grant1[1]}})) | (i_mw_value[96+:32] & {32 {grant1[2]}})) | (i_w_alu_data & {32 {grant1[3] && !i_load_owner[1]}})) | (i_value[32+:32] & {32 {grant1[4] && !holding}})) | (held[32+:32] & {32 {grant1[4] && holding}})) | (i_pc_base & {32 {op1_pc && !i_reg_shift}})) | ((i_pc_base + 32'd4) & {32 {op1_pc && i_reg_shift}})) | ({flags, i_cpsr[27:8], interrupt_mask, i_cpsr[5:0]} & {32 {op1_psr}})) | ({24'd0, i_instruction[7:0]} & {32 {op1_imm}});
 	wire [31:0] shifted_main;
-	wire [31:0] shifted_w;
-	wire carry_main;
-	wire preserve_main;
-	wire rrx_main;
-	wire carry_w;
-	wire preserve_w;
-	wire rrx_w;
 	arm925t_rotate u_rotate(
 		.i_value(shift_input_nw),
 		.i_amount(shift_amount),
@@ -7576,26 +7565,30 @@ module arm925t_execute (
 		.i_register(shift_register),
 		.i_carry(1'b0),
 		.o_value(shifted_main),
-		.o_carry(carry_main),
-		.o_preserve(preserve_main),
-		.o_rrx(rrx_main)
+		.o_carry(shift_carry),
+		.o_preserve(carry_preserve),
+		.o_rrx(rrx)
 	);
-	arm925t_rotate u_rotate_w(
+	assign shifted = (w_take ? i_w_load_data : shifted_main);
+	wire [31:0] rotated_load;
+	wire load_carry;
+	wire load_preserve;
+	wire load_rrx;
+	arm925t_rotate check_rotate(
 		.i_value(i_w_load_data),
 		.i_amount(shift_amount),
 		.i_type(shift_type),
 		.i_rot(shift_rot),
 		.i_register(shift_register),
 		.i_carry(1'b0),
-		.o_value(shifted_w),
-		.o_carry(carry_w),
-		.o_preserve(preserve_w),
-		.o_rrx(rrx_w)
+		.o_value(rotated_load),
+		.o_carry(load_carry),
+		.o_preserve(load_preserve),
+		.o_rrx(load_rrx)
 	);
-	assign shifted = (w_take ? shifted_w : shifted_main);
-	assign shift_carry = (w_take ? carry_w : carry_main);
-	assign carry_preserve = (w_take ? preserve_w : preserve_main);
-	assign rrx = (w_take ? rrx_w : rrx_main);
+	always @(posedge i_clk)
+		if ((!i_reset && accept) && w_take)
+			;
 	function automatic [5:0] take_of;
 		input reg [3:0] late;
 		input reg block;
@@ -7624,7 +7617,7 @@ module arm925t_execute (
 		begin : sv2v_autoblock_6
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				late_value[src * 32+:32] = ((((({32 {a[0 + ((src * 6) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 6)]}} & i_mw_value[64+:32])) | ({32 {a[0 + ((src * 6) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 6) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 6) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 6) + 5)]}} & block_base);
+				late_value[src * 32+:32] = ((((({32 {a[0 + ((src * 6) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 6)]}} & i_w_alu_data)) | ({32 {a[0 + ((src * 6) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 6) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 6) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 6) + 5)]}} & block_base);
 		end
 	end
 	always @(*) begin
@@ -7676,18 +7669,14 @@ module arm925t_execute (
 	wire a_depends = a_valid && |a_w;
 	wire s_depends = |(s_w & i_early);
 	wire a_available = (((!(|a_block) && !product_phase) && !mac_phase) && !i_flush) && !o_redirect;
-	wire possible = ((i_admit && !i_load_wait) && !(|(s_block & i_early))) && (!a_valid || (a_available && i_ready));
-	(* keep *) wire without_hit = (possible && !a_depends) && !s_depends;
-	(* keep *) wire with_hit = possible && (i_load_trust || (!(a_depends && a[33]) && !(s_depends && i_self_dep)));
-	wire can_prepare = without_hit || (with_hit && i_load_hit);
+	wire can_prepare = ((((i_admit && !i_load_wait) && !(|(s_block & i_early))) && !a_depends) && !s_depends) && (!a_valid || (a_available && i_ready));
 	assign o_ready_payload = can_prepare && !o_shift_wait;
 	assign o_ready = (o_ready_payload && !i_flush) && !o_redirect;
 	assign accept = i_valid && o_ready;
-	assign o_valid = (a_valid && a_available) && (!a_depends || a_load_hit);
+	assign o_valid = (a_valid && a_available) && !a_depends;
 	assign finish = o_valid && i_ready;
 	assign o_a_valid = a_valid;
 	assign o_a_can_finish = finish;
-	assign o_a_can_finish_nohit = ((a_valid && a_available) && !a_depends) && i_ready;
 	wire [1:0] writes_lanes = {((i_kind == MULL) || (i_kind == MEM)) || (i_kind == BLOCK), ((((((i_kind == DP) || (i_kind == MRS)) || (i_kind == MUL)) || (i_kind == MULL)) || (i_kind == BR)) || (i_kind == PREFIX)) || (i_kind == SUFFIX)};
 	assign planned_writes = i_writes & writes_lanes;
 	assign o_s_write = planned_writes & {2 {i_valid}};
@@ -7973,10 +7962,10 @@ module arm925t_execute (
 				end
 			end
 			if (a_valid) begin
-				a[218-:32] <= left_a;
-				a[186-:32] <= right_a;
-				a[154-:32] <= store_a;
-				a[122-:32] <= special_a;
+				a[218-:32] <= (a[0] && i_load_owner[1] ? i_w_load_data : left_a);
+				a[186-:32] <= (a[6] && i_load_owner[1] ? i_w_load_data : right_a);
+				a[122-:32] <= (a[12] && i_load_owner[1] ? i_w_load_data : special_a);
+				a[154-:32] <= (a[18] && i_load_owner[1] ? i_w_load_data : store_a);
 				a[37-:4] <= a_wait;
 				begin : sv2v_autoblock_20
 					reg signed [31:0] src;

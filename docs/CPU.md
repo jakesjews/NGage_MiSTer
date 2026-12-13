@@ -157,12 +157,22 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 |---|---|
 | F1 | The PC is a register; the predictor's, the I-cache's and the I-TLB's reads start from it. |
 | F2 | Cache compare, way selection and permission; the raw instruction word goes into the fetch queue with its PC, state and prediction. |
-| D1 | The Thumb expander; instruction class and register tags; the sequencing of LDM/STM. |
-| D2 | The register file read, hazards against pending destinations, unconditional direct branches. |
+| D1 | Expand Thumb, classify the instruction, sequence LDM/STM and launch the register bank reads. |
+| D2 | Select the register values, check pending destinations and resolve unconditional direct branches. |
 | S | Operand selection (forwarding) and the rotator; the multiplier's first stage. |
 | A | ALU, condition and flags, the effective address, the end of a multiply. Redirects are registered here. |
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
+
+A load in W can supply an operand register on a cache hit. A dependent
+instruction waits in S for an early operand (e.g. a shifted register)
+or in A for a late one (e.g. an address base). The following clock
+uses that operand. This costs one clock for an immediate load-use pair
+and keeps the response out of the ALU, rotator and stage enables.
+A plain, unshifted operand can still travel from W into the S/A
+register. A younger instruction that only writes the destination of
+a speculative W load can enter S. If the load misses, S holds the
+writer until W and any background fill release its register.
 
 A 4,096-entry branch predictor and an eight-entry return stack feed a
 queue between F2 and D1. The index XORs PC[12:1] with a permutation

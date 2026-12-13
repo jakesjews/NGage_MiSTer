@@ -1,2 +1,3 @@
+# Dependent S and A operands wait for the W load register.
 # Total clocks for 64 pixels of the warmed FillRate inner loop.
-texel 5512
+texel 6472

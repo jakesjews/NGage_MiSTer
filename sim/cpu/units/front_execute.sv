@@ -347,7 +347,7 @@ module arm925t_front_execute #(
         .o_btb_state(o_btb_state),
         .o_btb_kind(o_btb_kind),
         .o_a_valid(o_a_valid),
-        .o_a_can_finish(o_a_can_finish),.o_a_can_finish_nohit(),
+        .o_a_can_finish(o_a_can_finish),
         .o_s_write(o_s_write),
         .o_a_dest(o_a_dest),
         .o_a_write(o_a_write),

@@ -24,10 +24,6 @@
 // writeback) are registers loaded from M's record when W takes it.
 // REDIRECT_EQ: W's redirect compares each load-word source with the
 // predicted target in parallel and selects the result.
-// EARLY_NOHIT: A's early locks are released on the clock A finishes only if
-// it finishes without W's short hit, otherwise a clock later: a clock lost
-// only when a load's A consumer and an early (S-needed) user of that
-// consumer meet at exactly that spacing.
 module arm925t_core #(
         parameter logic [31:0] DATA_CACHE_SIZE = 8192,
         parameter logic [31:0] CODE_CACHE_SIZE = 16384,
@@ -301,7 +297,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     logic a_memory;
     logic a_store;
     logic [31:0] a_data_address;
-    logic a_a_can_finish_nohit;   // EARLY_NOHIT
     logic [31:0] a_store_data;
     logic [3:0] a_flags;
     logic a_redirect;
@@ -518,7 +513,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire quick_reload=memory_state==HOLD&&done&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
     assign early_tag={a_a_dest,d_dest};
-    assign early_valid={a_a_write&{2{a_a_valid&&!a_a_can_finish_nohit}},a_s_write}&
+    assign early_valid={a_a_write&{2{a_a_valid&&!a_a_can_finish}},a_s_write}&
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
     // Pipeline load ownership and the cache's registered background lock are
     // separate. No cache ACK or producer readiness is searched in forwarding.
@@ -1015,7 +1010,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // installation and W re-reads it (RETRY0), typically for the first
     // load after a W flush. Neither may be trusted where completion order
     // matters:
-    // - D2's WAW check: an independent younger writer passed before the
+    // - S's writer reservation: an independent younger writer passed before the
     //   lock existed, hit and retired first; the older load's background
     //   return then overwrote it (the EKA1 kernel's ip, 0x50321574).
     // - S/A, for a younger writer that READS the destination (ldr r2,[r2]):
@@ -1208,7 +1203,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .o_btb_state(a_btb_state),
         .o_btb_kind(a_btb_kind),
         .o_a_valid(a_a_valid),
-        .o_a_can_finish(a_a_can_finish),.o_a_can_finish_nohit(a_a_can_finish_nohit),
+        .o_a_can_finish(a_a_can_finish),
         .o_s_write(a_s_write),
         .o_a_dest(a_a_dest),
         .o_a_write(a_a_write),

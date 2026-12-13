@@ -1,5 +1,6 @@
+# Dependent S and A operands wait for the W load register.
 # Session 12 final-word late pickup; measured warmed 0:0 on/off.
-tail1 4 4
-tail3 6 6
-tail1_shift 5 5
-tail3_shift 7 7
+tail1 5 5
+tail3 7 7
+tail1_shift 6 6
+tail3_shift 8 8

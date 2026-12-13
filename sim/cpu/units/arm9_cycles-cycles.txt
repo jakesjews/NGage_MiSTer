@@ -1,3 +1,4 @@
+# Dependent S and A operands wait for the W load register.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
 # Name, last visit predictor on/off; optional penultimate visit on/off.
 # Exact implementation regression counts, not the design acceptance targets.
@@ -9,17 +10,17 @@ failed_regshift 3 3
 dp_pc 2 11
 dp_regshift_pc 3 12
 ldr_independent 3 3
-ldr_alu 4 4
+ldr_alu 5 5
 # 2026-11-09, S_AGU = 0: the load takes its base without the early-address clock.
-ldr_base 4 4
-ldr_shift_amount 6 6
-ldr_shift_value 5 5
-ldr_store 4 4
-ldrb 4 4
-ldrh 4 4
-ldrsb 4 4
-ldrsh 4 4
-ldr_unaligned 4 4
+ldr_base 5 5
+ldr_shift_amount 7 7
+ldr_shift_value 6 6
+ldr_store 5 5
+ldrb 5 5
+ldrh 5 5
+ldrsb 5 5
+ldrsh 5 5
+ldr_unaligned 5 5
 ldr_pc 2 11
 str 2 2
 ldm1 2 2
@@ -68,6 +69,6 @@ umlal_m1 4 4
 umlal_m2 4 4
 umlal_m3 4 4
 umlal_m4 4 4
-load_distance1 4 4
+load_distance1 5 5
 load_distance2 5 5
 load_distance3 6 6
