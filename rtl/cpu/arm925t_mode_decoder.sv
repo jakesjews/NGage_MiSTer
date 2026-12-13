@@ -97,8 +97,11 @@ begin
 
         if ( i_cpsr_ff_t && i_instruction_valid ) // compressed mode enable
         begin
-                if ( i_instruction[15:0] ==? T_SWI ) // Software interrupt.
-
+                // ARM925T: decode independent classes in parallel. SWI,
+                // ADD/SUB and BX/BLX occupy subranges of the original
+                // branch, shift and high-register masks respectively.
+                unique case (1'b1)
+                        i_instruction[15:0] ==? T_SWI:
                         begin
                                 // Generate a SWI.
                                 o_instruction[34:0] = {3'd0, 32'b0000_1111_0000_0000_0000_0000_0000_0000};
@@ -106,9 +109,7 @@ begin
                                 o_instruction[7:0]   = i_instruction[7:0];
                         end
 
-
-                else if ( i_instruction[15:0] ==? T_ADD_SUB_LO ) // ADD/SUB Lo.
-
+                        i_instruction[15:0] ==? T_ADD_SUB_LO:
                         begin: tskDecodeAddSubLo
                                 logic [3:0] rn, rd, rs;
                                 logic [11:0] imm;
@@ -148,18 +149,14 @@ begin
                                 endcase
                         end
 
-
-                else if ( i_instruction[15:0] ==? T_BLX2 ) // T_BLX2
-
+                        i_instruction[15:0] ==? T_BLX2:
                         begin
                                 o_instruction[34:0] = {3'd0, 4'b1110,4'b0001,4'b0010,4'b1111,4'b1111,4'b1111,4'b0011, i_instruction[6:3]};
                                 o_irq         = 1'd0;
                                 o_fiq         = 1'd0;
                         end
 
-
-                else if ( i_instruction[15:0] ==? T_BX ) // T_BX
-
+                        i_instruction[15:0] ==? T_BX:
                         begin
                                 // Generate a BX Rm.
                                 o_instruction[34:0] = {3'd0, 32'b0000_0001_0010_1111_1111_1111_0001_0000};
@@ -167,18 +164,12 @@ begin
                                 o_instruction[3:0]   = i_instruction[6:3];
                         end
 
-
-                else if ( i_instruction[15:0] ==? T_BKPT ) // T_BKPT
-
+                        i_instruction[15:0] ==? T_BKPT:
                         begin: decodeBkPt
                                 o_instruction[31:0] = 32'b1110_00010010_0000_0000_0000_0111_0000;
                         end
 
-
-                else
-                begin
-                        casez ( i_instruction[15:0] )
-                        T_BLX1                  :
+                        i_instruction[15:0] ==? T_BLX1:
                         begin
                                 o_instruction[34:0] = 35'd0; // Default value.
 
@@ -193,7 +184,8 @@ begin
                         end
 
 
-                        T_BRANCH_COND           :
+                        i_instruction[15:0] ==? T_BRANCH_COND &&
+                            !(i_instruction[15:0] ==? T_SWI):
                         begin
                                 // An MSB of 1 indicates a left shift of 1 in the down stages.
                                 o_instruction[34:0]     = {1'd1, 2'b0, i_instruction[11:8], 3'b101, 1'b0, 24'd0};
@@ -208,7 +200,7 @@ begin
                         end
 
 
-                        T_BRANCH_NOCOND         :
+                        i_instruction[15:0] ==? T_BRANCH_NOCOND:
                         begin
                                 // An MSB of 1 indicates a left shift of 1.
                                 o_instruction[34:0]     = {1'd1, 2'b0, AL, 3'b101, 1'b0, 24'd0};
@@ -216,7 +208,7 @@ begin
                         end
 
 
-                        T_BL                    :
+                        i_instruction[15:0] ==? T_BL:
                         begin
                                 case ( i_instruction[11] )
                                         1'd0:
@@ -277,7 +269,8 @@ begin
                         end
 
 
-                        T_SHIFT                 :
+                        i_instruction[15:0] ==? T_SHIFT &&
+                            !(i_instruction[15:0] ==? T_ADD_SUB_LO):
                         begin
                                 // Compressed shift instructions. Decompress to 32-bit with instruction specified shift.
                                 o_instruction[34:0]     = 35'd0;                // Extension -> 0.
@@ -294,7 +287,7 @@ begin
                         end
 
 
-                        T_MCAS_IMM              :
+                        i_instruction[15:0] ==? T_MCAS_IMM:
                         begin: tskDecodeMcasImm
                                 logic [1:0]  op;
                                 logic [3:0]  rd;
@@ -335,7 +328,7 @@ begin
                         end
                         // MOV,CMP,ADD,SUB IMM.
 
-                        T_ALU_LO                :
+                        i_instruction[15:0] ==? T_ALU_LO:
                         begin: tskDecAluLo
                                 logic [3:0] op;
                                 logic [3:0] rs, rd;
@@ -368,7 +361,9 @@ begin
                         end
 
 
-                        T_ALU_HI                :
+                        i_instruction[15:0] ==? T_ALU_HI &&
+                            !(i_instruction[15:0] ==? T_BX) &&
+                            !(i_instruction[15:0] ==? T_BLX2):
                         begin:dcAluHi
                                 // Performs operations on HI registers (atleast some of them).
                                 logic [1:0] op;
@@ -393,7 +388,7 @@ begin
                         end
 
 
-                        T_PC_REL_LOAD           :
+                        i_instruction[15:0] ==? T_PC_REL_LOAD:
                         begin: dcPcRelLoad
                                 logic [3:0] rd;
                                 logic [11:0] imm;
@@ -408,7 +403,7 @@ begin
                         end
                         // LDR Rd, [PC, {#imm8,0,0}]
 
-                        T_LDR_STR_5BIT_OFF      :
+                        i_instruction[15:0] ==? T_LDR_STR_5BIT_OFF:
                         begin: dcLdrStr5BitOff
                                 logic [3:0] rn;
                                 logic [3:0] rd;
@@ -434,7 +429,7 @@ begin
                         end
 
 
-                        T_LDRH_STRH_5BIT_OFF    :
+                        i_instruction[15:0] ==? T_LDRH_STRH_5BIT_OFF:
                         begin: dcdLdrhStrh5BitOff
 
                                 logic [3:0] rn;
@@ -464,7 +459,7 @@ begin
 
 
 
-                        T_LDRH_STRH_REG         :
+                        i_instruction[15:0] ==? T_LDRH_STRH_REG:
                         begin
                             // Use different load store format, instead of 3'b010, use 3'b011
 
@@ -505,7 +500,7 @@ begin
 
                         end
 
-                        T_SP_REL_LDR_STR        :
+                        i_instruction[15:0] ==? T_SP_REL_LDR_STR:
                         begin
                             logic [3:0] srcdest;
                             logic [3:0] base;
@@ -522,7 +517,7 @@ begin
                             base, srcdest, imm};
                         end
 
-                        T_LDMIA_STMIA           :
+                        i_instruction[15:0] ==? T_LDMIA_STMIA:
                         begin
                             // Implicit IA type i.e., post index up by 4. Make WB = 1.
 
@@ -537,7 +532,7 @@ begin
 
                      end
 
-                        T_POP_PUSH              :
+                        i_instruction[15:0] ==? T_POP_PUSH:
                         begin
                             //
                             // Uses an FD stack. Thus it is DB type i.e., pre index down by 4.
@@ -572,7 +567,7 @@ begin
                             end
                         end
 
-                        T_GET_ADDR              :
+                        i_instruction[15:0] ==? T_GET_ADDR:
                         begin
                             logic [11:0] imm;
                             logic [3:0] rd;
@@ -594,7 +589,7 @@ begin
                             end
                         end
 
-                        T_MOD_SP                :
+                        i_instruction[15:0] ==? T_MOD_SP:
                         begin
                             logic [11:0] imm;
 
@@ -613,8 +608,7 @@ begin
                         end
 
                         default                 : o_und = 1; // Will take UND trap.
-                        endcase
-                end
+                endcase
         end
 end
 

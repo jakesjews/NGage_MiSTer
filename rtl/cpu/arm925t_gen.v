@@ -10922,284 +10922,283 @@ module arm925t_mode_decoder (
 		o_irq = i_irq;
 		o_fiq = i_fiq;
 		o_force32_align = 1'd0;
-		if (i_cpsr_ff_t && i_instruction_valid) begin
-			if ((i_instruction[15:0] | 16'b0000000011111111) == 16'b1101111111111111) begin
-				o_instruction[34:0] = 35'h00f000000;
-				o_instruction[31:28] = AL;
-				o_instruction[7:0] = i_instruction[7:0];
-			end
-			else if ((i_instruction[15:0] | 16'b0000011111111111) == 16'b0001111111111111) begin : tskDecodeAddSubLo
-				reg [3:0] rn;
-				reg [3:0] rd;
-				reg [3:0] rs;
-				reg [11:0] imm;
-				o_instruction = 35'd0;
-				rn = {1'd0, i_instruction[8:6]};
-				rd = {1'd0, i_instruction[2:0]};
-				rs = {1'd0, i_instruction[5:3]};
-				imm = {8'd0, rn};
-				case ({i_instruction[9], i_instruction[10]})
-					0: o_instruction[31:0] = {AL, 3'b000, ADD, 1'd1, rs, rd, 8'd0, rn};
-					1: o_instruction[31:0] = {AL, 3'b001, ADD, 1'd1, rs, rd, imm};
-					2: o_instruction[31:0] = {AL, 3'b000, SUB, 1'd1, rs, rd, 8'd0, rn};
-					3: o_instruction[31:0] = {AL, 3'b001, SUB, 1'd1, rs, rd, imm};
-					default: o_instruction[31:0] = 1'sbx;
-				endcase
-			end
-			else if ((i_instruction[15:0] | 16'b0000000001111000) == 16'b0100011111111000) begin
-				o_instruction[34:0] = {31'h0e12fff3, i_instruction[6:3]};
-				o_irq = 1'd0;
-				o_fiq = 1'd0;
-			end
-			else if ((i_instruction[15:0] | 16'b0000000001111000) == 16'b0100011101111000) begin
-				o_instruction[34:0] = 35'h0012fff10;
-				o_instruction[31:28] = AL;
-				o_instruction[3:0] = i_instruction[6:3];
-			end
-			else if ((i_instruction[15:0] | 16'b0000000011111111) == 16'b1011111011111111) begin : decodeBkPt
-				o_instruction[31:0] = 32'b11100001001000000000000001110000;
-			end
-			else
-				casez (i_instruction[15:0])
-					T_BLX1: begin
-						o_instruction[34:0] = 35'd0;
-						o_instruction[31:25] = 7'b1111101;
-						o_instruction[24] = 1'd0;
-						o_instruction[23:0] = $signed({offset_w[10], offset_w[10], offset_w[10:0], i_instruction[10:0]});
-						o_instruction[23:0] = o_instruction[23:0] - 1;
-						o_instruction[34] = 1'd1;
-						o_irq = 1'd0;
-						o_fiq = 1'd0;
-					end
-					T_BRANCH_COND: begin
-						o_instruction[34:0] = {3'h4, i_instruction[11:8], 28'ha000000};
-						o_instruction[23:0] = $signed({{16 {i_instruction[7]}}, i_instruction[7:0]});
-						if (i_instruction[11:8] == 4'b1110)
-							o_und = 1'd1;
-					end
-					T_BRANCH_NOCOND: begin
-						o_instruction[34:0] = {3'h4, AL, 28'ha000000};
-						o_instruction[23:0] = $signed({{13 {i_instruction[10]}}, i_instruction[10:0]});
-					end
-					T_BL:
-						case (i_instruction[11])
-							1'd0: begin
-								o_instruction[11:0] = i_instruction[11:0];
-								o_instruction[27:12] = 16'd0;
+		if (i_cpsr_ff_t && i_instruction_valid)
+			(* full_case, parallel_case *)
+			case (1'b1)
+				(i_instruction[15:0] | 16'b0000000011111111) == 16'b1101111111111111: begin
+					o_instruction[34:0] = 35'h00f000000;
+					o_instruction[31:28] = AL;
+					o_instruction[7:0] = i_instruction[7:0];
+				end
+				(i_instruction[15:0] | 16'b0000011111111111) == 16'b0001111111111111: begin : tskDecodeAddSubLo
+					reg [3:0] rn;
+					reg [3:0] rd;
+					reg [3:0] rs;
+					reg [11:0] imm;
+					o_instruction = 35'd0;
+					rn = {1'd0, i_instruction[8:6]};
+					rd = {1'd0, i_instruction[2:0]};
+					rs = {1'd0, i_instruction[5:3]};
+					imm = {8'd0, rn};
+					case ({i_instruction[9], i_instruction[10]})
+						0: o_instruction[31:0] = {AL, 3'b000, ADD, 1'd1, rs, rd, 8'd0, rn};
+						1: o_instruction[31:0] = {AL, 3'b001, ADD, 1'd1, rs, rd, imm};
+						2: o_instruction[31:0] = {AL, 3'b000, SUB, 1'd1, rs, rd, 8'd0, rn};
+						3: o_instruction[31:0] = {AL, 3'b001, SUB, 1'd1, rs, rd, imm};
+						default: o_instruction[31:0] = 1'sbx;
+					endcase
+				end
+				(i_instruction[15:0] | 16'b0000000001111000) == 16'b0100011111111000: begin
+					o_instruction[34:0] = {31'h0e12fff3, i_instruction[6:3]};
+					o_irq = 1'd0;
+					o_fiq = 1'd0;
+				end
+				(i_instruction[15:0] | 16'b0000000001111000) == 16'b0100011101111000: begin
+					o_instruction[34:0] = 35'h0012fff10;
+					o_instruction[31:28] = AL;
+					o_instruction[3:0] = i_instruction[6:3];
+				end
+				(i_instruction[15:0] | 16'b0000000011111111) == 16'b1011111011111111: begin : decodeBkPt
+					o_instruction[31:0] = 32'b11100001001000000000000001110000;
+				end
+				(i_instruction[15:0] | 16'b0000011111111111) == 16'b1110111111111111: begin
+					o_instruction[34:0] = 35'd0;
+					o_instruction[31:25] = 7'b1111101;
+					o_instruction[24] = 1'd0;
+					o_instruction[23:0] = $signed({offset_w[10], offset_w[10], offset_w[10:0], i_instruction[10:0]});
+					o_instruction[23:0] = o_instruction[23:0] - 1;
+					o_instruction[34] = 1'd1;
+					o_irq = 1'd0;
+					o_fiq = 1'd0;
+				end
+				((i_instruction[15:0] | 16'b0000111111111111) == 16'b1101111111111111) && ((i_instruction[15:0] | 16'b0000000011111111) != 16'b1101111111111111): begin
+					o_instruction[34:0] = {3'h4, i_instruction[11:8], 28'ha000000};
+					o_instruction[23:0] = $signed({{16 {i_instruction[7]}}, i_instruction[7:0]});
+					if (i_instruction[11:8] == 4'b1110)
+						o_und = 1'd1;
+				end
+				(i_instruction[15:0] | 16'b0000011111111111) == 16'b1110011111111111: begin
+					o_instruction[34:0] = {3'h4, AL, 28'ha000000};
+					o_instruction[23:0] = $signed({{13 {i_instruction[10]}}, i_instruction[10:0]});
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b1111111111111111:
+					case (i_instruction[11])
+						1'd0: begin
+							o_instruction[11:0] = i_instruction[11:0];
+							o_instruction[27:12] = 16'd0;
+							o_instruction[31:28] = 4'b1111;
+							o_instruction[34:32] = 3'b000;
+							o_irq = i_irq;
+							o_fiq = i_fiq;
+						end
+						1'd1:
+							if (!i_prev_prefix) begin
+								o_instruction[34:0] = 35'd0;
+								o_instruction[10:0] = i_instruction[10:0];
+								o_instruction[27:12] = 16'd1;
 								o_instruction[31:28] = 4'b1111;
-								o_instruction[34:32] = 3'b000;
 								o_irq = i_irq;
 								o_fiq = i_fiq;
 							end
-							1'd1:
-								if (!i_prev_prefix) begin
-									o_instruction[34:0] = 35'd0;
-									o_instruction[10:0] = i_instruction[10:0];
-									o_instruction[27:12] = 16'd1;
-									o_instruction[31:28] = 4'b1111;
-									o_irq = i_irq;
-									o_fiq = i_fiq;
-								end
-								else begin
-									o_instruction[34:0] = {3'h4, AL, 28'hb000000};
-									o_instruction[23:0] = $signed({offset_w[10], offset_w[10], offset_w[10:0], i_instruction[10:0]});
-									o_instruction[23:0] = o_instruction[23:0] - 1;
-									o_irq = i_irq;
-									o_fiq = i_fiq;
-								end
-							default: begin
-								o_instruction = 1'sbx;
-								o_irq = 1'sbx;
-								o_fiq = 1'sbx;
+							else begin
+								o_instruction[34:0] = {3'h4, AL, 28'hb000000};
+								o_instruction[23:0] = $signed({offset_w[10], offset_w[10], offset_w[10:0], i_instruction[10:0]});
+								o_instruction[23:0] = o_instruction[23:0] - 1;
+								o_irq = i_irq;
+								o_fiq = i_fiq;
 							end
+						default: begin
+							o_instruction = 1'sbx;
+							o_irq = 1'sbx;
+							o_fiq = 1'sbx;
+						end
+					endcase
+				((i_instruction[15:0] | 16'b0001111111111111) == 16'b0001111111111111) && ((i_instruction[15:0] | 16'b0000011111111111) != 16'b0001111111111111): begin
+					o_instruction[34:0] = 35'd0;
+					o_instruction[31:28] = AL;
+					o_instruction[27:26] = 2'b00;
+					o_instruction[25] = 1'd0;
+					o_instruction[24:21] = MOV;
+					o_instruction[20] = 1'd1;
+					o_instruction[19:16] = 4'd0;
+					o_instruction[15:12] = {1'd0, i_instruction[2:0]};
+					o_instruction[11:7] = i_instruction[10:6];
+					o_instruction[6:5] = i_instruction[12:11];
+					o_instruction[3:0] = {1'd0, i_instruction[5:3]};
+				end
+				(i_instruction[15:0] | 16'b0001111111111111) == 16'b0011111111111111: begin : tskDecodeMcasImm
+					reg [1:0] op;
+					reg [3:0] rd;
+					reg [11:0] imm;
+					o_instruction[34:0] = 0;
+					op = i_instruction[12:11];
+					rd = {1'd0, i_instruction[10:8]};
+					imm = {4'd0, i_instruction[7:0]};
+					case (op)
+						0: o_instruction[31:0] = {AL, 3'b001, MOV, 1'd1, rd, rd, imm};
+						1: o_instruction[31:0] = {AL, 3'b001, CMP, 1'd1, rd, rd, imm};
+						2: o_instruction[31:0] = {AL, 3'b001, ADD, 1'd1, rd, rd, imm};
+						3: o_instruction[31:0] = {AL, 3'b001, SUB, 1'd1, rd, rd, imm};
+						default: o_instruction[31:0] = 1'sbx;
+					endcase
+				end
+				(i_instruction[15:0] | 16'b0000001111111111) == 16'b0100001111111111: begin : tskDecAluLo
+					reg [3:0] op;
+					reg [3:0] rs;
+					reg [3:0] rd;
+					op = i_instruction[9:6];
+					rs = {1'd0, i_instruction[5:3]};
+					rd = {1'd0, i_instruction[2:0]};
+					o_instruction[34:0] = 35'd0;
+					case (op)
+						4'd0: o_instruction[31:0] = {AL, 3'b000, AND, 1'd1, rd, rd, 8'd0, rs};
+						4'd1: o_instruction[31:0] = {AL, 3'b000, EOR, 1'd1, rd, rd, 8'd0, rs};
+						4'd2: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, LSL, 1'd1, rd};
+						4'd3: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, LSR, 1'd1, rd};
+						4'd4: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, ASR, 1'd1, rd};
+						4'd5: o_instruction[31:0] = {AL, 3'b000, ADC, 1'd1, rd, rd, 8'd0, rs};
+						4'd6: o_instruction[31:0] = {AL, 3'b000, SBC, 1'd1, rd, rd, 8'd0, rs};
+						4'd7: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, ROR, 1'd1, rd};
+						4'd8: o_instruction[31:0] = {AL, 3'b000, TST, 1'd1, rd, rd, 8'd0, rs};
+						4'd9: o_instruction[31:0] = {AL, 3'b001, RSB, 1'd1, rs, rd, 12'd0};
+						4'd10: o_instruction[31:0] = {AL, 3'b000, CMP, 1'd1, rd, rd, 8'd0, rs};
+						4'd11: o_instruction[31:0] = {AL, 3'b000, CMN, 1'd1, rd, rd, 8'd0, rs};
+						4'd12: o_instruction[31:0] = {AL, 3'b000, ORR, 1'd1, rd, rd, 8'd0, rs};
+						4'd13: o_instruction[31:0] = {AL, 8'h01, rd, 4'd0, rd, 4'b1001, rs};
+						4'd14: o_instruction[31:0] = {AL, 3'b000, BIC, 1'd1, rd, rd, 8'd0, rs};
+						4'd15: o_instruction[31:0] = {AL, 3'b000, MVN, 1'd1, rd, rd, 8'd0, rs};
+						default: o_instruction[31:0] = 1'sbx;
+					endcase
+				end
+				(((i_instruction[15:0] | 16'b0000001111111111) == 16'b0100011111111111) && ((i_instruction[15:0] | 16'b0000000001111000) != 16'b0100011101111000)) && ((i_instruction[15:0] | 16'b0000000001111000) != 16'b0100011111111000): begin : dcAluHi
+					reg [1:0] op;
+					reg [3:0] rd;
+					reg [3:0] rs;
+					o_instruction[34:0] = 35'd0;
+					op = i_instruction[9:8];
+					rd = {i_instruction[7], i_instruction[2:0]};
+					rs = {i_instruction[6], i_instruction[5:3]};
+					case (op)
+						2'd0: o_instruction[31:0] = {AL, 3'b000, ADD, 1'b0, rd, rd, 8'd0, rs};
+						2'd1: o_instruction[31:0] = {AL, 3'b000, CMP, 1'b1, rd, rd, 8'd0, rs};
+						2'd2: o_instruction[31:0] = {AL, 3'b000, MOV, 1'b0, rd, rd, 8'd0, rs};
+						default: o_instruction = 1'sbx;
+					endcase
+				end
+				(i_instruction[15:0] | 16'b0000011111111111) == 16'b0100111111111111: begin : dcPcRelLoad
+					reg [3:0] rd;
+					reg [11:0] imm;
+					rd = {1'd0, i_instruction[10:8]};
+					imm = {2'd0, i_instruction[7:0], 2'd0};
+					o_force32_align = 1'd1;
+					o_instruction[34:0] = {3'd0, AL, 12'h59f, rd, imm};
+				end
+				(i_instruction[15:0] | 16'b0001111111111111) == 16'b0111111111111111: begin : dcLdrStr5BitOff
+					reg [3:0] rn;
+					reg [3:0] rd;
+					reg [11:0] imm;
+					o_instruction[34:0] = 0;
+					rn = {1'd0, i_instruction[5:3]};
+					rd = {1'd0, i_instruction[2:0]};
+					if (i_instruction[12] == 1'd0)
+						imm[11:0] = {5'd0, i_instruction[10:6], 2'd0};
+					else
+						imm[11:0] = {7'd0, i_instruction[10:6]};
+					o_instruction[34:0] = {3'd0, AL, 5'h0b, i_instruction[12], 1'd0, i_instruction[11], rn, rd, imm};
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b1000111111111111: begin : dcdLdrhStrh5BitOff
+					reg [3:0] rn;
+					reg [3:0] rd;
+					reg [7:0] imm;
+					o_instruction[34:0] = 0;
+					rn = {1'd0, i_instruction[5:3]};
+					rd = {1'd0, i_instruction[2:0]};
+					imm[7:0] = {2'd0, i_instruction[10:6], 1'd0};
+					o_instruction[34:0] = {3'd0, AL, 7'b0001110, i_instruction[11], rn, rd, imm[7:4], 4'hb, imm[3:0]};
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b0101111111111111: begin : sv2v_autoblock_1
+					reg X;
+					reg S;
+					reg H;
+					reg [3:0] srcdest;
+					reg [3:0] base;
+					reg [11:0] offset;
+					X = i_instruction[9];
+					S = i_instruction[10];
+					H = i_instruction[11];
+					srcdest = {1'd0, i_instruction[2:0]};
+					base = {1'd0, i_instruction[5:3]};
+					offset = {9'd0, i_instruction[8:6]};
+					if (X == 0)
+						case ({H, S})
+							2'd0: o_instruction[34:0] = {3'd0, AL, 8'h78, base, srcdest, offset};
+							2'd1: o_instruction[34:0] = {3'd0, AL, 8'h7c, base, srcdest, offset};
+							2'd2: o_instruction[34:0] = {3'd0, AL, 8'h79, base, srcdest, offset};
+							2'd3: o_instruction[34:0] = {3'd0, AL, 8'h7d, base, srcdest, offset};
+							default: o_instruction[34:0] = 1'sbx;
 						endcase
-					T_SHIFT: begin
-						o_instruction[34:0] = 35'd0;
-						o_instruction[31:28] = AL;
-						o_instruction[27:26] = 2'b00;
-						o_instruction[25] = 1'd0;
-						o_instruction[24:21] = MOV;
-						o_instruction[20] = 1'd1;
-						o_instruction[19:16] = 4'd0;
-						o_instruction[15:12] = {1'd0, i_instruction[2:0]};
-						o_instruction[11:7] = i_instruction[10:6];
-						o_instruction[6:5] = i_instruction[12:11];
-						o_instruction[3:0] = {1'd0, i_instruction[5:3]};
-					end
-					T_MCAS_IMM: begin : tskDecodeMcasImm
-						reg [1:0] op;
-						reg [3:0] rd;
-						reg [11:0] imm;
-						o_instruction[34:0] = 0;
-						op = i_instruction[12:11];
-						rd = {1'd0, i_instruction[10:8]};
-						imm = {4'd0, i_instruction[7:0]};
-						case (op)
-							0: o_instruction[31:0] = {AL, 3'b001, MOV, 1'd1, rd, rd, imm};
-							1: o_instruction[31:0] = {AL, 3'b001, CMP, 1'd1, rd, rd, imm};
-							2: o_instruction[31:0] = {AL, 3'b001, ADD, 1'd1, rd, rd, imm};
-							3: o_instruction[31:0] = {AL, 3'b001, SUB, 1'd1, rd, rd, imm};
-							default: o_instruction[31:0] = 1'sbx;
+					else
+						case ({S, H})
+							2'd0: o_instruction[34:0] = {3'd0, AL, 8'h18, base, srcdest, 8'h0b, offset[3:0]};
+							2'd1: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0b, offset[3:0]};
+							2'd2: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0d, offset[3:0]};
+							2'd3: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0f, offset[3:0]};
+							default: o_instruction[34:0] = 1'sbx;
 						endcase
-					end
-					T_ALU_LO: begin : tskDecAluLo
-						reg [3:0] op;
-						reg [3:0] rs;
-						reg [3:0] rd;
-						op = i_instruction[9:6];
-						rs = {1'd0, i_instruction[5:3]};
-						rd = {1'd0, i_instruction[2:0]};
-						o_instruction[34:0] = 35'd0;
-						case (op)
-							4'd0: o_instruction[31:0] = {AL, 3'b000, AND, 1'd1, rd, rd, 8'd0, rs};
-							4'd1: o_instruction[31:0] = {AL, 3'b000, EOR, 1'd1, rd, rd, 8'd0, rs};
-							4'd2: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, LSL, 1'd1, rd};
-							4'd3: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, LSR, 1'd1, rd};
-							4'd4: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, ASR, 1'd1, rd};
-							4'd5: o_instruction[31:0] = {AL, 3'b000, ADC, 1'd1, rd, rd, 8'd0, rs};
-							4'd6: o_instruction[31:0] = {AL, 3'b000, SBC, 1'd1, rd, rd, 8'd0, rs};
-							4'd7: o_instruction[31:0] = {AL, 3'b000, MOV, 1'd1, rd, rd, rs, 1'd0, ROR, 1'd1, rd};
-							4'd8: o_instruction[31:0] = {AL, 3'b000, TST, 1'd1, rd, rd, 8'd0, rs};
-							4'd9: o_instruction[31:0] = {AL, 3'b001, RSB, 1'd1, rs, rd, 12'd0};
-							4'd10: o_instruction[31:0] = {AL, 3'b000, CMP, 1'd1, rd, rd, 8'd0, rs};
-							4'd11: o_instruction[31:0] = {AL, 3'b000, CMN, 1'd1, rd, rd, 8'd0, rs};
-							4'd12: o_instruction[31:0] = {AL, 3'b000, ORR, 1'd1, rd, rd, 8'd0, rs};
-							4'd13: o_instruction[31:0] = {AL, 8'h01, rd, 4'd0, rd, 4'b1001, rs};
-							4'd14: o_instruction[31:0] = {AL, 3'b000, BIC, 1'd1, rd, rd, 8'd0, rs};
-							4'd15: o_instruction[31:0] = {AL, 3'b000, MVN, 1'd1, rd, rd, 8'd0, rs};
-							default: o_instruction[31:0] = 1'sbx;
-						endcase
-					end
-					T_ALU_HI: begin : dcAluHi
-						reg [1:0] op;
-						reg [3:0] rd;
-						reg [3:0] rs;
-						o_instruction[34:0] = 35'd0;
-						op = i_instruction[9:8];
-						rd = {i_instruction[7], i_instruction[2:0]};
-						rs = {i_instruction[6], i_instruction[5:3]};
-						case (op)
-							2'd0: o_instruction[31:0] = {AL, 3'b000, ADD, 1'b0, rd, rd, 8'd0, rs};
-							2'd1: o_instruction[31:0] = {AL, 3'b000, CMP, 1'b1, rd, rd, 8'd0, rs};
-							2'd2: o_instruction[31:0] = {AL, 3'b000, MOV, 1'b0, rd, rd, 8'd0, rs};
-							default: o_instruction = 1'sbx;
-						endcase
-					end
-					T_PC_REL_LOAD: begin : dcPcRelLoad
-						reg [3:0] rd;
-						reg [11:0] imm;
-						rd = {1'd0, i_instruction[10:8]};
-						imm = {2'd0, i_instruction[7:0], 2'd0};
-						o_force32_align = 1'd1;
-						o_instruction[34:0] = {3'd0, AL, 12'h59f, rd, imm};
-					end
-					T_LDR_STR_5BIT_OFF: begin : dcLdrStr5BitOff
-						reg [3:0] rn;
-						reg [3:0] rd;
-						reg [11:0] imm;
-						o_instruction[34:0] = 0;
-						rn = {1'd0, i_instruction[5:3]};
-						rd = {1'd0, i_instruction[2:0]};
-						if (i_instruction[12] == 1'd0)
-							imm[11:0] = {5'd0, i_instruction[10:6], 2'd0};
-						else
-							imm[11:0] = {7'd0, i_instruction[10:6]};
-						o_instruction[34:0] = {3'd0, AL, 5'h0b, i_instruction[12], 1'd0, i_instruction[11], rn, rd, imm};
-					end
-					T_LDRH_STRH_5BIT_OFF: begin : dcdLdrhStrh5BitOff
-						reg [3:0] rn;
-						reg [3:0] rd;
-						reg [7:0] imm;
-						o_instruction[34:0] = 0;
-						rn = {1'd0, i_instruction[5:3]};
-						rd = {1'd0, i_instruction[2:0]};
-						imm[7:0] = {2'd0, i_instruction[10:6], 1'd0};
-						o_instruction[34:0] = {3'd0, AL, 7'b0001110, i_instruction[11], rn, rd, imm[7:4], 4'hb, imm[3:0]};
-					end
-					T_LDRH_STRH_REG: begin : sv2v_autoblock_1
-						reg X;
-						reg S;
-						reg H;
-						reg [3:0] srcdest;
-						reg [3:0] base;
-						reg [11:0] offset;
-						X = i_instruction[9];
-						S = i_instruction[10];
-						H = i_instruction[11];
-						srcdest = {1'd0, i_instruction[2:0]};
-						base = {1'd0, i_instruction[5:3]};
-						offset = {9'd0, i_instruction[8:6]};
-						if (X == 0)
-							case ({H, S})
-								2'd0: o_instruction[34:0] = {3'd0, AL, 8'h78, base, srcdest, offset};
-								2'd1: o_instruction[34:0] = {3'd0, AL, 8'h7c, base, srcdest, offset};
-								2'd2: o_instruction[34:0] = {3'd0, AL, 8'h79, base, srcdest, offset};
-								2'd3: o_instruction[34:0] = {3'd0, AL, 8'h7d, base, srcdest, offset};
-								default: o_instruction[34:0] = 1'sbx;
-							endcase
-						else
-							case ({S, H})
-								2'd0: o_instruction[34:0] = {3'd0, AL, 8'h18, base, srcdest, 8'h0b, offset[3:0]};
-								2'd1: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0b, offset[3:0]};
-								2'd2: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0d, offset[3:0]};
-								2'd3: o_instruction[34:0] = {3'd0, AL, 8'h19, base, srcdest, 8'h0f, offset[3:0]};
-								default: o_instruction[34:0] = 1'sbx;
-							endcase
-					end
-					T_SP_REL_LDR_STR: begin : sv2v_autoblock_2
-						reg [3:0] srcdest;
-						reg [3:0] base;
-						reg [11:0] imm;
-						srcdest = {1'd0, i_instruction[10:8]};
-						base = ARCH_SP;
-						imm = {2'd0, i_instruction[7:0], 2'd0};
-						o_instruction[34:0] = {3'd0, AL, 7'h2c, i_instruction[11], base, srcdest, imm};
-					end
-					T_LDMIA_STMIA: begin : sv2v_autoblock_3
-						reg [3:0] base;
-						reg [15:0] reglist;
-						base = {1'd0, i_instruction[10:8]};
-						reglist = {8'd0, i_instruction[7:0]};
-						o_instruction[34:0] = {3'd0, AL, 7'h45, i_instruction[11], base, reglist};
-					end
-					T_POP_PUSH: begin : sv2v_autoblock_4
-						reg [3:0] base;
-						reg [15:0] reglist;
-						o_instruction[34:0] = 0;
-						base = 13;
-						reglist = {8'd0, i_instruction[7:0]};
-						if ((i_instruction[8] == 1) && i_instruction[11])
-							reglist[15] = 1'd1;
-						else if ((i_instruction[8] == 1) && !i_instruction[11])
-							reglist[14] = 1'd1;
-						o_instruction[34:0] = {3'd0, AL, 7'h49, i_instruction[11], base, reglist};
-						if (i_instruction[11])
-							o_instruction[24:23] = 2'b01;
-					end
-					T_GET_ADDR: begin : sv2v_autoblock_5
-						reg [11:0] imm;
-						reg [3:0] rd;
-						rd = {1'd0, i_instruction[10:8]};
-						imm[7:0] = i_instruction[7:0];
-						imm[11:8] = 4'd15;
-						o_instruction[34:0] = 0;
-						o_instruction[31:0] = {AL, 3'b001, ADD, 5'h0f, rd, imm};
-						o_force32_align = 1;
-						if (i_instruction[11])
-							o_instruction[31:0] = {AL, 3'b001, ADD, 5'h0d, rd, imm};
-					end
-					T_MOD_SP: begin : sv2v_autoblock_6
-						reg [11:0] imm;
-						imm[7:0] = {1'd0, i_instruction[6:0]};
-						imm[11:8] = 4'd15;
-						o_instruction[34:0] = 0;
-						o_instruction[31:0] = {AL, 3'b001, ADD, 9'h0dd, imm};
-						if (i_instruction[7] != 0)
-							o_instruction[31:0] = {AL, 3'b001, SUB, 9'h0dd, imm};
-					end
-					default: o_und = 1;
-				endcase
-		end
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b1001111111111111: begin : sv2v_autoblock_2
+					reg [3:0] srcdest;
+					reg [3:0] base;
+					reg [11:0] imm;
+					srcdest = {1'd0, i_instruction[10:8]};
+					base = ARCH_SP;
+					imm = {2'd0, i_instruction[7:0], 2'd0};
+					o_instruction[34:0] = {3'd0, AL, 7'h2c, i_instruction[11], base, srcdest, imm};
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b1100111111111111: begin : sv2v_autoblock_3
+					reg [3:0] base;
+					reg [15:0] reglist;
+					base = {1'd0, i_instruction[10:8]};
+					reglist = {8'd0, i_instruction[7:0]};
+					o_instruction[34:0] = {3'd0, AL, 7'h45, i_instruction[11], base, reglist};
+				end
+				(i_instruction[15:0] | 16'b0000100111111111) == 16'b1011110111111111: begin : sv2v_autoblock_4
+					reg [3:0] base;
+					reg [15:0] reglist;
+					o_instruction[34:0] = 0;
+					base = 13;
+					reglist = {8'd0, i_instruction[7:0]};
+					if ((i_instruction[8] == 1) && i_instruction[11])
+						reglist[15] = 1'd1;
+					else if ((i_instruction[8] == 1) && !i_instruction[11])
+						reglist[14] = 1'd1;
+					o_instruction[34:0] = {3'd0, AL, 7'h49, i_instruction[11], base, reglist};
+					if (i_instruction[11])
+						o_instruction[24:23] = 2'b01;
+				end
+				(i_instruction[15:0] | 16'b0000111111111111) == 16'b1010111111111111: begin : sv2v_autoblock_5
+					reg [11:0] imm;
+					reg [3:0] rd;
+					rd = {1'd0, i_instruction[10:8]};
+					imm[7:0] = i_instruction[7:0];
+					imm[11:8] = 4'd15;
+					o_instruction[34:0] = 0;
+					o_instruction[31:0] = {AL, 3'b001, ADD, 5'h0f, rd, imm};
+					o_force32_align = 1;
+					if (i_instruction[11])
+						o_instruction[31:0] = {AL, 3'b001, ADD, 5'h0d, rd, imm};
+				end
+				(i_instruction[15:0] | 16'b0000000011111111) == 16'b1011000011111111: begin : sv2v_autoblock_6
+					reg [11:0] imm;
+					imm[7:0] = {1'd0, i_instruction[6:0]};
+					imm[11:8] = 4'd15;
+					o_instruction[34:0] = 0;
+					o_instruction[31:0] = {AL, 3'b001, ADD, 9'h0dd, imm};
+					if (i_instruction[7] != 0)
+						o_instruction[31:0] = {AL, 3'b001, SUB, 9'h0dd, imm};
+				end
+				default: o_und = 1;
+			endcase
 	end
 	initial _sv2v_0 = 0;
 endmodule
