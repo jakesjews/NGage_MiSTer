@@ -47,3 +47,12 @@ set periph_slow [get_registers {*upp_periph:upp_periph|rd_q[*] *upp_timers:timer
     *upp_intc:intc|en*}]
 set_multicycle_path -setup -end 2 -from $periph_payload -to $periph_slow
 set_multicycle_path -hold -end 1 -from $periph_payload -to $periph_slow
+
+# The line index and the selected word update only on flash_ce, one edge
+# in three. The DDR buffer, valid bits, bus capture and all other consumers
+# still have single-cycle timing. Do not extend this to the whole bridge.
+set flash_index [get_registers {*upp_bus:bus|fl_widx[*]}]
+set flash_word  [get_registers {*upp_bus:bus|fl_word_q[*]}]
+post_message -type info "UPP flash multicycle registers: [get_collection_size $flash_index] index, [get_collection_size $flash_word] word"
+set_multicycle_path -setup -end 3 -from $flash_index -to $flash_word
+set_multicycle_path -hold -end 2 -from $flash_index -to $flash_word
