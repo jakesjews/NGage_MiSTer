@@ -1,3 +1,4 @@
+# A blocked request now registers its response before a restart.
 # S captures the address base and register offset before A.
 # The S base can take a trusted hit directly into its register.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
@@ -30,8 +31,8 @@ ldm3 4 4
 stm3 4 4
 # The registered bus launch adds a clock to the outstanding fetch.
 ldm_pc 14 13 20 13
-swp 17 17
-swpb 18 18
+swp 27 17 18 17
+swpb 28 18 19 18
 b 2 6
 bl 2 6
 bx 2 9

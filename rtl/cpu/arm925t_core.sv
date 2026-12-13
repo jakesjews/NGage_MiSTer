@@ -5,12 +5,10 @@
 // The names below label parts of this file; comments here and in the
 // project's log (docs/PROGRESS-LOG.md) use them. The stages have their own
 // (arm925t_fetch, arm925t_predict, arm925t_decode, arm925t_execute).
-// REG_DONE: an access the D-cache acknowledges for certain from registered
-// predicates (i_data_ack_fast: a cacheable IDLE access, hit or miss, a hit
-// under a miss, or an uncached access's UNC_DONE) completes W in its clock;
-// any other acknowledge (an MMU or alignment fault, the TLB busy retry) is
-// registered and completes W one clock later, with the request withdrawn
-// from the cache in that clock.
+// REG_DONE: an initial access in RUN may complete W with the cache's
+// fast ACK. Once blocked, capture the response before resuming the pair.
+// A retry or fault also uses this path. The request is withdrawn while
+// the saved response is consumed.
 // REQ_FF: the cache request takes the fill boundary into account at
 // its register. W's flush is registered separately on the same edge.
 // RETURN_READY_FF: the return owner's lock comes from the cache's
@@ -534,8 +532,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // A registered PC return, like a completed hold, can skip the
     // RAM restart when neither of the two saved records uses memory.
     wire resume_pair=memory_state==HOLD||memory_state==LOAD_RETURN;
-    wire quick_reload=resume_pair&&done&&
-        !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
+    logic quick_reload;
     assign early_tag={a_a_dest,d_dest};
     assign early_valid={a_a_write&{2{a_a_valid}},a_s_write}&
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
@@ -577,7 +574,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // takes priority, including a retry. Use the request register here
     // and apply cancellation only at retirement. The actual D-cache
     // strobes are still suppressed on a flush.
-    wire ack_early=request_live&&i_data_ack_fast;
+    wire immediate_ack=memory_state==RUN&&i_data_ack_fast;
+    wire ack_early=request_live&&immediate_ack;
     wire w_run=memory_state==RUN||memory_state==HOLD;
     wire w_resume=memory_state==LOAD_RETURN&&!w_locked&&!w_swp;
     wire w_no_bus=memory_state==ABORT||
@@ -595,8 +593,13 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // On a flush both consumer stages are killed and all forwarding
     // enables are cleared below. Their index selection can be speculative.
     wire done_forward=!w.valid||w_ready;
-    wire quick_forward=resume_pair&&done_forward&&
+    // A held grant can retire only on registered status. The decision
+    // to move the pair or to discard W alone never sees a live cache hit.
+    wire held_ready=late_done?w_on_late:w_no_bus;
+    wire held_done=!w.valid||held_ready;
+    wire quick_forward=resume_pair&&held_done&&
         !(m.valid&&m.memory)&&!(skid.valid&&skid.memory);
+    assign quick_reload=quick_forward&&(!w.valid||!wb_flush);
     // synthesis translate_off
     logic reference_complete;
     always_comb begin
@@ -660,7 +663,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire possible_load=use_skid ? skid.load_writer : a_reads_memory;
     wire [1:0] possible_write=use_skid ?
         skid.writes|{1'b0,skid.load_writer} : {a_updates_base,a_writes_result||a_reads_memory};
-    wire drop_w=done_forward&&((resume_pair&&!quick_forward)||memory_state==ABORT);
+    wire drop_w=held_done&&((resume_pair&&!quick_forward)||memory_state==ABORT);
     // synthesis translate_off
     wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
     wire advance_m_load=advance_live&&possible_load;
@@ -901,14 +904,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         end
     end
     // synthesis translate_on
-    wire ack_now=request&&i_data_ack_fast;
+    wire ack_now=request&&immediate_ack;
     assign request_done=ack_now||late_done;
     assign resp_err=(late_done?late_err:ack_now&&i_data_err_fast);
     assign resp_err2=late_done&&late_err2;
     assign resp_dat=late_done?late_dat:i_data_wb_dat;
     assign retry=request_done&&resp_err2;
     always_ff @(posedge i_clk)begin
-        late_done<=!i_reset&&request&&(i_data_wb_ack||i_data_wb_err)&&!i_data_ack_fast;
+        late_done<=!i_reset&&request&&(i_data_wb_ack||i_data_wb_err)&&!immediate_ack;
         late_err<=i_data_wb_err;late_err2<=i_dcache_err2;late_dat<=i_data_wb_dat;
     end
     // WALK_GATE. The I-TLB's tables are walked only for a fetch that is

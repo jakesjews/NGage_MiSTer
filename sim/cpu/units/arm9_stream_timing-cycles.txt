@@ -1,3 +1,4 @@
+# A blocked request now registers its response before a restart.
 # S captures the address base and register offset before A.
 # The pipeline's cycle counts (first taken in design session 7), warmed 0:0.
 # Name, last visit predictor on/off; optional penultimate visit on/off.
@@ -5,7 +6,7 @@
 # The 16-entry queue holds the complete stream of eight posted words.
 # The registered bus drains posted words more slowly across sets.
 stores_same 9
-stores_sets 14 9 9 9
+stores_sets 15 9 9 9
 loads_same 9 9
 loads_sets 9 9
 stores_index 16 16

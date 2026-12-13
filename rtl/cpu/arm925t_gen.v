@@ -1875,8 +1875,7 @@ module arm925t_core (
 	assign o_dc_lock_owner_hold = w[92+:6];
 	assign o_dc_lock_owner_advance = m[92+:6];
 	reg done;
-	wire resume_pair = (memory_state == 4'd1) || (memory_state == 4'd6);
-	wire quick_reload = ((resume_pair && done) && !(m[513] && m[507])) && !(skid[513] && skid[507]);
+	wire quick_reload;
 	assign o_dc_lock_owner_move = (((memory_state == 4'd0) && done) || (memory_state == 4'd3)) || quick_reload;
 	wire w_return = i_dc_returning && (w[92+:6] == i_dc_lock_tag);
 	wire scalar_replay = 1'b0;
@@ -2001,6 +2000,7 @@ module arm925t_core (
 	endfunction
 	assign cpsr = o_dbg_wb_cpsr;
 	assign backend_ready = memory_state == 4'd0;
+	wire resume_pair = (memory_state == 4'd1) || (memory_state == 4'd6);
 	assign early_tag = {a_a_dest, d_dest};
 	assign early_valid = {a_a_write & {2 {a_a_valid}}, a_s_write} & {early_tag[18+:6] != 15, early_tag[12+:6] != 15, early_tag[6+:6] != 15, early_tag[0+:6] != 15};
 	assign load_tag = {skid[92+:6], w[92+:6], m[92+:6], a_dest[0+:6], a_a_dest[0+:6], d_dest[0+:6]};
@@ -2016,7 +2016,8 @@ module arm925t_core (
 	assign mw_value[64+:64] = {w[60+:32], (w[499] ? i_data_short_data : w[28+:32])};
 	assign mw_write[0+:2] = m[27-:2] | {1'b0, m[499]};
 	assign mw_write[2+:2] = w[27-:2] | {1'b0, w[499]};
-	wire ack_early = request_live && i_data_ack_fast;
+	wire immediate_ack = (memory_state == 4'd0) && i_data_ack_fast;
+	wire ack_early = request_live && immediate_ack;
 	wire w_run = (memory_state == 4'd0) || (memory_state == 4'd1);
 	wire w_resume = ((memory_state == 4'd6) && !w_locked) && !w_swp;
 	wire w_no_bus = (((memory_state == 4'd10) || (w_exception && !i_dc_lock_any)) || ((!w_exception && w_cp) && cp_finished)) || (w_cls[0] && ((w_run && !w[507]) || w_resume));
@@ -2025,7 +2026,10 @@ module arm925t_core (
 	(* keep *) wire w_on_late = !(late_err && w_blkwb) && (w_no_bus || ((w_bus && !late_err2) && (late_err || w_mem_immediate)));
 	wire w_ready = (late_done ? w_on_late : (ack_early ? w_on_ack : w_no_bus));
 	wire done_forward = !w[513] || w_ready;
-	wire quick_forward = ((resume_pair && done_forward) && !(m[513] && m[507])) && !(skid[513] && skid[507]);
+	wire held_ready = (late_done ? w_on_late : w_no_bus);
+	wire held_done = !w[513] || held_ready;
+	wire quick_forward = ((resume_pair && held_done) && !(m[513] && m[507])) && !(skid[513] && skid[507]);
+	assign quick_reload = quick_forward && (!w[513] || !wb_flush);
 	reg reference_complete;
 	always @(*) begin
 		if (_sv2v_0)
@@ -2075,7 +2079,7 @@ module arm925t_core (
 	wire advance_offer = use_skid || (a_a_can_finish && a_condition_pass);
 	wire possible_load = (use_skid ? skid[499] : a_reads_memory);
 	wire [1:0] possible_write = (use_skid ? skid[27-:2] | {1'b0, skid[499]} : {a_updates_base, a_writes_result || a_reads_memory});
-	wire drop_w = done_forward && ((resume_pair && !quick_forward) || (memory_state == 4'd10));
+	wire drop_w = held_done && ((resume_pair && !quick_forward) || (memory_state == 4'd10));
 	wire advance_live = use_skid || ((a_valid && backend_ready) && a_condition_pass);
 	wire advance_m_load = advance_live && possible_load;
 	wire [1:0] forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[499], advance_m_load} : {w[499] && !drop_w, m[499]}));
@@ -2362,14 +2366,14 @@ module arm925t_core (
 			reference_live <= 0;
 		else
 			reference_live <= ((((w_next[513] && w_next[507]) && !(((w_next[510] || w_next[503]) || w_next[502]) || (w_next[512] && ((w_next[8-:4] == SWI) || (w_next[8-:4] == UND))))) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !wb_redirect) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
-	wire ack_now = request && i_data_ack_fast;
+	wire ack_now = request && immediate_ack;
 	assign request_done = ack_now || late_done;
 	assign resp_err = (late_done ? late_err : ack_now && i_data_err_fast);
 	assign resp_err2 = late_done && late_err2;
 	assign resp_dat = (late_done ? late_dat : i_data_wb_dat);
 	assign retry = request_done && resp_err2;
 	always @(posedge i_clk) begin
-		late_done <= ((!i_reset && request) && (i_data_wb_ack || i_data_wb_err)) && !i_data_ack_fast;
+		late_done <= ((!i_reset && request) && (i_data_wb_ack || i_data_wb_err)) && !immediate_ack;
 		late_err <= i_data_wb_err;
 		late_err2 <= i_dcache_err2;
 		late_dat <= i_data_wb_dat;
