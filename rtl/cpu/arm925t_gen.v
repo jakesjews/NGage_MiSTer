@@ -5684,25 +5684,15 @@ module arm925t_dcache (
 		if (1) begin : g_short_response
 			(* dont_retime *) reg [(WAYS * 32) - 1:0] word_ff;
 			(* dont_retime *) reg select_ff;
-			reg [(WAYS * 32) - 1:0] way_formatted;
-			always @(*) begin : sv2v_autoblock_3
-				reg signed [31:0] w;
-				if (_sv2v_0)
-					;
-				for (w = 0; w < WAYS; w = w + 1)
-					begin : sv2v_autoblock_4
-						reg [31:0] way_store;
-						way_store = raw_cache_words[w * 32+:32];
-						begin : sv2v_autoblock_5
-							reg signed [31:0] b;
-							for (b = 0; b < 4; b = b + 1)
-								if (i_ben[b])
-									way_store[8 * b+:8] = i_dat[8 * b+:8];
-						end
-						way_formatted[w * 32+:32] = ((forward_store && (compare_address[LINE_W - 1:2] == i_address[LINE_W - 1:2])) && (cache_write_way == (WAYS > 1 ? w[0] : 1'b0)) ? ld_transform(way_store, i_ldfmt_check) : ld_transform(raw_cache_words[w * 32+:32], i_ldfmt_check));
-					end
-			end
-			assign tr_cache_word = word_ff[((WAYS > 1) && select_ff ? 1 : 0) * 32+:32];
+			(* dont_retime *) reg [31:0] store_ff;
+			(* dont_retime *) reg [31:0] mask_ff;
+			(* dont_retime *) reg [WAYS - 1:0] merge_ff;
+			wire [31:0] byte_mask = {{8 {i_ben[3]}}, {8 {i_ben[2]}}, {8 {i_ben[1]}}, {8 {i_ben[0]}}};
+			wire same_word = forward_store && (compare_address[LINE_W - 1:2] == i_address[LINE_W - 1:2]);
+			wire sel = (WAYS > 1) && select_ff;
+			wire [31:0] cached = word_ff[(sel ? WAYS - 1 : 0) * 32+:32];
+			wire [31:0] mask = mask_ff & {32 {merge_ff[(sel ? WAYS - 1 : 0)]}};
+			assign tr_cache_word = (store_ff & mask) | (cached & ~mask);
 			always @(posedge i_clk)
 				if (!hold && !i_stall) begin
 					way_line_ff <= raw_way_line;
@@ -5716,8 +5706,17 @@ module arm925t_dcache (
 					tr_cache_hit <= raw_cache_hit;
 					tr_cache_way <= raw_cache_way;
 					tr_cache_hit_dirty <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
-					word_ff <= way_formatted;
+					begin : sv2v_autoblock_3
+						reg signed [31:0] w;
+						for (w = 0; w < WAYS; w = w + 1)
+							begin
+								word_ff[w * 32+:32] <= ld_transform(raw_cache_words[w * 32+:32], i_ldfmt_check);
+								merge_ff[w] <= same_word && (cache_write_way == (WAYS > 1 ? w[0] : 1'b0));
+							end
+					end
 					select_ff <= raw_cache_word_sel;
+					mask_ff <= ld_transform(byte_mask, i_ldfmt_check);
+					store_ff <= ld_transform(i_dat, i_ldfmt_check);
 				end
 		end
 	endgenerate
@@ -5798,7 +5797,7 @@ module arm925t_dcache (
 			o_wb_wen <= o_wb_wen_nxt;
 		end
 	(* dont_retime *) reg [31:0] manager_data [3:0];
-	always @(posedge i_clk) begin : sv2v_autoblock_6
+	always @(posedge i_clk) begin : sv2v_autoblock_4
 		reg signed [31:0] m;
 		for (m = 0; m < 4; m = m + 1)
 			manager_data[m] <= wb_dat[m];
@@ -5807,7 +5806,7 @@ module arm925t_dcache (
 		if (_sv2v_0)
 			;
 		o_wb_dat = 0;
-		begin : sv2v_autoblock_7
+		begin : sv2v_autoblock_5
 			reg signed [31:0] m;
 			for (m = 0; m < 4; m = m + 1)
 				o_wb_dat = o_wb_dat | (manager_data[m] & {32 {state_ff[m]}});
@@ -12356,6 +12355,7 @@ module arm925t_tlb_fsm (
 	o_phy_addr,
 	o_cacheable,
 	o_busy,
+	o_waiting,
 	o_hit_ready,
 	o_setlb_wdata,
 	o_setlb_wen,
@@ -12407,6 +12407,7 @@ module arm925t_tlb_fsm (
 	output wire [31:0] o_phy_addr;
 	output wire o_cacheable;
 	output wire o_busy;
+	output wire o_waiting;
 	(* dont_retime, preserve *) output reg o_hit_ready;
 	output wire [(44 - $clog2(SECTION_TLB_ENTRIES)) - 1:0] o_setlb_wdata;
 	output wire o_setlb_wen;
@@ -12662,7 +12663,8 @@ module arm925t_tlb_fsm (
 	assign o_cacheable = i_cacheable;
 	assign walk = (((state_ff[IDLE] & i_mmu_en) & i_idle) & i_walk) & i_walk_go;
 	assign examine_fsr = (((state_ff[IDLE] || state_ff[TRANSLATION_FAULT]) & i_mmu_en) & i_idle) & ~i_walk;
-	assign o_busy = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
+	assign o_waiting = !state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk);
+	assign o_busy = walk || o_waiting;
 	(* dont_retime *) reg section_match;
 	(* dont_retime *) reg page_match;
 	(* keep *) wire next_section = i_next_far[31:20] == address[31:20];
@@ -13374,6 +13376,7 @@ module arm925t_tlb (
 		.o_bufferable(o_bufferable),
 		.o_phy_addr(phy_addr)
 	);
+	wire fsm_waiting;
 	arm925t_tlb_fsm #(
 		.LPAGE_TLB_ENTRIES(LPAGE_TLB_ENTRIES),
 		.SPAGE_TLB_ENTRIES(SPAGE_TLB_ENTRIES),
@@ -13403,6 +13406,7 @@ module arm925t_tlb (
 		.o_phy_addr(o_phy_addr),
 		.o_cacheable(o_cacheable),
 		.o_busy(fsm_busy),
+		.o_waiting(fsm_waiting),
 		.o_hit_ready(o_hit_ready),
 		.o_setlb_wdata(setlb_wdata),
 		.o_setlb_wen(setlb_wen),
@@ -13435,7 +13439,10 @@ module arm925t_tlb (
 		else if (!i_hold)
 			check_stale <= 1'b0;
 	assign o_busy = fsm_busy || (((check_stale || !walk_go) && walk) && i_mmu_en);
-	assign o_idle_store_ok = (i_mmu_en ? o_hit_ready && store_ok : cacheable && !fsm_busy);
+	assign o_idle_store_ok = (i_mmu_en ? o_hit_ready && store_ok : cacheable && !fsm_waiting);
+	always @(posedge i_clk)
+		if (!i_reset && !i_mmu_en)
+			;
 endmodule
 module arm925t_top (
 	o_dbg_pc,

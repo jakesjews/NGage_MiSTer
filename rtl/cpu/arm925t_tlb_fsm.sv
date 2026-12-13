@@ -83,6 +83,7 @@ output  logic                     o_fault,
 output  logic   [31:0]            o_phy_addr,
 output  logic                     o_cacheable,
 output  logic                     o_busy,
+output  logic                     o_waiting, // ARM925T: current state, before accepting a new walk
 (* dont_retime, preserve *) output logic o_hit_ready,
 
 // ----------------------------------------------------------------------------
@@ -197,7 +198,8 @@ assign walk        = state_ff[IDLE] & i_mmu_en & i_idle &  i_walk & i_walk_go;
 assign examine_fsr = (state_ff[IDLE] || state_ff[TRANSLATION_FAULT]) & i_mmu_en & i_idle & ~i_walk;
 
 // Busy when going to walk or walking.
-assign o_busy  = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
+assign o_waiting = !state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk);
+assign o_busy = walk || o_waiting;
 
 // ARM DDI0100I B4.5.1: a translation-fault descriptor must not enter a TLB.
 // A failed walk is a response, never a TLB entry. Section faults cover

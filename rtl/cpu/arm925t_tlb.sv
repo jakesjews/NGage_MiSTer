@@ -509,6 +509,7 @@ u_tlb_check (
 
 // ----------------------------------------------------------------------------
 
+logic fsm_waiting;
 arm925t_tlb_fsm #(
 .LPAGE_TLB_ENTRIES      (LPAGE_TLB_ENTRIES),
 .SPAGE_TLB_ENTRIES      (SPAGE_TLB_ENTRIES),
@@ -539,6 +540,7 @@ arm925t_tlb_fsm #(
 .o_phy_addr     (o_phy_addr),
 .o_cacheable    (o_cacheable),
 .o_busy         (fsm_busy),
+.o_waiting      (fsm_waiting),
 .o_hit_ready    (o_hit_ready),
 
 .o_setlb_wdata  (setlb_wdata),
@@ -597,9 +599,14 @@ assign o_busy = fsm_busy || ((check_stale || !walk_go) && walk && i_mmu_en);
 // With the cache idle and translation enabled, a walk blocks the
 // request even if it is stale. A non-walk checks the FSR in IDLE and
 // TRANSLATION_FAULT, exactly the two states in o_hit_ready. With the
-// MMU off a held check may predate the change, so keep the busy test.
+// MMU off a held check may predate the change. Keep the state
+// check. The FSM cannot accept a new walk while the MMU is off.
 assign o_idle_store_ok = i_mmu_en ? (o_hit_ready && store_ok) :
-                                    (cacheable && !fsm_busy);
+                                    (cacheable && !fsm_waiting);
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && !i_mmu_en)
+        assert(fsm_busy == fsm_waiting) else $fatal(1, "TLB started a walk with MMU off");
+// synthesis translate_on
 
 endmodule : arm925t_tlb
 
