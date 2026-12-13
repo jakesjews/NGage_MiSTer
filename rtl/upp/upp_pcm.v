@@ -119,7 +119,11 @@ module upp_pcm #(
 
     always @(posedge clk) begin
         start <= 1'b0;
+        // A stopped stream contributes zero to both interpolation
+        // steps. Keep phase at zero while stopped, including the RUN
+        // write, so the packet decoder never drives this accumulator.
         if (run) facc <= tick ? fsum - FRAME_CLOCK : fsum;
+        else     facc <= {FW{1'b0}};
         if (f_take || start) rq_v <= 1'b0;
 
         if (tick) begin
@@ -146,7 +150,6 @@ module upp_pcm #(
                     if (run_set) begin
                         cur     <= 1'b0;
                         pos     <= 16'd0;
-                        facc    <= {FW{1'b0}};
                         start   <= 1'b1;
                     end
                     if (!wdata[0]) begin
