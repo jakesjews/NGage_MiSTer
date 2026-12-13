@@ -10,9 +10,6 @@
 
 namespace sim {
 
-// System PLL in NGage.sv. Standalone device benches set their own rate.
-constexpr uint64_t core_hz = 91'000'000ULL;
-
 inline int &failures() {
 	static int n = 0;
 	return n;

@@ -4,7 +4,7 @@
 // (model/hw/ngage_intc.c; docs/UPP_WD2.md). The QD clock is 104/3 MHz = 34.67 MHz:
 // the kernel converts microseconds with x34666/1000 (ekern 0x5031CB74) and its
 // tick reload 0x843E2 (0x5031C6F0) gives the EKA1 1/64 s tick. Each timer
-// counts down once every TIMER_DIV reference clocks, starting from the write
+// counts down once every TIMER_DIV clocks, the phase counted from the write
 // that (re)started it, as the model counts from the moment of the write.
 // NEM-4 uses the 26 MHz general timer clock with its 406,250-tick reload.
 //
@@ -28,7 +28,7 @@
 // (bit 1 set) or 0 with the timer stopped (bit 1 clear). A count of 0 runs
 // for 2^32 ticks. An explicit zero load on the configured Timer 1 one-shot
 // is due on its next tick, as required by QD NOS's zero-delay callback.
-// Otherwise the interrupt comes after C ticks of the selected timer.
+// Otherwise the interrupt comes TIMER_DIV * C clocks after the start.
 // An underflow and a register write at the same clock edge are taken in that
 // order (the model's timer fires before the next instruction runs): an
 // acknowledge then clears the new interrupt, a write of +0x10 restarts from
@@ -38,8 +38,7 @@
 // Accesses are 32-bit (upp_periph drops others, as the model's region does).
 module upp_timers #(
 	parameter int TIMER_DIV = 3,
-	parameter int NEM4_TIMER_DIV = 4,
-	parameter int SYS_DIV = 16             // clocks per 6.5 MHz pixel
+	parameter int NEM4_TIMER_DIV = 4
 ) (
 	input  logic        clk,
 	input  logic        reset,
@@ -56,11 +55,8 @@ module upp_timers #(
 );
 
 	localparam int MAX_DIV = TIMER_DIV > NEM4_TIMER_DIV ? TIMER_DIV : NEM4_TIMER_DIV;
-	// One CPU clock advances 16 phase units. One reference period
-	// (104 MHz) is SYS_DIV units. Carry the remainder over on reload
-	// to keep the QD's 104/3 MHz and NEM-4's 26 MHz timebases exact.
-	localparam int PW = $clog2(MAX_DIV * SYS_DIV + 16);
-	wire [PW-1:0] period = nem4 ? PW'(NEM4_TIMER_DIV * SYS_DIV) : PW'(TIMER_DIV * SYS_DIV);
+	localparam int PW = MAX_DIV > 1 ? $clog2(MAX_DIV) : 1;
+	wire [PW-1:0] last_phase = nem4 ? PW'(NEM4_TIMER_DIV - 1) : PW'(TIMER_DIV - 1);
 
 	logic [31:0]   cnt    [0:5];
 	logic [31:0]   reload [0:5];
@@ -84,8 +80,7 @@ module upp_timers #(
 	generate
 		for (t = 0; t < 6; t++) begin : g_timer
 			wire hit  = wr && n == 3'(t);
-			wire [PW-1:0] advanced = pre[t] + PW'(16);
-			wire tick = running[t] && advanced >= period;
+			wire tick = running[t] && pre[t] == last_phase;
 
 			always_ff @(posedge clk) begin
 				logic [31:0]   c;
@@ -98,7 +93,7 @@ module upp_timers #(
 
 				// the tick: an underflow comes before a write at the same edge,
 				// as the model's timer fires before the next instruction
-				if (run) p = tick ? advanced - period : advanced;
+				if (run) p = tick ? '0 : p + 1'd1;
 				if (tick) begin
 					if (c == 32'd1) begin
 						irq_n = 1'b1;

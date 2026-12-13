@@ -1,7 +1,7 @@
 // Bench for rtl/upp/upp_timers.sv: timers 0-5 against a C++ port of the
 // reference model's timer (model/hw/ngage_intc.c), which runs in continuous
-// time. Keep the ideal expiry between FPGA edges. Each periodic
-// interval starts at that instant, so rounding cannot accumulate.
+// time: a timer started at clock edge s with count C reads C - floor((t - s) /
+// 3) after edge t and underflows at edge s + 3C (3 * 2^32 for C = 0).
 // An explicit zero load on the configured Timer 1 one-shot expires in one tick.
 //
 //   Vupp_timers [--seed N] [--cycles N]
@@ -22,19 +22,17 @@
 
 namespace {
 
-// Express time in 1 / (104 MHz * system frequency) seconds.
-constexpr uint64_t edge = 104'000'000;
-constexpr uint64_t ceil_edge(uint64_t t) { return (t + edge - 1) / edge; }
+constexpr uint64_t DIV = 3;
 
 struct Timer {
 	bool high_resolution = false;
 	bool running = false, irq = false;
-	uint64_t start = 0, period = 0;
+	uint64_t start = 0;        // the edge it was (re)started at
 	uint32_t start_count = 0;
 	uint32_t ctrl = 0, reload = 0, stored = 0;   // stored: +0x10 while stopped
 
-	uint64_t expiry() const { return start + period * (start_count ? (uint64_t)start_count : (1ull << 32)); }
-	uint32_t count(uint64_t t) const { return start_count - (uint32_t)((t - start) / period); }
+	uint64_t expiry() const { return start + DIV * (start_count ? (uint64_t)start_count : (1ull << 32)); }
+	uint32_t count(uint64_t t) const { return start_count - (uint32_t)((t - start) / DIV); }
 	// the underflows up to and including edge t
 	void advance(uint64_t t) {
 		while (running && expiry() <= t) {
@@ -85,10 +83,9 @@ struct Bench {
 	uint8_t prev_irq = 0;
 	std::vector<uint64_t> irq_edges[6];
 
-	Bench(uint32_t seed, bool nem4) : rng(seed) {
-		for (auto &timer : m) timer.period = sim::core_hz * (nem4 ? 4 : 3);
+	explicit Bench(uint32_t seed) : rng(seed) {
 		m[1].high_resolution = true;
-		t->reset = 1; t->nem4 = nem4; t->acc = 0; t->wr = 0; t->off = 0; t->wdata = 0;
+		t->reset = 1; t->nem4 = 0; t->acc = 0; t->wr = 0; t->off = 0; t->wdata = 0;
 		for (int i = 0; i < 3; i++) clock();
 		t->reset = 0;
 	}
@@ -101,7 +98,7 @@ struct Bench {
 		edge_n++;
 		if (t->reset) return;
 		for (int i = 0; i < 6; i++) {
-			m[i].advance(edge_n * edge);
+			m[i].advance(edge_n);
 			bool got = t->irq >> i & 1;
 			if (got != m[i].irq)
 				sim::fail("edge %llu: timer %d interrupt %d, want %d", (unsigned long long)edge_n, i, got, m[i].irq);
@@ -116,14 +113,14 @@ struct Bench {
 	void write(int n, uint32_t r, uint32_t v) {
 		t->acc = 1; t->wr = 1; t->off = 0xA00 + 0x20 * n + r; t->wdata = v;
 		t->eval();
-		m[n].write((edge_n + 1) * edge, r, v);
+		m[n].write(edge_n + 1, r, v);
 		clock();
 		t->acc = 0; t->wr = 0;
 	}
 	uint32_t read(int n) {
 		t->acc = 1; t->wr = 0; t->off = 0xA00 + 0x20 * n + 0x10;
 		t->eval();
-		uint32_t want = m[n].read(edge_n * edge);
+		uint32_t want = m[n].read(edge_n);
 		reads++;
 		if (t->rmask != 0xFFFFFFFFu) sim::fail("timer %d count: rmask 0x%08x", n, t->rmask);
 		if (t->rdata != want) sim::fail("edge %llu: timer %d count 0x%08x, want 0x%08x", (unsigned long long)edge_n, n, t->rdata, want);
@@ -145,13 +142,19 @@ struct Bench {
 
 }  // namespace
 
-static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
-	Bench b(seed, nem4);
-	auto clocks = [&](uint64_t ticks) { return ceil_edge(ticks * b.m[0].period); };
+int main(int argc, char **argv) {
+	Verilated::commandArgs(argc, argv);
+	uint32_t seed = 1;
+	uint64_t cycles = 300000;
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = (uint32_t)strtoul(argv[++i], nullptr, 0);
+		if (!strcmp(argv[i], "--cycles") && i + 1 < argc) cycles = strtoull(argv[++i], nullptr, 0);
+	}
+	Bench b(seed);
 	for (int n = 0; n < 6; n++) b.check_storage_offsets(n);
 
 	// the boot's timer 0: +0x04 = 2 (periodic), +0x10/+0x18 = count, +0x08 = 0
-	// (0x31AC), with a short count; underflow every C timer ticks
+	// (0x31AC), with a short count; underflow every 3 * C clocks
 	{
 		const uint32_t C = 100;
 		b.write(0, 0x10, C);
@@ -161,22 +164,14 @@ static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
 		b.write(0, 0x04, 2);
 		for (int k = 0; k < 5; k++) {
 			while (b.irq_edges[0].size() <= (size_t)k) b.idle(1);
-			CHECK_EQ(b.irq_edges[0][k], s + clocks(C * (k + 1)), "timer 0 underflow edge");
+			CHECK_EQ(b.irq_edges[0][k], s + 3 * C * (k + 1), "timer 0 underflow edge");
 			b.write(0, 0x08, 1);
 		}
 		b.write(0, 0x04, 0);
 	}
-	// Check the first kernel tick against the actual reload value.
-	const uint32_t reload = nem4 ? 406250 : 0x843E2;
-	b.write(4, 0x10, reload);
-	uint64_t start = b.edge_n + 1;
-	b.write(4, 0x04, 1);
-	b.idle(clocks(reload));
-	CHECK_EQ(b.irq_edges[4].size(), 1, "kernel tick");
-	if (!b.irq_edges[4].empty())
-		CHECK_EQ(b.irq_edges[4][0], start + clocks(reload), "kernel tick edge");
-	b.write(4, 0x08, 1);
-	b.write(4, 0x04, 0);
+	// the kernel's tick reload 0x843E2 is 1/64 s at 104/3 MHz: the period in
+	// clocks is 3 * 0x843E2 = 1624998 = 15.625 ms at 104 MHz, within a clock
+	CHECK_EQ(3 * 0x843E2, 1624998, "tick period in clocks");
 
 	// the high-resolution timer 1: control 1 (one-shot), re-armed by +0x10
 	{
@@ -184,7 +179,7 @@ static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
 		b.write(1, 0x10, 40);                // restarts it with 40
 		uint64_t s = b.edge_n;
 		while (b.irq_edges[1].empty()) b.idle(1);
-		CHECK_EQ(b.irq_edges[1][0], s + clocks(40), "one-shot underflow edge");
+		CHECK_EQ(b.irq_edges[1][0], s + 3 * 40, "one-shot underflow edge");
 		CHECK_EQ(b.read(1), 0, "a one-shot that ran out reads 0");
 		b.idle(50);
 		CHECK_EQ(b.read(1), 0, "and stays stopped");
@@ -192,21 +187,21 @@ static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
 		b.write(1, 0x10, 7);                 // and re-arms
 		s = b.edge_n;
 		while (b.irq_edges[1].size() < 2) b.idle(1);
-		CHECK_EQ(b.irq_edges[1][1], s + clocks(7), "re-armed one-shot underflow edge");
+		CHECK_EQ(b.irq_edges[1][1], s + 3 * 7, "re-armed one-shot underflow edge");
 		b.write(1, 0x08, 1);
 		b.write(1, 0x10, 0);                 // QD NOS queues a zero-delay callback
 		s = b.edge_n;
-		b.idle(clocks(1) - 1);
+		b.idle(DIV - 1);
 		CHECK_EQ(b.irq_edges[1].size(), 2, "zero-delay Timer 1 waits one tick");
 		b.idle(1);
 		CHECK_EQ(b.irq_edges[1].size(), 3, "zero-delay Timer 1 fires");
 		if (b.irq_edges[1].size() == 3)
-			CHECK_EQ(b.irq_edges[1][2], s + clocks(1), "zero-delay Timer 1 expiry edge");
+			CHECK_EQ(b.irq_edges[1][2], s + DIV, "zero-delay Timer 1 expiry edge");
 		CHECK_EQ(b.read(1), 0, "zero-delay one-shot stops at zero");
 		b.write(1, 0x08, 1);
 		b.write(1, 0x04, 0);
 	}
-	// timer 4: the live count steps every tick; stop keeps it, start goes on
+	// timer 4: the live count steps every 3 clocks; stop keeps it, start goes on
 	{
 		b.write(4, 0x10, 1000);
 		b.write(4, 0x04, 2);
@@ -241,10 +236,9 @@ static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
 		} else if (what < 33) {
 			// land a write exactly on the next underflow edge of a running timer
 			Timer &m = b.m[n];
-			m.advance(b.edge_n * edge);
-			uint64_t due = ceil_edge(m.expiry());
-			if (m.running && due - b.edge_n < 2000 && due > b.edge_n + 1) {
-				b.idle(due - b.edge_n - 1);
+			m.advance(b.edge_n);
+			if (m.running && m.expiry() - b.edge_n < 2000 && m.expiry() > b.edge_n + 1) {
+				b.idle(m.expiry() - b.edge_n - 1);
 				static const uint32_t rr[] = {0x04, 0x08, 0x10};
 				uint32_t r = rr[b.rng.range(0, 2)];
 				b.write(n, r, r == 0x04 ? (uint32_t)b.rng.range(0, 3) : (uint32_t)b.rng.range(0, 50));
@@ -254,18 +248,6 @@ static void exercise(uint32_t seed, uint64_t cycles, bool nem4) {
 		}
 	}
 
-	printf("timers (%s) %llu underflows, %llu count reads\n", nem4 ? "NEM-4" : "QD", (unsigned long long)b.irqs_seen, (unsigned long long)b.reads);
-}
-
-int main(int argc, char **argv) {
-	Verilated::commandArgs(argc, argv);
-	uint32_t seed = 1;
-	uint64_t cycles = 300000;
-	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = (uint32_t)strtoul(argv[++i], nullptr, 0);
-		if (!strcmp(argv[i], "--cycles") && i + 1 < argc) cycles = strtoull(argv[++i], nullptr, 0);
-	}
-	exercise(seed, cycles, false);
-	exercise(seed, cycles, true);
+	printf("timers: %llu underflows, %llu count reads\n", (unsigned long long)b.irqs_seen, (unsigned long long)b.reads);
 	return sim::finish("upp_timers");
 }

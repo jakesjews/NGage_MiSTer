@@ -65,8 +65,8 @@
 // its way, a CBUS transfer).
 module upp_periph #(
 	parameter int TIMER_DIV          = 3,              // 104 / 3 = 34.67 MHz
-	parameter int MMC_DIV            = 4,              // CLK_HZ / 4, 22.75 MHz at 91 MHz
-	parameter int MMC_TIMEOUT_LOG2   = 23,             // timeout in MMC clocks
+	parameter int MMC_DIV            = 4,              // 104 / 4 = 26 MHz (12 is the phone's own rate, the service manual's 8.66 MHz, for an accuracy build)
+	parameter int MMC_TIMEOUT_LOG2   = 23,             // 2^23 / 26 MHz = 322.6 ms (21 at MMC_DIV = 12)
 	parameter int LCD_WR_LOW         = 2,
 	parameter int LCD_WR_HIGH        = 2,
 	parameter int LCD_RD_LOW         = 4,
@@ -381,9 +381,7 @@ module upp_periph #(
 	);
 	assign dbg_src0 = src[31:0];
 
-	// The timer rate follows the phone, independently of CPU throughput.
-	upp_timers #(.TIMER_DIV(TIMER_DIV), .NEM4_TIMER_DIV(4),
-		.SYS_DIV(CLK_HZ / 6_500_000)) timers (
+	upp_timers #(.TIMER_DIV(TIMER_DIV), .NEM4_TIMER_DIV(CLK_HZ / 26_000_000)) timers (
 		.clk(clk),
 		.reset(reset),
 		.nem4(nem4),

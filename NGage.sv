@@ -24,8 +24,8 @@
 // the MiSTer-side blocks (rtl/mister: the flash images in DDR3, the C: save
 // file, the wall clock, the debug rings). The reasons for
 // the choices below are in docs/PROGRESS-LOG.md.
-// The system PLL runs at 91 MHz. Keep the LCD, guest clocks and real-time
-// peripherals on their own rates as the number of clocks per pixel changes.
+// clk_sys is 104 MHz, 4 x 26 MHz, the phone's reference: the MCU, flash,
+// timer and MMC clocks divide from it exactly.
 
 module emu #(
 	// the CPU's cache sizes in bytes: 32 KB each (rtl/cpu/arm925t.sv).
@@ -35,8 +35,6 @@ module emu #(
 ) (
 	`include "sys/emu_ports.vh"
 );
-
-localparam int SYS_HZ = 91_000_000;
 
 ///////// Default values for ports not used in this core /////////
 
@@ -228,7 +226,7 @@ wire  [7:0] rtc_days;
 wire [31:0] rtc_date;
 wire        c_blank /* verilator public_flat_rd */;         // from ddram_flash: CS1's C: area is erased
 
-rtc_wall #(.CLK_HZ(SYS_HZ)) rtc_wall
+rtc_wall rtc_wall
 (
 	.clk(clk_sys),
 	.rtc(rtc_hps),
@@ -267,12 +265,7 @@ wire reset = reset_slow;
 // The date block (pmm_date) also reads; it is the only loader reader.
 wire        ld_busy, ld_we, ld_rd, ld_valid, dl_we, fs_we, tr_we, kt_we, pm_we, pd_we, pd_rd;
 wire  [1:0] dl_loaded;
-// The CS0 image size selects the model on the last download clock.
-// The flash download keeps memory in reset through the following
-// clock, so distribute the selection from local registers in reset.
-wire        loaded_nem4;
-(* maxfan = 24 *) reg nem4 /* verilator public_flat_rd */ = 1'b0;
-always @(posedge clk_sys) nem4 <= loaded_nem4;
+wire        nem4 /* verilator public_flat_rd */;
 wire        profile_match;
 wire  [7:0] ld_be, dl_be, fs_be, tr_be, kt_be, pm_be, pd_be;
 wire [28:0] ld_addr, dl_addr, fs_addr, tr_addr, kt_addr, pm_addr, pd_addr;
@@ -319,7 +312,7 @@ ddram_loader ddram_loader
 	.ddram_rd(),
 	.loaded(dl_loaded),
 	.profile_match(profile_match),
-	.nem4(loaded_nem4)
+	.nem4(nem4)
 );
 
 assign DDRAM_CLK = clk_sys;
@@ -362,7 +355,7 @@ wire [15:0] sdram_dq_o, sdram_dq_oe;
 (* maxfan = 32 *) reg mem_reset = 1'b1;
 always @(posedge clk_sys) mem_reset <= reset | ~sdram_ready;
 
-ngage_mem #(.CLK_HZ(SYS_HZ)) ngage_mem
+ngage_mem ngage_mem
 (
 	.clk(clk_sys),
 	.reset(mem_reset),
@@ -481,7 +474,7 @@ always @(posedge clk_sys) begin
 	if (sys_reset) save_owner_pmm <= 1'b0;
 end
 
-flash_save #(.QUIET_CLKS(SYS_HZ / 10), .MAX_CLKS(2 * SYS_HZ)) flash_save (
+flash_save flash_save (
 	.clk(clk_sys), .reset(sys_reset),
 	.img_mounted(img_mounted[0]), .img_readonly(img_readonly), .img_size(img_size),
 	.sd_lba(sd_lba[0]), .sd_blk_cnt(sd_blk_cnt[0]), .sd_rd(sd_rd[0]), .sd_wr(sd_wr[0]), .sd_ack(sd_ack[0]),
@@ -494,8 +487,7 @@ flash_save #(.QUIET_CLKS(SYS_HZ / 10), .MAX_CLKS(2 * SYS_HZ)) flash_save (
 	.saving_on(), .unsaved(), .present(fs_present), .active(fs_active), .note(fs_note), .saved(fs_saved)
 );
 
-flash_save #(.QUIET_CLKS(SYS_HZ / 10), .MAX_CLKS(2 * SYS_HZ),
-	.BASE_ADDR(29'h0664_0000), .BLOCK_BITS(7), .LEGACY_FULL_IMAGE(0)) pmm_save (
+flash_save #(.BASE_ADDR(29'h0664_0000), .BLOCK_BITS(7), .LEGACY_FULL_IMAGE(0)) pmm_save (
 	.clk(clk_sys), .reset(sys_reset),
 	.img_mounted(img_mounted[2]), .img_readonly(img_readonly), .img_size(img_size),
 	.sd_lba(sd_lba[2]), .sd_blk_cnt(sd_blk_cnt[2]), .sd_rd(sd_rd[2]), .sd_wr(sd_wr[2]), .sd_ack(sd_ack[2]),
@@ -557,8 +549,7 @@ ngage_d550_boot audio_boot (
 	.rx_data(adsp_rx_data)
 );
 
-upp_periph #(.CLK_HZ(SYS_HZ), .POWER_ON_HOLD_CLKS(3 * SYS_HZ),
-	.ALARM_CLKS(7_995_392 / 16 * (SYS_HZ / 6_500_000))) upp_periph
+upp_periph upp_periph
 (
 	.clk(clk_sys),
 	.reset(mem_reset),
@@ -683,16 +674,8 @@ end endgenerate
 // Out of reset once the board and both raw flash chips are ready.
 // The start also waits for MiSTer's clock, up to RTC_WAIT_CLKS.
 // Main sends it once, after the launcher's files.
-localparam int RTC_WAIT_CLKS = 3 * SYS_HZ;
+localparam int RTC_WAIT_CLKS = 312_000_000;
 wire        images_in /* verilator public_flat_rd */ = (&dl_loaded) && profile_match;
-reg         images_ready = 0;
-always @(posedge clk_sys) images_ready <= images_in;
-// synthesis translate_off
-always @(posedge clk_sys) if (!sys_reset && !mem_reset && !reset) begin
-	assert (images_in == images_ready);
-	assert (nem4 == loaded_nem4);
-end
-// synthesis translate_on
 reg  [28:0] rtc_timer = 0;
 reg         rtc_wait = 1'b1;
 always @(posedge clk_sys) begin
@@ -728,7 +711,7 @@ pmm_date pmm_date (
 	.ld_busy(ld_busy || ld_own != LD_DATE), .ld_valid(ld_valid), .ld_data(ld_data)
 );
 
-always @(posedge clk_sys) cpu_reset <= mem_reset | ~images_ready | rtc_wait |
+always @(posedge clk_sys) cpu_reset <= mem_reset | ~images_in | rtc_wait |
 	(cpu_reset && pd_wanted && !pd_done) | pd_start | pd_busy;
 wire unused_pd = &{1'b0, pd_patched};
 
@@ -976,7 +959,7 @@ keypad_matrix keypad_matrix
 ///////////////////////   BLUETOOTH   ////////////////////////////
 
 // the Bluetooth module: a controller with nobody in range
-bt_module #(.CLK_HZ(SYS_HZ)) bt_module
+bt_module bt_module
 (
 	.clk(clk_sys),
 	.reset(mem_reset),
@@ -1004,7 +987,7 @@ wire        lcd_on;
 wire       lcd_frame_ev, lcd_pix_ev;
 wire [7:0] lcd_pix_y;
 
-lcd_panel #(.CLK_HZ(SYS_HZ)) lcd_panel
+lcd_panel lcd_panel
 (
 	.clk(clk_sys),
 	.reset(sys_reset || (nem4 && mem_reset)),
@@ -1081,14 +1064,14 @@ always @(posedge clk_sys) begin
 	if (cpu_reset) begin
 		dbg_sec_pre <= 0;
 		dbg_sec     <= 0;
-	end else if (dbg_sec_pre == 27'(SYS_HZ - 1)) begin
+	end else if (dbg_sec_pre == 27'd103_999_999) begin
 		dbg_sec_pre <= 0;
 		if (dbg_sec != 8'hFF) dbg_sec <= dbg_sec + 1'd1;
 	end else begin
 		dbg_sec_pre <= dbg_sec_pre + 1'd1;
 	end
 end
-wire        dbg_tick = dbg_sec_pre == 27'(SYS_HZ - 1);   // the second's last clock
+wire        dbg_tick = dbg_sec_pre == 27'd103_999_999;   // the second's last clock
 
 // per-second counters for the overlay (rtl/mister/dbg_counters.sv)
 wire        dbg_bus_pend  = wb_cyc && wb_stb && !wb_ack && !wb_err;
@@ -1387,7 +1370,7 @@ wire       ce_pix;
 wire       hs, vs, hblank, vblank;
 wire [7:0] r, g, b;
 
-video_out #(.CE_DIV(SYS_HZ / 6_500_000)) video_out
+video_out video_out
 (
 	.clk(clk_sys),
 	.reset(sys_reset),

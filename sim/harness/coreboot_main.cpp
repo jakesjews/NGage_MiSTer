@@ -15,7 +15,7 @@
 //   --rtc "Y-M-D h:m:s"  MiSTer's RTC (default 2004-06-01 12:00:00, as
 //                      sim/cpu/model/run_model.sh starts the model)
 //   --keys FILE        key script, as the model's: lines "<seconds> down|up
-//                      <key>", seconds of simulated time
+//                      <key>", seconds of simulated time (104 MHz clocks)
 //   --devlog           DIR/dev.log: every CPU access to a device, in the format
 //                      of sim/cpu/model/trace_plugin.c ("M n R|W size pa value
 //                      pc"; n = instructions executed, counted as QEMU's
@@ -202,7 +202,7 @@ const KeyName key_names[] = {
 };
 struct KeyEvent { uint64_t clock; bool down; const KeyName *k; };
 
-constexpr double CLK_HZ = sim::core_hz;
+constexpr double CLK_HZ = 104e6;
 
 struct Bench {
 	Vemu *t = new Vemu;
@@ -355,7 +355,7 @@ struct Bench {
 			}
 	}
 	DdramModel dm{51u << 20, 5};
-	SdramChip chip{9, SdramTiming{1.e9 / CLK_HZ}};
+	SdramChip chip{9};
 	// MMC image on SD slot 0
 	std::vector<uint8_t> img;
 	int sd_state = 0, sd_delay = 0, sd_word = 0, sd_words = 0;
