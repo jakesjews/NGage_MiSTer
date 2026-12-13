@@ -7069,7 +7069,7 @@ module arm925t_decode (
 			;
 	end
 	reg [5:0] producer_hazard;
-	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or d2[94-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_24
+	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or i_load_speculate or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_24
 		reg [3:0] reads;
 		reg [1:0] writes;
 		if (_sv2v_0)
@@ -7091,7 +7091,7 @@ module arm925t_decode (
 					end
 					if (pending != 0)
 						reserve_writer[pending * 2+:2] = writes & {2 {(i_load_valid[pending] && i_load_speculate[pending]) && !(|reads)}};
-					producer_hazard[pending] = i_load_valid[pending] && (((!i_load_speculate[pending] || (pending == 0)) && (|reads || |writes)) || ((pending == 1) && |(reads & d2[94-:4])));
+					producer_hazard[pending] = i_load_valid[pending] && ((|reads && !i_load_speculate[pending]) || (|writes && ((pending == 0) || !i_load_speculate[pending])));
 				end
 		end
 		load_hazard = (|producer_hazard || (d2[77] && is_locked(d2[79+:6]))) || (d2[78] && is_locked(d2[85+:6]));
@@ -7110,6 +7110,15 @@ module arm925t_decode (
 	always @(posedge i_clk)
 		if ((mcr_hold && !i_reset) && !i_flush)
 			;
+	always @(posedge i_clk)
+		if (((!i_reset && !i_flush) && out_valid) && i_ready) begin : sv2v_autoblock_28
+			reg signed [31:0] src;
+			for (src = 0; src < 4; src = src + 1)
+				if (issued[95 + src]) begin
+					if (issued[91 + src])
+						;
+				end
+		end
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -7176,7 +7185,7 @@ module arm925t_decode (
 	reg [3:0] wt_hit_b;
 	reg [3:0] wt_hit_c;
 	reg [15:0] wt_select;
-	always @(*) begin : sv2v_autoblock_28
+	always @(*) begin : sv2v_autoblock_29
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7191,7 +7200,7 @@ module arm925t_decode (
 				wt_select[n * 4] = ((!wt_hit_c[n] && i_wen) && !wt_hit_b[n]) && wt_hit_a[n];
 			end
 	end
-	always @(*) begin : sv2v_autoblock_29
+	always @(*) begin : sv2v_autoblock_30
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7199,7 +7208,7 @@ module arm925t_decode (
 			o_value[n * 32+:32] = (((values[n * 32+:32] & {32 {write_through_match[(n * 4) + 3]}}) | (write_through_data[0+:32] & {32 {write_through_match[n * 4]}})) | (write_through_data[32+:32] & {32 {write_through_match[(n * 4) + 1]}})) | (write_through_data[64+:32] & {32 {write_through_match[(n * 4) + 2]}});
 	end
 	always @(posedge i_clk)
-		if (!i_reset && out_valid) begin : sv2v_autoblock_30
+		if (!i_reset && out_valid) begin : sv2v_autoblock_31
 			reg signed [31:0] n;
 			for (n = 0; n < 4; n = n + 1)
 				;
@@ -7226,7 +7235,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_31
+				begin : sv2v_autoblock_32
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7268,7 +7277,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_32
+				begin : sv2v_autoblock_33
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7278,7 +7287,7 @@ module arm925t_decode (
 				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
-				begin : sv2v_autoblock_33
+				begin : sv2v_autoblock_34
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						o_pending[src] <= ((d2[95 + src] && i_load_valid[4]) && !i_w_load_hit) && (d2[99 + (src * 6)+:6] == i_load_tag[24+:6]);

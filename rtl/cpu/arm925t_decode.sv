@@ -810,9 +810,11 @@ module arm925t_decode  (
                 else $fatal(1,"Direct branch admission lost its redirect");
     end
     // synthesis translate_on
-    // A load in S and all non-speculative loads interlock both
-    // reads and writes here. Early reads must also wait for A.
-    // Independent writes behind speculative loads wait in S.
+    // Consumers of speculative scalar loads already carry their
+    // interlock into S. The A and M checks there include operands
+    // needed before rotation. Block writes behind S here, since
+    // the independent writer reservations start with A. Keep the
+    // full D2 interlock for partial blocks, PC loads and swaps.
     logic [5:0] producer_hazard;
     always_comb begin
         logic [3:0] reads;
@@ -826,8 +828,8 @@ module arm925t_decode  (
             if(pending!=0)reserve_writer[pending]=writes&{2{i_load_valid[pending]&&
                 i_load_speculate[pending]&&!(|reads)}};
             producer_hazard[pending]=i_load_valid[pending]&&
-                (((!i_load_speculate[pending]||pending==0)&&((|reads)||(|writes)))||
-                 (pending==1&&|(reads&d2.early)));
+                (((|reads)&&!i_load_speculate[pending])||
+                 ((|writes)&&(pending==0||!i_load_speculate[pending])));
         end
         load_hazard=(|producer_hazard) ||
             (d2.writes[0] && is_locked(d2.dest[0])) ||
@@ -849,6 +851,16 @@ module arm925t_decode  (
     // synthesis translate_off
     always @(posedge i_clk) if (mcr_hold&&!i_reset&&!i_flush)
         assert (fenced&&!step) else $fatal(1,"MCR lost its decode fence");
+    // synthesis translate_on
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&i_ready)
+        for(int src=0;src<4;src++)if(issued.used[src])begin
+            assert (!i_load_valid[1]||issued.tag[src]!=i_load_tag[1])
+                else $fatal(1,"Issued before the producer left A");
+            if(issued.early[src])
+                assert (!i_forward_load[0]||issued.tag[src]!=i_forward_tag[0][0])
+                    else $fatal(1,"Early operand issued before the producer left M");
+        end
     // synthesis translate_on
     // Launch a RAM read before the cache reply can stall D2.
     // The committed tag either names this row or stays where it
