@@ -337,6 +337,30 @@ module arm925t_decode  (
         end
         return result;
     endfunction
+    // ARM encodings are disjoint. Combine the class bits directly,
+    // using UND as the default so reserved words need no priority mux.
+    // The exception cases for empty lists, signed stores and user
+    // CP15 accesses qualify the individual terms before encoding.
+    function automatic [3:0] arm_kind(input logic [31:0] ins, input logic user_mode);
+        logic [3:0] bits;
+        bits=({4{ins[27:24]==4'hf}} & (K_SWI^K_UND)) |
+            ({4{ins[27:25]==3'b101}} & (K_BRANCH^K_UND)) |
+            ({4{ins[27:25]==3'b100&&(|ins[15:0])}} & (K_BLOCK^K_UND)) |
+            ({4{ins[27:26]==2'b01&&!(ins[25]&&ins[4])}} & (K_MEM^K_UND)) |
+            ({4{(ins&32'h0fc000f0)==32'h00000090}} & (K_MUL^K_UND)) |
+            ({4{(ins&32'h0f8000f0)==32'h00800090}} & (K_MULL^K_UND)) |
+            ({4{(ins&32'h0fb00ff0)==32'h01000090}} & (K_SWP^K_UND)) |
+            ({4{(ins&32'h0ffffff0)==32'h012fff10}} & (K_BX^K_UND)) |
+            ({4{(ins&32'h0fbf0fff)==32'h010f0000}} & (K_MRS^K_UND)) |
+            ({4{(ins&32'h0fb0fff0)==32'h0120f000||(ins&32'h0fb0f000)==32'h0320f000}} & (K_MSR^K_UND)) |
+            ({4{ins[27:24]==4'he&&ins[4]&&ins[11:8]==4'hf&&!user_mode}} & (K_CP^K_UND)) |
+            ({4{ins[27:25]==0&&ins[7]&&ins[4]&&ins[6:5]!=0&&(ins[20]||!ins[6])}} & (K_MEM^K_UND)) |
+            ({4{ins[27:26]==0&&!(ins[7]&&ins[4]&&!ins[25])&&(ins[20]||ins[24:23]!=2'b10)}} & (K_DP^K_UND));
+        return K_UND^(bits&{4{ins[31:28]!=4'hf}});
+    endfunction
+
+    // Reference for the direct ARM and Thumb classifier checks.
+    // synthesis translate_off
     function automatic [3:0] classify(input logic [31:0] ins,
         input logic [4:0] raw_class, input logic thumb, und, user_mode, empty_list);
         logic [3:0] k;
@@ -361,6 +385,7 @@ module arm925t_decode  (
             (thumb&&raw_class==5'b11101) || (k==K_BLOCK&&empty_list)) k=K_UND;
         return k;
     endfunction
+    // synthesis translate_on
 
     // A suffix is kept as its own architectural record. Paired target
     // optimization uses the dedicated prefix register, not Thumb expansion.
@@ -433,7 +458,7 @@ module arm925t_decode  (
     // ARM already arrives in its final encoding. Capture the selected
     // class with the same slot and enable as the packet, including stalls.
     wire [3:0] incoming_kind = i_thumb ? thumb_kind(i_word[15:0]) :
-        classify(i_word,5'd0,1'b0,1'b0,i_mode==5'h10,i_word[15:0]==0);
+        arm_kind(i_word,i_mode==5'h10);
     (* dont_retime *) logic [3:0] d1_kind[0:1];
     assign front=(d1[0]&{$bits(packet_t){head_select[0]}})|
                  (d1[1]&{$bits(packet_t){head_select[1]}});

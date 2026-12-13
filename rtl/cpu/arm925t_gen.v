@@ -6460,6 +6460,15 @@ module arm925t_decode (
 			bank = result;
 		end
 	endfunction
+	function automatic [3:0] arm_kind;
+		input reg [31:0] ins;
+		input reg user_mode;
+		reg [3:0] bits;
+		begin
+			bits = (((((((((((({4 {ins[27:24] == 4'hf}} & (K_SWI ^ K_UND)) | ({4 {ins[27:25] == 3'b101}} & (K_BRANCH ^ K_UND))) | ({4 {(ins[27:25] == 3'b100) && |ins[15:0]}} & (K_BLOCK ^ K_UND))) | ({4 {(ins[27:26] == 2'b01) && !(ins[25] && ins[4])}} & (K_MEM ^ K_UND))) | ({4 {(ins & 32'h0fc000f0) == 32'h00000090}} & (K_MUL ^ K_UND))) | ({4 {(ins & 32'h0f8000f0) == 32'h00800090}} & (K_MULL ^ K_UND))) | ({4 {(ins & 32'h0fb00ff0) == 32'h01000090}} & (K_SWP ^ K_UND))) | ({4 {(ins & 32'h0ffffff0) == 32'h012fff10}} & (K_BX ^ K_UND))) | ({4 {(ins & 32'h0fbf0fff) == 32'h010f0000}} & (K_MRS ^ K_UND))) | ({4 {((ins & 32'h0fb0fff0) == 32'h0120f000) || ((ins & 32'h0fb0f000) == 32'h0320f000)}} & (K_MSR ^ K_UND))) | ({4 {(((ins[27:24] == 4'he) && ins[4]) && (ins[11:8] == 4'hf)) && !user_mode}} & (K_CP ^ K_UND))) | ({4 {((((ins[27:25] == 0) && ins[7]) && ins[4]) && (ins[6:5] != 0)) && (ins[20] || !ins[6])}} & (K_MEM ^ K_UND))) | ({4 {((ins[27:26] == 0) && !((ins[7] && ins[4]) && !ins[25])) && (ins[20] || (ins[24:23] != 2'b10))}} & (K_DP ^ K_UND));
+			arm_kind = K_UND ^ (bits & {4 {ins[31:28] != 4'hf}});
+		end
+	endfunction
 	function automatic [3:0] classify;
 		input reg [31:0] ins;
 		input reg [4:0] raw_class;
@@ -6600,7 +6609,7 @@ module arm925t_decode (
 			thumb_kind = k;
 		end
 	endfunction
-	wire [3:0] incoming_kind = (i_thumb ? thumb_kind(i_word[15:0]) : classify(i_word, 5'd0, 1'b0, 1'b0, i_mode == 5'h10, i_word[15:0] == 0));
+	wire [3:0] incoming_kind = (i_thumb ? thumb_kind(i_word[15:0]) : arm_kind(i_word, i_mode == 5'h10));
 	(* dont_retime *) reg [3:0] d1_kind [0:1];
 	assign front = (d1[0] & {241 {head_select[0]}}) | (d1[1] & {241 {head_select[1]}});
 	(* keep *) wire [31:0] arm_target = front[176-:32] + {{6 {front[200]}}, front[200:177], 2'b00};
