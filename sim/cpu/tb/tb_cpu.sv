@@ -139,7 +139,7 @@ module tb_cpu #(
 		.dbg_dcache (p_dcache)
 	);
 
-	assign p_lock  = dut.u_top.dc_lock;
+	assign p_lock  = dut.u_top.dc_lock_any ? 64'd1 << dut.u_top.dc_lock_tag : 64'd0;
 	assign p_stall = dut.u_top.o_dbg_stall;
 	assign p_dreq  = dut.u_top.cpu_dc_stb;
 	assign p_dva   = dut.u_top.cpu_daddr_va;
@@ -274,10 +274,11 @@ module tb_cpu #(
                 (`A9.d_used[src]&&producer_writes[prod*2+lane]&&
                 source_tags[src*6+:6]==producer_tags[prod*12+lane*6+:6]))
                 else $fatal(1,"ARM9 forwarding match lost its producer/consumer owner");
-    // W's lock select belongs to the held request, including reload/SWP.
+    // W must recognize the returned destination through a held
+    // request, a reload and either half of SWP.
     // A first qualified hit must forward precisely the word being retired.
     always @(posedge clk) if(!reset)begin
-        assert (`A9.w_load_select == (64'd1 << `A9.o_dc_reg_idx_bin))
+        assert (`A9.w_return == (|(`A9.i_dc_reg_idx & (64'd1 << `A9.o_dc_reg_idx_bin))))
             else $fatal(1,"ARM9 W lock selector lost its destination owner");
         if(`A9.wb_complete&&`A9.request&&!`A9.o_data_wb_we&&
            `A9.i_data_short_hit&&!`A9.w_waited&&!`A9.wb_exception)

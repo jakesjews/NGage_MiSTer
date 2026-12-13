@@ -4,7 +4,7 @@ module execute_cache_tb;
     logic i_clk,i_reset,i_flush,i_ready;
     logic [31:0] i_cpsr,i_backend_target;
     logic i_backend_thumb,i_predictor_clear;
-    logic [39:0] i_locked;
+    logic [6:0] i_locked;
     logic [31:0] i_data;
     logic i_ack,i_error,i_retry,i_fill_pending,i_fill_done,i_fill_fault;
     logic o_execute_ready;

@@ -14,7 +14,7 @@
 // REQ_FF: the cache request takes the fill boundary into account at
 // its register. W's flush is registered separately on the same edge.
 // RETURN_READY_FF: the return owner's lock comes from the cache's
-// registered lookup of lock_nxt (arm925t_dcache_fsm o_lock_return).
+// registered destination match (arm925t_dcache_fsm o_lock_return).
 // TRUST_FF: the trust (the cache FSM's i_data_short_trust) and W's hit
 // candidate are registers of their own.
 // LOAD_CLASS: M, W and the skid record carry their load-ownership and
@@ -194,12 +194,11 @@ input   logic                            i_dcache_err2,
 
 input   logic [63:0]                     i_dc_reg_idx, // Register to load to.
 input   logic [31:0]                     i_dc_reg_dat, // Register data.
-input   logic [63:0]                     i_dc_lock,    // Register that is locked.
+input   logic [5:0]                      i_dc_lock_tag, // Background load destination.
 input   logic                            i_dc_lock_any, i_dc_lock_owner,
 input   logic                            i_dc_lock_return,       // RETURN_READY_FF
 output logic [5:0] o_dc_lock_owner_hold, o_dc_lock_owner_advance,
 output logic o_dc_lock_owner_move,
-output  logic [63:0]                     o_dc_reg_idx, // Register index.
 output  logic [5:0]                      o_dc_reg_idx_bin, // Binary index.
 
 // -----------------------------------------------------
@@ -405,7 +404,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
 
     (* dont_retime *) memory_state_t memory_state;
     (* dont_retime *) logic [31:0] saved_load;
-    (* dont_retime *) logic [63:0] w_load_select;
     (* dont_retime *) logic w_waited;
     // TRUST_FF: w.memory&&!w_waited in a register of its own, loaded from
     // the next state of both; it starts W's short-hit terms without
@@ -413,12 +411,12 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     (* dont_retime *) logic w_hit_candidate;
     wire w_locked=i_dc_lock_owner;
     // The query owner follows the exact W capture schedule. The cache
-    // samples this owner against lock_nxt, including a simultaneous clear
-    // and new miss installation. No stale lock_ff summary is acceptable.
+    // checks the owner against the next lock, including a simultaneous clear
+    // and new miss installation. The current lock can differ from the next one.
     assign o_dc_lock_owner_hold=w.dest[0];
     assign o_dc_lock_owner_advance=m.dest[0];
     assign o_dc_lock_owner_move=(memory_state==RUN&&done)||memory_state==RELOAD1||quick_reload;
-    wire w_return=|(i_dc_reg_idx&w_load_select);
+    wire w_return=(|i_dc_reg_idx)&&w.dest[0]==i_dc_lock_tag;
     wire scalar_replay=1'b0; // Retain consumers; scalar completion never flushes independent work.
     (* dont_retime *) logic [31:0] return_data;
     logic return_next_valid,return_ready;
@@ -484,7 +482,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire fill_end_raw=fill_was_busy&&!i_data_fill_busy;
     wire fill_ended=fill_end_raw&&!i_data_fill_kept;
     always_ff @(posedge i_clk) fill_was_busy<=!i_reset&&i_data_fill_busy;
-    logic [39:0] wc,locked;
+    logic [39:0] wc;
     logic [3:0][5:0] rf_next,rf_row,early_tag;
     logic [3:0][31:0] rf_value;
     logic [3:0] early_valid;
@@ -541,7 +539,6 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // younger records before any can retire. SWP/PC retain their interlock.
     assign load_speculate={skid.sp,w.sp,
         m.sp,1'b0,a_spec,d_spec};
-    assign locked=i_dc_lock[39:0];
     assign mw_tag={w.dest,m.dest};
     assign mw_value[0]=m.result;
     // FREE_SELECT: a W load word is consumed only with W's hit (otherwise
@@ -785,7 +782,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_data_wb_dat=w.store_data;assign o_data_wb_sel=w.sel;
     assign o_data_wb_va=w.address;assign o_data_wb_ldfmt=w.format;
     assign o_data_wb_align_fault=w.align_fault;
-    assign o_dc_reg_idx_bin=w.dest[0];assign o_dc_reg_idx=w_load_select;
+    assign o_dc_reg_idx_bin=w.dest[0];
     assign o_data_stall=0;
     assign o_instr_wb_adr_nxt=fcse(f_address_nxt);
     assign o_instr_wb_adr_check=fcse(f_address_check);
@@ -977,7 +974,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     always_ff @(posedge i_clk)begin
         if(i_reset)begin
             m<='0;w<='0;skid<='0;memory_state<=RUN;saved_load<=0;swap_write<=0;w_cls<=0;
-            w_load_select<=1;w_waited<=0;w_hit_candidate<=0;
+            w_waited<=0;w_hit_candidate<=0;
             wb_flush<=0;wb_target<=RESET_VECTOR;wb_thumb<=0;predictor_clear<=0;
             wb_repair_pointer<=0;wb_repair_count<=0;wb_repair_action<=0;wb_repair_link<=0;
             cp_seen<=0;cp_finished<=0;cp_flags<=0;w_serial_continue<=0;
@@ -1010,7 +1007,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             if(w_return)saved_load<=i_dc_reg_dat;
             if(w.valid&&!done)w_waited<=1;
             if((memory_state==RUN&&done)||memory_state==RELOAD1||quick_reload)begin
-                w_load_select<=64'd1<<m.dest[0];w_waited<=0;
+                w_waited<=0;
             end
             m<=m_next;w<=w_next;skid<=skid_next;memory_state<=memory_state_next;w_cls<=w_cls_next;
             if(memory_state==LOAD_RETURN&&!w_locked&&w.kind==SWP)swap_write<=1;
@@ -1037,7 +1034,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire unused=&{1'b0,1'b1,BP_ENTRIES,FIFO_DEPTH,RAS_DEPTH,CP,UND,SWI,MRS,BR,PREFIX,MUL,MULL,
         i_instr_data_early,i_instr_hit,cp_seen,d_ready,d_raw,d_mode,d_reg_count,d_transfer_reg,d_pred_kind,
         a_flags,a_write_flags,a_store,a_btb_kind,a_predicted,a_psr_source,a_saved_psr,a_spsr_tag,
-        d_early,data_pc8,pc,ins,ex_result,load_capture,load_commit,load_value,i_dc_lock[63:40]};
+        d_early,data_pc8,pc,ins,ex_result,load_capture,load_commit,load_value};
 
     // A first-clock W short hit is trusted as a load that completes now.
     // A short hit on a fill's departing victim is not accepted
@@ -1072,7 +1069,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wen(wb_valid),
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
         .i_wr_addr_c(wc),
-        .i_locked(locked),
+        .i_locked({i_dc_lock_any,i_dc_lock_tag}),
         .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),

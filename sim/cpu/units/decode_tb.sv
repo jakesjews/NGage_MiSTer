@@ -12,7 +12,8 @@ module decode_tb;
     logic [2:0] i_ras_pointer;
     logic [3:0] i_ras_count;
     logic i_wen;
-    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c, i_locked;
+    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c;
+    logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
     logic [31:0] i_wr_data_a, i_wr_data_b, i_wr_data_c;
@@ -220,10 +221,10 @@ module decode_tb;
         check(o_valid&&o_value[0]==32'hcccc,"RF same-edge write-through priority");
         i_wen=0;i_wr_addr_a=0;i_wr_addr_b=0;i_wr_addr_c=0;tick();seed_rf();
         // A locked source stalls D2, not a forwarding network or the output.
-        i_locked=2;send(32'he0812003);repeat(4)tick();
+        i_locked={1'b1,6'd1};send(32'he0812003);repeat(4)tick();
         check(o_hazard&&!o_valid,"D2 load-use scoreboard stall");i_locked=0;tick();
         check(o_valid&&o_value[0]==rf(1),"registered lock release admits D2");tick();
-        i_locked=1;single(32'he1a02003,0);check(!o_hazard,"unused Rn does not stall MOV");i_locked=0;tick();
+        i_locked={1'b1,6'd0};single(32'he1a02003,0);check(!o_hazard,"unused Rn does not stall MOV");i_locked=0;tick();
         // MOV r2,r3 writes W's load destination without reading it.
         // Issue on a hit. On a miss the writer must stay in S, even
         // while ownership transfers from W to the background lock.
@@ -235,9 +236,9 @@ module decode_tb;
         single(32'he1a02003,0);
         check(o_load_wait,"W miss holds independent writer");i_ready=0;
         repeat(3)begin tick();check(o_valid&&o_load_wait,"old load still in W");end
-        i_locked[2]=1;i_load_valid[4]=0;
+        i_locked={1'b1,6'd2};i_load_valid[4]=0;
         repeat(4)begin tick();check(o_valid&&o_load_wait,"same register locked by fill");end
-        i_locked[2]=0;tick();
+        i_locked=0;tick();
         check(o_valid&&!o_load_wait,"release held writer after return");
         i_ready=1;tick();
         i_load_valid[4]=1;
@@ -267,7 +268,7 @@ module decode_tb;
         i_predicted=0;i_pred_hit=0;i_pred_target=0;
         single(32'h0a000002,3);check(!o_direct&&!o_redirect&&o_condition==0,"conditional branch waits for A flags");tick();
         i_fault=1;single(32'hea000002,3);check(!o_redirect,"fault suppresses speculative direct redirect");i_fault=0;tick();
-        i_fault=1;i_locked='1;single(32'he8b4ffff,6);
+        i_fault=1;i_locked={1'b1,6'd4};single(32'he8b4ffff,6);
         check(o_fault&&o_last&&o_used==0&&!o_hazard,"faulted block is one operand-free exception record");
         i_fault=0;i_locked=0;tick();check(!o_valid,"faulted block does not expand");
         // Thumb word lanes, raw expansion and paired/unpaired BL halves.

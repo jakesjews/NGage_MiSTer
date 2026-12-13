@@ -50,7 +50,8 @@ module arm925t_decode  (
     input logic [3:0] i_ras_count,
     // These are registered W/scoreboard producers, not live cache responses.
     input logic i_wen,
-    input logic [39:0] i_wr_addr_c, i_locked,
+    input logic [39:0] i_wr_addr_c,
+    input logic [6:0] i_locked, // valid and the background load tag
     // At most four pending destination lanes (S and A). Compare directly;
     // do not decode a destination mask and index it back by each source.
     input logic [3:0][5:0] i_early_tag,
@@ -651,8 +652,11 @@ module arm925t_decode  (
     // A reader of the same register already waits for the load data.
     logic reserve_writer,writer_wait;
     logic [5:0] writer_tag;
+    function automatic logic is_locked(input logic [5:0] tag);
+        return i_locked[6] && i_locked[5:0]==tag;
+    endfunction
     wire new_wait=reserve_writer&&!i_w_load_hit;
-    wire still_waiting=writer_wait&&(i_locked[writer_tag]||
+    wire still_waiting=writer_wait&&(is_locked(writer_tag)||
         (i_load_valid[4]&&i_load_tag[4]==writer_tag&&!i_w_load_hit));
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
@@ -722,11 +726,11 @@ module arm925t_decode  (
                      ((|writes) && !(|reads) && pending!=4)));
         end
         load_hazard=(|producer_hazard) ||
-            (d2.writes[0] && i_locked[d2.dest[0]]) ||
-            (d2.writes[1] && i_locked[d2.dest[1]]);
+            (d2.writes[0] && is_locked(d2.dest[0])) ||
+            (d2.writes[1] && is_locked(d2.dest[1]));
     end
-    assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&i_locked[d2.tag[0]]) ||
-        (d2.used[1]&&i_locked[d2.tag[1]]) || (d2.used[2]&&i_locked[d2.tag[2]]) || (d2.used[3]&&i_locked[d2.tag[3]]) ||
+    assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&is_locked(d2.tag[0])) ||
+        (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])) ||
         (|early_hazard));
     assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;

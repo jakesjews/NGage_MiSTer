@@ -5,7 +5,8 @@ module decode_cache_tb;
     logic o_ready;
     logic [4:0] i_mode;
     logic i_wen;
-    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c, i_locked;
+    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c;
+    logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
     logic [31:0] i_wr_data_a, i_wr_data_b, i_wr_data_c;
@@ -197,12 +198,12 @@ module decode_cache_tb;
         check(o_kind==6&&o_transfer_reg==1&&o_offset==0&&o_first,"LDM first transfer");
         // The core's decode holds a transfer whose destination
         // still has a load in flight (write after write), as a source would.
-        i_locked=8;tick();repeat(3)begin check(!o_valid&&o_hazard,"locked LDM destination held in D2");tick();end
+        i_locked={1'b1,6'd3};tick();repeat(3)begin check(!o_valid&&o_hazard,"locked LDM destination held in D2");tick();end
         i_locked=0;tick();receive();
         check(o_pc==32'h3000&&o_transfer_reg==3&&o_offset==4&&!o_hazard,"LDM transfer once its destination unlocks");
         tick();receive();check(o_transfer_reg==8&&o_offset==8&&o_last,"LDM final transfer");tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==0&&o_offset==-8'sd12,"STM first transfer");
-        i_locked=2;tick();repeat(3)begin check(!o_valid&&o_hazard,"dependent store source held in D2");tick();end
+        i_locked={1'b1,6'd1};tick();repeat(3)begin check(!o_valid&&o_hazard,"dependent store source held in D2");tick();end
         i_locked=0;tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==1&&o_offset==-8'sd8,"STM second transfer");tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==14&&o_tag[3]==28&&o_last&&o_offset==-8'sd4,"STM banked LR transfer");tick();

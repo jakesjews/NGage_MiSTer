@@ -8,7 +8,7 @@ module arm925t_front_execute #(
     input logic i_clk,i_reset,i_flush,i_ready,
     input logic [31:0] i_cpsr,i_backend_target,
     input logic i_backend_thumb,i_predictor_clear,
-    input logic [39:0] i_locked,
+    input logic [6:0] i_locked,
     input logic [31:0] i_data,
     input logic i_ack,i_error,i_retry,i_fill_pending,i_fill_done,i_fill_fault,
     output logic o_execute_ready,

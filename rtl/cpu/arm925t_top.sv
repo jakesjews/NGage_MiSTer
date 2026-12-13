@@ -227,9 +227,9 @@ logic [2:0]      d_wb_cti;
 logic [1:0]      d_wb_bte;
 logic            d_wb_ack;
 logic            d_wb_err;
-logic [63:0]     dc_rreg_idx, dc_wreg_idx;
+logic [63:0]     dc_wreg_idx;
 logic [5:0]      dc_rreg_idx_bin;
-logic [63:0]     dc_lock;
+logic [5:0]      dc_lock_tag;
 logic dc_lock_any, dc_lock_owner;
 logic dc_lock_return, dc_ack_fast, dc_err_fast, data_fill_busy_nxt;
 logic data_fill_keep_nxt, data_fill_kept;
@@ -384,11 +384,10 @@ arm925t_core #(
 // PC addr nxt. Drives read address of code tag RAM.
 .o_instr_wb_adr_check   (cpu_iaddr_check),
 .o_cpsr                 (cpu_cpsr[ARM925T_CPSR_MODE:0]),
-.o_dc_reg_idx           (dc_rreg_idx),
 .o_dc_reg_idx_bin       (dc_rreg_idx_bin),
 
 .i_dc_reg_idx           (dc_wreg_idx),
-.i_dc_lock              (dc_lock),
+.i_dc_lock_tag          (dc_lock_tag),
 .i_dc_lock_any          (dc_lock_any),
 .i_dc_lock_owner        (dc_lock_owner),
 .i_dc_lock_return       (dc_lock_return),
@@ -506,7 +505,6 @@ u_data_cache (
 .i_line_addr            (cpu_dline_addr),
 .i_line_way             (cpu_dline_way),
 .o_line_done            (dc_line_done),
-.i_reg_idx              (dc_rreg_idx),
 .i_reg_idx_bin          (dc_rreg_idx_bin),
 
 .o_short_data(dc_short_data),.o_short_hit(dc_short_hit),.o_short_trust(dc_short_trust),
@@ -514,7 +512,7 @@ u_data_cache (
 .o_ack                  (data_ack),
 .o_writeback_busy       (dc_writeback_busy),
 .o_err                  (data_err),
-.o_lock                 (dc_lock),
+.o_lock_tag             (dc_lock_tag),
 .i_lock_owner_hold(dc_lock_owner_hold),
 .i_lock_owner_advance(dc_lock_owner_advance),
 .i_lock_owner_move(dc_lock_owner_move),

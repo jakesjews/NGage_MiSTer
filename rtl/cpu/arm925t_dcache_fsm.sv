@@ -60,14 +60,13 @@ input   logic    [3:0]             i_ben,
 input   logic                      i_align_fault, // ARM925T: alignment fault.
 input   logic    [31:0]            i_va,          // ARM925T: full address.
 input   logic    [5:0]             i_ldfmt,       // ARM925T: load format (arm925t_core).
-input   logic    [63:0]            i_reg_idx,
 input   logic    [5:0]             i_reg_idx_bin,
-output  logic     [63:0]           o_lock,
+(* dont_retime *) output logic [5:0] o_lock_tag,
 // ARM925T: summaries capture NEXT locks on the lock installation/clear edge.
 input logic [5:0] i_lock_owner_hold, i_lock_owner_advance,
 input logic i_lock_owner_move,
 (* dont_retime *) output logic     o_lock_any, o_lock_owner,
-// ARM925T: lock_nxt[i_lock_owner_hold] registered: on the next clock, the
+// ARM925T: register the next lock match for the old W owner. On the next clock, the
 // lock of the register W held on this one (the core's return_tag).
 (* dont_retime *) output logic     o_lock_return,
 // ARM925T: an acknowledge that is certain from registered predicates
@@ -268,25 +267,40 @@ assign fetch_adr_cur = {phy_addr[31:$clog2(CACHE_LINE)], fetch_word_cur, 2'b00};
 assign fetch_adr_inc = {phy_addr[31:$clog2(CACHE_LINE)], fetch_word_inc, 2'b00};
 assign o_wb_bte_nxt = (state_ff[FETCH_SINGLE] && CACHE_LINE == 16) ? 2'b01 : 2'b00;
 logic  [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] way;       // ARM925T: the line's way
-logic    [63:0]                           reg_idx;
-logic    [63:0]                           lock_nxt, lock_ff;
-// ARM925T: completion selects finished bits, never a tag before a
-// 64-way bitmap query. Keep the two query cones physically separate.
-// LOCK_SPLIT: lock_nxt is lock_ff without o_reg_idx's clears, plus at most
-// one lock the FSM sets (lock_set_nxt, at i_reg_idx_bin).
+// ARM925T: there is only one background fill. Hit-under-miss
+// accesses do not start another one. Keep its binary destination
+// until the critical word returns and decode only the write port.
 // The CPU presents either a load or a store. Every permitted cacheable
 // load miss takes a lock, independent of the store queue and of whether
 // the victim must be cleaned first. Decode that before miss dispatch.
 wire lock_set_nxt = state_ff[IDLE] && i_rd && !i_align_fault && !i_fault &&
                     !i_busy && i_cache_en && i_cacheable && !i_cache_hit;
-always_comb begin
-        lock_nxt = lock_ff & ~o_reg_idx;
-        if (lock_set_nxt) lock_nxt[i_reg_idx_bin] = 1'b1;
+(* dont_retime *) logic returning;
+wire retain_lock = o_lock_any && !returning;
+wire owner_held_locked = (retain_lock && o_lock_tag == i_lock_owner_hold) ||
+                         (lock_set_nxt && i_reg_idx_bin == i_lock_owner_hold);
+wire owner_advance_locked = (retain_lock && o_lock_tag == i_lock_owner_advance) ||
+                            (lock_set_nxt && i_reg_idx_bin == i_lock_owner_advance);
+// synthesis translate_off
+// Compare to the previous bitmap schedule, including a miss accepted
+// on a release edge, and check the one-outstanding-load invariant.
+logic [63:0] lock_reference;
+always_ff @(posedge i_clk) begin
+        if (i_reset) lock_reference <= 0;
+        else begin
+                assert (lock_reference == (o_lock_any ? 64'd1 << o_lock_tag : 64'd0))
+                        else $fatal(1, "Cache fill destination changed before return");
+                assert (!lock_set_nxt || !retain_lock)
+                        else $fatal(1, "Multiple cache fill owners");
+                assert (o_reg_idx == (returning ? lock_reference : 64'd0))
+                        else $fatal(1, "Background return did not match lock");
+                assert (!critical_take || o_lock_any)
+                        else $fatal(1, "Cache returned a load without a destination");
+                lock_reference <= (lock_reference & ~o_reg_idx) |
+                                  (lock_set_nxt ? 64'd1 << i_reg_idx_bin : 64'd0);
+        end
 end
-wire held_set = lock_set_nxt && i_reg_idx_bin == i_lock_owner_hold;
-wire advance_set = lock_set_nxt && i_reg_idx_bin == i_lock_owner_advance;
-(* keep *) wire owner_held_locked = (lock_ff[i_lock_owner_hold] && !o_reg_idx[i_lock_owner_hold]) || held_set;
-(* keep *) wire owner_advance_locked = (lock_ff[i_lock_owner_advance] && !o_reg_idx[i_lock_owner_advance]) || advance_set;
+// synthesis translate_on
 logic                                     victim_valid;
 logic                                     wt_hit, wt_dirty; // ARM925T: write-through store.
 logic    [5:0]                            ldfmt;            // ARM925T: format of a background load.
@@ -390,7 +404,8 @@ begin
         if ( i_reset )
                 o_reg_idx <= 64'b0;
         else
-                o_reg_idx <= critical_take ? reg_idx : 64'b0;
+                o_reg_idx <= critical_take ? 64'd1 << o_lock_tag : 64'd0;
+        returning <= !i_reset && critical_take;
 
         if ( critical_take )
         begin
@@ -415,7 +430,6 @@ begin
                 victim_valid    <= i_cache_tag_valid;
                 phy_addr        <= i_phy_addr;
                 way             <= i_cache_way;
-                reg_idx         <= i_reg_idx;
                 ldfmt           <= i_ldfmt;
                 wt_hit          <= i_wr && i_wt && i_cacheable && i_cache_hit;
                 wt_dirty        <= i_cache_hit_dirty;
@@ -457,7 +471,7 @@ begin
                 cache_inv_req_ff        <= 0;
                 line_req_ff             <= 0;
                 adr_ctr_ff              <= 0;
-                lock_ff                 <= 64'd0;
+                o_lock_tag <= 0;
                 o_lock_any <= 0; o_lock_owner <= 0; o_lock_return <= 0;
 
                 // STATE - Drive state to 000...0001.
@@ -477,9 +491,8 @@ begin
                 cache_inv_req_ff        <= cache_inv_req_nxt;
                 line_req_ff             <= line_req_nxt;
                 adr_ctr_ff              <= adr_ctr_nxt;
-                lock_ff                 <= lock_nxt;
-                // Reduce surviving locks in parallel with the load decision.
-                o_lock_any <= lock_set_nxt || (|(lock_ff & ~o_reg_idx));
+                if (lock_set_nxt) o_lock_tag <= i_reg_idx_bin;
+                o_lock_any <= lock_set_nxt || retain_lock;
                 o_lock_owner <= i_lock_owner_move ? owner_advance_locked : owner_held_locked;
                 o_lock_return <= owner_held_locked;
 
@@ -757,7 +770,6 @@ begin:next_state_logic
         cache_clean_req_nxt     = cache_clean_req_ff;
         cache_inv_req_nxt       = cache_clean_req_ff;
         line_req_nxt            = line_req_ff;
-        o_lock                  = lock_ff;
         o_fsr                   = 0;
         o_far                   = 0;
         o_cache_inv_done        = 0;
@@ -1114,7 +1126,6 @@ begin:next_state_logic
                 cache_clean_req_nxt     = 'x;
                 cache_inv_req_nxt       = 'x;
                 line_req_nxt            = 'x;
-                o_lock                  = 'x;
                 o_fsr                   = 'x;
                 o_far                   = 'x;
                 o_cache_inv_done        = 'x;
