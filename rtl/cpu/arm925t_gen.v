@@ -1979,7 +1979,7 @@ module arm925t_core (
 	wire [3:0] d_pending;
 	wire [127:0] mw_value;
 	wire [23:0] mw_tag;
-	wire [3:0] mw_write;
+	reg [3:0] mw_write;
 	wire [31:0] copro_reg_wr_data;
 	wire [31:0] copro_reg_rd_data;
 	wire [5:0] copro_reg_wr_index;
@@ -2011,11 +2011,20 @@ module arm925t_core (
 			a_spec <= d_spec;
 	assign load_valid = {skid[513] && skid[1], w[513] && w[1], m[513] && m[1], 1'b0, a_a_load, (d_valid && !d_fault) && ((d_kind == MEM) || (d_kind == BLOCK) ? d_instruction[20] : (d_kind == SWP) || (((d_kind == CP) && d_instruction[20]) && (d_dest[0+:6] != 15)))};
 	assign load_speculate = {skid[0], w[0], m[0], 1'b0, a_spec, d_spec};
-	assign mw_tag = {w[103-:12], m[103-:12]};
-	assign mw_value[0+:64] = m[91-:64];
-	assign mw_value[64+:64] = {w[60+:32], (w[499] ? i_data_short_data : w[28+:32])};
-	assign mw_write[0+:2] = m[27-:2] | {1'b0, m[499]};
-	assign mw_write[2+:2] = w[27-:2] | {1'b0, w[499]};
+	reg [1:0] pair_load;
+	always @(posedge i_clk)
+		if (i_reset || wb_flush) begin
+			pair_load <= 0;
+			mw_write <= 0;
+		end
+		else if (backend_ready) begin
+			pair_load <= {pair_load[0], input_record[499]};
+			mw_write[2+:2] <= mw_write[0+:2];
+			mw_write[0+:2] <= input_record[27-:2] | {1'b0, input_record[499]};
+		end
+	assign mw_tag = {older[103-:12], newer[103-:12]};
+	assign mw_value[0+:64] = newer[91-:64];
+	assign mw_value[64+:64] = {older[60+:32], (pair_load[1] ? i_data_short_data : older[28+:32])};
 	wire immediate_ack = (memory_state == 4'd0) && i_data_ack_fast;
 	wire ack_early = request_live && immediate_ack;
 	wire w_run = (memory_state == 4'd0) || (memory_state == 4'd1);
@@ -2057,12 +2066,9 @@ module arm925t_core (
 	(* keep, maxfan = 32 *) wire forward_advance = (((memory_state == 4'd0) && done_forward) || (memory_state == 4'd3)) || quick_forward;
 	(* dont_retime *) reg [11:0] offer_dest;
 	always @(posedge i_clk)
-		if (memory_state == 4'd0)
-			offer_dest <= (done_forward && (!a_a_valid || a_a_can_finish) ? d_dest : a_dest);
-		else if ((memory_state == 4'd3) || quick_forward)
-			offer_dest <= a_dest;
-	assign advance_tag = {m[103-:12], offer_dest};
-	wire use_skid = (memory_state == 4'd3) || resume_pair;
+		if (backend_ready)
+			offer_dest <= (!a_a_valid || a_a_can_finish ? d_dest : a_dest);
+	assign advance_tag = {newer[103-:12], offer_dest};
 	(* dont_retime *) reg a_normal_lane;
 	(* dont_retime *) reg a_no_update;
 	always @(posedge i_clk)
@@ -2076,22 +2082,20 @@ module arm925t_core (
 	always @(posedge i_clk)
 		if (!i_reset && a_a_valid)
 			;
-	wire advance_offer = use_skid || (a_a_can_finish && a_condition_pass);
-	wire possible_load = (use_skid ? skid[499] : a_reads_memory);
-	wire [1:0] possible_write = (use_skid ? skid[27-:2] | {1'b0, skid[499]} : {a_updates_base, a_writes_result || a_reads_memory});
+	wire advance_offer = a_a_can_finish && a_condition_pass;
+	wire [1:0] possible_write = {a_updates_base, a_writes_result || a_reads_memory};
 	wire drop_w = held_done && ((resume_pair && !quick_forward) || (memory_state == 4'd10));
-	wire advance_live = use_skid || ((a_valid && backend_ready) && a_condition_pass);
-	wire advance_m_load = advance_live && possible_load;
-	wire [1:0] forward_load = (wb_flush ? 2'b00 : (forward_advance ? {m[499], advance_m_load} : {w[499] && !drop_w, m[499]}));
-	wire [1:0] advance_m_write = {2 {advance_live}} & possible_write;
 	always @(posedge i_clk)
-		if (!i_reset) begin
-			if ((((!wb_flush && !a_redirect) && forward_advance) && advance_live) && |possible_write)
+		if ((!i_reset && !wb_flush) && backend_ready) begin
+			if (m[513])
 				;
+			if (w[513])
+				;
+			if (!a_redirect) begin
+				if (advance_offer && |possible_write)
+					;
+			end
 		end
-	always @(posedge i_clk)
-		if (!i_reset && !wb_flush)
-			;
 	assign train = w_train || a_btb_update;
 	assign train_pc = (w_train ? w_train_pc : a_btb_pc);
 	assign train_target = (w_train ? w_train_target : a_btb_target);
@@ -2645,6 +2649,7 @@ module arm925t_core (
 	wire [31:0] load_value = load_data;
 	wire unused = &{2'b01, BP_ENTRIES, FIFO_DEPTH, RAS_DEPTH, CP, UND, SWI, MRS, BR, PREFIX, MUL, MULL, i_instr_data_early, i_instr_hit, cp_seen, d_ready, d_raw, d_mode, d_reg_count, d_transfer_reg, d_pred_kind, a_cpsr_next, a_flags, a_write_flags, a_store, a_btb_kind, a_predicted, a_psr_source, a_saved_psr, a_spsr_tag, d_early, data_pc8, pc, ins, ex_result, load_capture, load_commit, load_value};
 	wire w_load_hit = (w_hit_candidate && i_data_short_hit) && i_data_short_trust;
+	wire retiring_base = (w[513] && w[507]) && w[27];
 	arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode(
 		.i_w_load_hit(w_load_hit),
 		.o_self_dep(d_self_dep),
@@ -2653,10 +2658,10 @@ module arm925t_core (
 		.o_early(d_early),
 		.i_forward_tag(mw_tag),
 		.i_advance_tag(advance_tag),
-		.i_forward_advance(forward_advance),
-		.i_forward_load({possible_load, m[499]}),
+		.i_forward_advance(backend_ready),
+		.i_forward_load({a_reads_memory, pair_load[0]}),
 		.i_advance_live(advance_offer),
-		.i_forward_drop(drop_w),
+		.i_forward_drop(1'b0),
 		.i_forward_new(possible_write),
 		.o_forward_grant(d_forward_grant),
 		.i_forward_write(mw_write),
@@ -2670,10 +2675,10 @@ module arm925t_core (
 		.i_block_flags(a_flags),
 		.i_block_flags_stable(!w_serial_continue && (!a_a_valid || (a_kind == BLOCK))),
 		.i_mode(cpsr[4:0]),
-		.i_wen(wb_valid),
+		.i_wen(wb_valid || retiring_base),
 		.i_wr_tag_a(wb_tag0),
 		.i_wr_tag_b(wb_tag1),
-		.i_wr_pair(wb_pair),
+		.i_wr_pair(wb_pair && wb_valid),
 		.i_wr_tag_c({i_dc_returning, i_dc_lock_tag}),
 		.i_locked({i_dc_lock_any, i_dc_lock_tag}),
 		.i_rf_value(rf_value),
@@ -2770,8 +2775,8 @@ module arm925t_core (
 		.i_pending(d_pending),
 		.i_admit(backend_ready),
 		.i_load_wait(d_load_wait),
-		.i_load_owner({w[499], m[499]}),
-		.i_load_hit(w_hit_candidate && i_data_short_hit),
+		.i_load_owner(pair_load),
+		.i_load_hit(backend_ready && w_load_hit),
 		.i_load_trust(i_data_short_trust),
 		.i_self_dep(d_self_dep),
 		.i_fill_valid(i_dc_returning),
@@ -2783,15 +2788,15 @@ module arm925t_core (
 		.i_forward_grant(d_forward_grant),
 		.i_forward_match(d_forward_match),
 		.i_next_tag(mw_tag),
-		.i_next_advance(forward_advance),
+		.i_next_advance(backend_ready),
 		.i_advance_a_tag(input_record[103-:12]),
 		.i_advance_skid_tag(skid[103-:12]),
-		.i_advance_skid(use_skid),
+		.i_advance_skid(1'b0),
 		.i_next_write(mw_write),
 		.i_next_write_hold(mw_write),
 		.i_adv_write(possible_write),
 		.i_advance_live(advance_offer),
-		.i_drop_w(drop_w),
+		.i_drop_w(1'b0),
 		.i_early(d_early),
 		.o_btb_pc(a_btb_pc),
 		.o_btb_thumb(a_btb_thumb),
@@ -2848,7 +2853,7 @@ module arm925t_core (
 		.i_ras_count(d_ras_count),
 		.i_mw_value(mw_value),
 		.i_w_load_data(i_data_short_data),
-		.i_w_alu_data(w[28+:32]),
+		.i_w_alu_data(older[28+:32]),
 		.i_mw_tag(mw_tag),
 		.i_mw_valid(mw_write),
 		.i_ready(backend_ready),

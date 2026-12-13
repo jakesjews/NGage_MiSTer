@@ -557,19 +557,26 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // younger records before any can retire. SWP/PC retain their interlock.
     assign load_speculate={skid.sp,w.sp,
         m.sp,1'b0,a_spec,d_spec};
-    assign mw_tag={w.dest,m.dest};
-    assign mw_value[0]=m.result;
-    // FREE_SELECT: a W load word is consumed only with W's hit (otherwise
-    // its consumers wait), so it needs no hit gate of its own.
-    assign mw_value[1]={w.result[1],w.load_writer?
-        i_data_short_data:w.result[0]};
-    // Producer masks travel with the registered records. Load ownership
-    // produces a match even before data is ready; execute retains the
-    // operand instead of selecting the unavailable word. An empty,
-    // killed or condition-failed record has no writers; S never qualifies
-    // the mask through the record's live valid/pass/fault cone.
-    assign mw_write[0]=m.writes|{1'b0,m.load_writer};
-    assign mw_write[1]=w.writes|{1'b0,w.load_writer};
+    // The two youngest producers are the two payload registers.
+    // On every RUN edge, A enters newer and the old M enters older.
+    // If W cannot retire they are the skid and M records until reload.
+    // Execution is stopped then. Keep the bypass pair stationary until
+    // RUN, when those same registers own M and W again. A delayed W
+    // load can repair a pending operand via return_data or the fill port.
+    logic [1:0] pair_load;
+    always_ff @(posedge i_clk)begin
+        if(i_reset||wb_flush)begin
+            pair_load<=0;
+            mw_write<=0;
+        end else if(backend_ready)begin
+            pair_load<={pair_load[0],input_record.load_writer};
+            mw_write[1]<=mw_write[0];
+            mw_write[0]<=input_record.writes|{1'b0,input_record.load_writer};
+        end
+    end
+    assign mw_tag={older.dest,newer.dest};
+    assign mw_value[0]=newer.result;
+    assign mw_value[1]={older.result[1],pair_load[1]?i_data_short_data:older.result[0]};
     // Check fast and registered replies in parallel. The late reply
     // takes priority, including a retry. Use the request register here
     // and apply cancellation only at retirement. The actual D-cache
@@ -624,25 +631,12 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // synthesis translate_on
     logic [1:0][1:0][5:0] advance_tag;
     (* keep, maxfan = 32 *) wire forward_advance=(memory_state==RUN&&done_forward)||memory_state==RELOAD1||quick_forward;
-    // Register the tag that can enter M. A free A slot takes S's
-    // destination when W retires. If W blocks the pipeline, the current
-    // A instruction goes into the skid slot and owns the next M grant
-    // until reload. A bubble offers no destination.
+    // A new A owner determines the next destination, even if a
+    // blocked W will postpone its arrival in M.
     (* dont_retime *) logic [1:0][5:0] offer_dest;
-    always_ff @(posedge i_clk)begin
-        if(memory_state==RUN)
-            offer_dest<=done_forward&&(!a_a_valid||a_a_can_finish)?d_dest:a_dest;
-        else if(memory_state==RELOAD1||quick_forward)
-            offer_dest<=a_dest;
-    end
-    assign advance_tag={m.dest,offer_dest};
-    // Prepare the advancing M owner independently of W's completion.
-    // With no advance, M stays and at most W is removed.
-    wire use_skid=memory_state==RELOAD1||resume_pair;
-    // Prepare forwarding for both outcomes of the ARM condition.
-    // A failed predicate advances the previous M owner into W just
-    // like a pass, but contributes no producer in M. A skid record
-    // already carries the resolved mask.
+    always_ff @(posedge i_clk) if(backend_ready)
+        offer_dest<=!a_a_valid||a_a_can_finish?d_dest:a_dest;
+    assign advance_tag={newer.dest,offer_dest};
     (* dont_retime *) logic a_normal_lane,a_no_update;
     always_ff @(posedge i_clk) if(d_valid&&a_execute_ready)begin
         a_normal_lane<=d_kind!=SWP&&d_dest[0]!=15;
@@ -659,35 +653,33 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // A cleared instruction can never consume the new bypass grants.
     // Decide those grants without waiting for either redirect. The
     // actual M valid bit below still requires a_valid.
-    wire advance_offer=use_skid||(a_a_can_finish&&a_condition_pass);
-    wire possible_load=use_skid ? skid.load_writer : a_reads_memory;
-    wire [1:0] possible_write=use_skid ?
-        skid.writes|{1'b0,skid.load_writer} : {a_updates_base,a_writes_result||a_reads_memory};
+    wire advance_offer=a_a_can_finish&&a_condition_pass;
+    wire [1:0] possible_write={a_updates_base,a_writes_result||a_reads_memory};
     wire drop_w=held_done&&((resume_pair&&!quick_forward)||memory_state==ABORT);
     // synthesis translate_off
-    wire advance_live=use_skid||(a_valid&&backend_ready&&a_condition_pass);
-    wire advance_m_load=advance_live&&possible_load;
-    wire [1:0] forward_load=wb_flush ? 2'b0 : forward_advance ? {m.load_writer,advance_m_load} :
-        {w.load_writer&&!drop_w,m.load_writer};
-    wire [1:0] advance_m_write={2{advance_live}}&possible_write;
-    always @(posedge i_clk) if (!i_reset) begin
-        assert (wb_flush||a_redirect||advance_offer==advance_live)
-            else $fatal(1,"Forwarded a canceled A record");
-        if(!wb_flush&&!a_redirect&&forward_advance&&advance_live&&(|possible_write))
-            assert(offer_dest==(use_skid?skid.dest:input_record.dest))
-                else $fatal(1,"Forwarding tag disagrees with M owner");
-        assert (!(wb_flush||a_redirect)||(!a_valid&&!a_execute_ready))
-            else $fatal(1,"Advanced through a pipeline flush");
-    end
-    // Check the precomputed identities against the actual M/W records,
-    // including the load which reserves a lane before the data is ready.
-    always @(posedge i_clk) if (!i_reset&&!wb_flush)begin
-        assert ((forward_advance ? {mw_write[0],advance_m_write} :
-            {drop_w ? 2'b0 : mw_write[1],mw_write[0]})==
-            {w_next.writes|{1'b0,w_next.load_writer},m_next.writes|{1'b0,m_next.load_writer}})
-            else $fatal(1,"mismatched forwarding candidates");
-        assert (forward_load=={w_next.load_writer,m_next.load_writer})
-            else $fatal(1,"mismatched load candidates");
+    // Check the pair against physical ownership whenever execution
+    // can consume it, including the first cycle following a reload.
+    always @(posedge i_clk) if (!i_reset&&!wb_flush&&backend_ready)begin
+        assert (mw_write=={w.writes|{1'b0,w.load_writer},m.writes|{1'b0,m.load_writer}})
+            else $fatal(1,"Mismatched bypass writers");
+        assert (pair_load=={w.load_writer,m.load_writer})
+            else $fatal(1,"Mismatched bypass loads");
+        if(m.valid)assert(newer.dest==m.dest&&newer.result==m.result)
+            else $fatal(1,"Mismatched M bypass");
+        if(w.valid)assert(older.dest==w.dest&&older.result==w.result)
+            else $fatal(1,"Mismatched W bypass");
+        if(!a_redirect)begin
+            assert (advance_offer==(a_valid&&a_condition_pass))
+                else $fatal(1,"Forwarded a canceled A record");
+            if(advance_offer&&(|possible_write))
+                assert(offer_dest==input_record.dest)
+                    else $fatal(1,"Incorrect forwarding destination");
+            assert ((possible_write&{2{advance_offer}})==
+                    (input_record.writes|{1'b0,input_record.load_writer}))
+                else $fatal(1,"Incorrect forwarding lanes");
+            assert ((advance_offer&&a_reads_memory)==input_record.load_writer)
+                else $fatal(1,"Incorrect forwarded load");
+        end
     end
     // synthesis translate_on
     assign train=w_train||a_btb_update;
@@ -1192,10 +1184,15 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     //   applies i_load_trust only to such writers (d_self_dep); other
     //   readers may take the word, the departing line's current data.
     wire w_load_hit=w_hit_candidate&&i_data_short_hit&&i_data_short_trust;
+    // An older base update leaving the bypass pair may still be
+    // waiting for its bus access. Supply its value to a new S reader
+    // now. Only retirement may write the register file. Any abort
+    // flushes the younger reader before it can retire.
+    wire retiring_base=w.valid&&w.memory&&w.writes[1];
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
-        .i_w_load_hit(w_load_hit),.o_self_dep(d_self_dep),.o_pending(d_pending),.o_writes(d_writes),.o_early(d_early),.i_forward_tag(mw_tag),.i_advance_tag(advance_tag),.i_forward_advance(forward_advance),
-        .i_forward_load({possible_load,m.load_writer}),.i_advance_live(advance_offer),
-        .i_forward_drop(drop_w),.i_forward_new(possible_write),
+        .i_w_load_hit(w_load_hit),.o_self_dep(d_self_dep),.o_pending(d_pending),.o_writes(d_writes),.o_early(d_early),.i_forward_tag(mw_tag),.i_advance_tag(advance_tag),.i_forward_advance(backend_ready),
+        .i_forward_load({a_reads_memory,pair_load[0]}),.i_advance_live(advance_offer),
+        .i_forward_drop(1'b0),.i_forward_new(possible_write),
         .o_forward_grant(d_forward_grant),.i_forward_write(mw_write),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_tag(w.dest[0]),.o_return_match(d_return_match),
         .i_reset(i_reset),
@@ -1204,8 +1201,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_block_flags(a_flags),
         .i_block_flags_stable(!w_serial_continue&&(!a_a_valid||a_kind==BLOCK)),
         .i_mode(cpsr[4:0]),
-        .i_wen(wb_valid),
-        .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
+        .i_wen(wb_valid||retiring_base),
+        .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair&&wb_valid),
         .i_wr_tag_c({i_dc_returning,i_dc_lock_tag}),
         .i_locked({i_dc_lock_any,i_dc_lock_tag}),
         .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
@@ -1286,14 +1283,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     );
     arm925t_execute u_execute (
         .i_pending(d_pending),.i_admit(backend_ready),.i_load_wait(d_load_wait),
-        .i_load_owner({w.load_writer,m.load_writer}),
-        .i_load_hit(w_hit_candidate&&i_data_short_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
+        .i_load_owner(pair_load),
+        .i_load_hit(backend_ready&&w_load_hit),.i_load_trust(i_data_short_trust),.i_self_dep(d_self_dep),
         .i_fill_valid(i_dc_returning),.i_fill_tag(i_dc_lock_tag),.i_return_data(operand_return_data),
         .i_return_next_tag(w.dest[0]),
-        .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_next_advance(forward_advance),
+        .i_return_ready(return_ready),.i_return_s_match(d_return_match),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(mw_tag),.i_next_advance(backend_ready),
         .i_advance_a_tag(input_record.dest),.i_advance_skid_tag(skid.dest),
-        .i_advance_skid(use_skid),.i_next_write(mw_write),.i_next_write_hold(mw_write),
-        .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_drop_w(drop_w),.i_early(d_early),
+        .i_advance_skid(1'b0),.i_next_write(mw_write),.i_next_write_hold(mw_write),
+        .i_adv_write(possible_write),.i_advance_live(advance_offer),.i_drop_w(1'b0),.i_early(d_early),
         .o_btb_pc(a_btb_pc),.o_btb_thumb(a_btb_thumb),
         .o_record_pointer(a_record_pointer),.o_record_count(a_record_count),
         .o_record_pred_hit(a_record_pred_hit),.o_record_pred_state(a_record_pred_state),.o_record_thumb(a_record_thumb),
@@ -1334,7 +1331,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_ras_pointer(d_ras_pointer),
         .i_ras_count(d_ras_count),
         .i_mw_value(mw_value),
-        .i_w_load_data(i_data_short_data),.i_w_alu_data(w.result[0]),
+        .i_w_load_data(i_data_short_data),.i_w_alu_data(older.result[0]),
         .i_mw_tag(mw_tag),
         .i_mw_valid(mw_write),
         .i_ready(backend_ready),
