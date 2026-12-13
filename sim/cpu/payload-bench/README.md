@@ -1,14 +1,13 @@
 # Original payload CPU benchmarks
 
-Run the same 15 fixed-work kernels used in the original N-Gage CPU comparisons
-on this checkout's generated ARM925T RTL. The suite measures retired-PC
-windows. Each workload checks its output in the guest and in an independent
-Unicorn run. It measures a synthetic memory responder with separate code and
-data waits and reports cycles per unit of work.
+Use [QDBench](../../../tools/phonebench/build.sh) on MiSTer to measure the
+15 kernels under Symbian. Run the same app on the QD for a direct phone
+comparison. Use the simulator for correctness and pipeline diagnostics.
+It checks 14 kernels against guest results and an independent Unicorn run.
 
 | Group | Workloads |
 | --- | --- |
-| SPMark04 | 16 Matrix4 products, 32 Matrix4 transposes |
+| SPMark04 | 16 Matrix4 products |
 | GLES | 16 triangle edge setups, 176×208 16-bit fill, 1,023-pixel 16-bit tail, 2,051-byte 8-bit tail |
 | Super Monkey Ball | Forward and reverse texture loops |
 | Sega Rally | Span, fill, and full 176×208 scan with the original FbsCli helpers |
@@ -17,12 +16,19 @@ data waits and reports cycles per unit of work.
 
 ## Cache effects
 
+Only QDBench runs `transpose4`. In the simulator the caller and the
+function map to the same section TLB slot. Every call and return can
+cause another page-table walk. This made a [correctness fix](../../../docs/PROGRESS-LOG.md#2026-12-08-the-payload-bench-run-here-what-its-transpose-case-measures-its-kernels-as-a-program-for-the-phone)
+look like a large slowdown. On MiSTer the same 32 transposes took 963
+clocks before and after the fix. Keep the speculative instruction walk
+guard and the `arm9_itlb_spec_rtl` regression.
+
 The bench runs the core's cache RTL and checks that the MMU and both
 caches are enabled. It uses synthetic memory waits. The release defaults
 are 32 KiB for instructions and 32 KiB for data, even though CP15 reports
 the phone's 16 KiB and 8 KiB. Changing `--profile` only changes waits.
 
-In the [December 12 baseline](../../../docs/PROGRESS-LOG.md#application-code-in-simulation),
+In the [historical December 12 baseline](../../../docs/PROGRESS-LOG.md#application-code-in-simulation),
 13 of 15 workloads had zero line fills in all five measured windows at
 both wait settings. Check `rows[].windows[].lines` after the two warmups.
 At `2:9`, `matrix4` took 18,212 clocks with zero fills. Changing only the
@@ -60,7 +66,7 @@ python3 sim/cpu/payload-bench/run.py --name baseline \
   --rom /path/to/core.bin --spmark-dir /path/to/SPMark --fixtures /path/to/games
 ```
 
-The default is all 15 workloads at `0:0` and `2:9` code:data extra waits.
+The default is all 14 workloads at `0:0` and `2:9` code:data extra waits.
 Repeat `--case` and `--profile` to select a subset. For example, use
 `--case fill16_tail --profile 0:0` with the ROM and SPMark directory.
 

@@ -29,7 +29,7 @@ def image(path):
     return bytearray(raw[h[25]:h[25] + h[12]])
 
 
-def cases():
+def cases(*, on_device=False):
     rng = random.Random(0x534d3034)
     result = []
     n = 16
@@ -45,13 +45,16 @@ def cases():
                        writes=[(0x80001000, words(a)), (0x80002000, words(b))],
                        regs=[0x80003000, 0x80001000, 0x80002000],
                        strides=[64, 64, 64], checks=[(0x80003000, words(expected))]))
-    n = 32
-    a = [rng.getrandbits(32) for _ in range(n * 16)]
-    expected = [a[i*16+c+r*4] for i in range(n) for c in range(4) for r in range(4)]
-    result.append(dict(id='transpose4', module='3DTEST.DLL', entry=0x2644,
-                       iterations=n, unit='4x4 matrix transposes',
-                       writes=[(0x80001000, words(a))], regs=[0x80001000],
-                       strides=[64], checks=[(0x80001000, words(expected))]))
+    # The replay guest maps the caller and callee to the same section
+    # TLB slot. Time these short calls only on the Symbian address map.
+    if on_device:
+        n = 32
+        a = [rng.getrandbits(32) for _ in range(n * 16)]
+        expected = [a[i*16+c+r*4] for i in range(n) for c in range(4) for r in range(4)]
+        result.append(dict(id='transpose4', module='3DTEST.DLL', entry=0x2644,
+                           iterations=n, unit='4x4 matrix transposes',
+                           writes=[(0x80001000, words(a))], regs=[0x80001000],
+                           strides=[64], checks=[(0x80001000, words(expected))]))
     ctx, arena, output = 0x80000100, 0x80004000, 0x80000300
     writes = [(ctx + 0x30, words([arena])), (ctx + 0x38, words([output])),
               (ctx + 0xd0, words([0, 64, 0, 64])),
