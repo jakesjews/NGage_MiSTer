@@ -656,7 +656,16 @@ module arm925t_cache_tag_ram (
 		input [SET_W - 1:0] s;
 		flat = sv2v_cast_50C4F({w, s});
 	endfunction
+	localparam integer SET_PARTS = (SET_W + 2) / 3;
+	wire [SET_PARTS - 1:0] same_set;
+	genvar _gv_i_1;
 	generate
+		for (_gv_i_1 = 0; _gv_i_1 < SET_PARTS; _gv_i_1 = _gv_i_1 + 1) begin : g_set_match
+			localparam i = _gv_i_1;
+			localparam signed [31:0] LO = 3 * i;
+			localparam signed [31:0] HI = ((LO + 2) < SET_W ? LO + 2 : SET_W - 1);
+			assign same_set[i] = rd_set[HI:LO] == tag_ram_wr_addr[HI:LO];
+		end
 		if (1) begin : g_short_ram
 			(* dont_retime *) reg [SET_W - 1:0] rd_addr_q;
 			(* dont_retime *) reg [SET_W - 1:0] wr_addr_q;
@@ -664,13 +673,13 @@ module arm925t_cache_tag_ram (
 			reg [(WAYS * CACHE_LINE) - 1:0] byte_en_q;
 			reg [((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0:0] tag_data_q;
 			reg [(CACHE_LINE * 8) - 1:0] line_data_q;
-			(* dont_retime *) reg collision_q;
-			wire collision = (REG_COLLISION ? collision_q : rd_addr_q == wr_addr_q);
+			(* dont_retime *) reg [SET_PARTS - 1:0] collision_q;
+			wire collision = (REG_COLLISION ? &collision_q : rd_addr_q == wr_addr_q);
 			always @(posedge i_clk)
 				if (!i_hold) begin
 					rd_addr_q <= rd_set;
 					wr_addr_q <= tag_ram_wr_addr;
-					collision_q <= rd_set == tag_ram_wr_addr;
+					collision_q <= same_set;
 					tag_data_q <= tag_ram_wr_data;
 					line_data_q <= i_cache_line;
 					begin : sv2v_autoblock_1
@@ -993,11 +1002,11 @@ module arm925t_cache_tag_ram (
 	reg [WAYS - 1:0] meta_now_d_en;
 	reg [WAYS - 1:0] meta_pending_en;
 	reg meta_now_dirty;
-	reg v_match_q;
-	reg d_match_q;
 	reg write_match_q;
 	reg pending_match_q;
-	wire now_v_match = (REG_COLLISION ? v_match_q : meta_now_v_write == meta_v_read);
+	(* dont_retime *) reg [SET_PARTS - 1:0] v_match_q;
+	(* dont_retime *) reg [SET_PARTS - 1:0] d_match_q;
+	wire now_v_match = (REG_COLLISION ? &v_match_q : meta_now_v_write == meta_v_read);
 	wire write_match = (REG_COLLISION ? write_match_q : meta_v_write[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]);
 	wire pending_match = (REG_COLLISION ? pending_match_q : meta_v_pending[SET_W - 1:VG_W] == meta_v_read[SET_W - 1:VG_W]);
 	always @(posedge i_clk) begin
@@ -1008,14 +1017,14 @@ module arm925t_cache_tag_ram (
 			meta_pending_en <= pend_sel & {WAYS {pend_en}};
 			meta_now_v_write <= tag_ram_wr_addr;
 			meta_now_v_en <= wr_sel & {WAYS {tag_ram_wr_en}};
-			v_match_q <= rd_set == tag_ram_wr_addr;
+			v_match_q <= same_set;
 			write_match_q <= rd_set[SET_W - 1:VG_W] == valid_write_set[SET_W - 1:VG_W];
 			pending_match_q <= rd_set[SET_W - 1:VG_W] == pend_addr[SET_W - 1:VG_W];
 		end
 		if ((!i_hold || tag_ram_clean) || line_clear) begin
 			meta_d_read <= dirty_read_group;
 			meta_d_write <= dirty_write_set;
-			d_match_q <= rd_set == tag_ram_wr_addr;
+			d_match_q <= same_set;
 			meta_now_d_en <= wr_sel & {WAYS {tag_ram_wr_en}};
 			meta_now_dirty <= i_cache_tag_dirty;
 		end
@@ -1177,7 +1186,7 @@ module arm925t_cache_tag_ram (
 			assign dirty_s1_raw[w] = dirty_group_live[w] && dirty_group_q[(w * 16) + dirty_read_bit_ff];
 			if (1) begin : g_short
 				assign valid_q[w] = (meta_now_v_en[w] && now_v_match) || valid_s1_raw[w];
-				assign dirty_q[w] = (meta_now_d_en[w] && d_match_q ? meta_now_dirty : dirty_s1_raw[w]);
+				assign dirty_q[w] = (meta_now_d_en[w] && &d_match_q ? meta_now_dirty : dirty_s1_raw[w]);
 			end
 		end
 	endgenerate

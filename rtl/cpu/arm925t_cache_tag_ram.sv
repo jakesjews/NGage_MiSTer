@@ -315,6 +315,17 @@ endfunction : flat
 
 // ----------------------------------------------------------------------------
 
+// Compare at most three set bits per LUT on the way into the
+// D-cache RAMs. Each consumer registers the parts on its own read
+// enable, then combines them with the appropriate write enables.
+localparam integer SET_PARTS = (SET_W + 2) / 3;
+wire [SET_PARTS-1:0] same_set;
+for (genvar i=0; i<SET_PARTS; i++) begin : g_set_match
+        localparam int LO = 3*i;
+        localparam int HI = LO+2 < SET_W ? LO+2 : SET_W-1;
+        assign same_set[i] = rd_set[HI:LO] == tag_ram_wr_addr[HI:LO];
+end
+
 // ARM925T: one tag RAM and one data RAM per way, read at the same set.
 if (1) begin : g_short_ram
         // ARM925T: one descriptor for the entire cache. The RAM read and
@@ -325,15 +336,12 @@ if (1) begin : g_short_ram
         logic [WAYS-1:0][CACHE_LINE-1:0] byte_en_q;
         logic [`ARM925T_CACHE_TAG_WDT-1:0] tag_data_q;
         logic [CACHE_LINE*8-1:0] line_data_q;
-        // REG_COLLISION: collision_q is rd_addr_q == wr_addr_q, compared
-        // before the edge that loads them both; it then drives every byte's
-        // and tag's bypass select (fanout ~280) straight from a register.
-        (* dont_retime *) logic collision_q;
-        wire collision = REG_COLLISION ? collision_q : rd_addr_q == wr_addr_q;
+        (* dont_retime *) logic [SET_PARTS-1:0] collision_q;
+        wire collision = REG_COLLISION ? &collision_q : rd_addr_q == wr_addr_q;
         always_ff @(posedge i_clk) if (!i_hold) begin
                 rd_addr_q <= rd_set;
                 wr_addr_q <= tag_ram_wr_addr;
-                collision_q <= rd_set == tag_ram_wr_addr;
+                collision_q <= same_set;
                 tag_data_q <= tag_ram_wr_data;
                 line_data_q <= i_cache_line;
                 for (int w=0; w<WAYS; w++) begin
@@ -633,8 +641,9 @@ logic [SET_W-1:0] meta_v_read, meta_v_write, meta_v_pending;
 logic [SET_W-1:0] meta_d_write, meta_now_v_write;
 logic [SET_W-5:0] meta_d_read;
 logic [WAYS-1:0] meta_now_v_en, meta_now_d_en, meta_pending_en;
-logic meta_now_dirty, v_match_q, d_match_q, write_match_q, pending_match_q;
-wire now_v_match = REG_COLLISION ? v_match_q : meta_now_v_write == meta_v_read;
+logic meta_now_dirty, write_match_q, pending_match_q;
+(* dont_retime *) logic [SET_PARTS-1:0] v_match_q, d_match_q;
+wire now_v_match = REG_COLLISION ? &v_match_q : meta_now_v_write == meta_v_read;
 wire write_match = REG_COLLISION ? write_match_q :
         meta_v_write[SET_W-1:VG_W] == meta_v_read[SET_W-1:VG_W];
 wire pending_match = REG_COLLISION ? pending_match_q :
@@ -648,14 +657,14 @@ always_ff @(posedge i_clk) begin
                 meta_pending_en <= pend_sel & {WAYS{pend_en}};
                 meta_now_v_write <= tag_ram_wr_addr;
                 meta_now_v_en <= wr_sel & {WAYS{tag_ram_wr_en}};
-                v_match_q <= rd_set == tag_ram_wr_addr;
+                v_match_q <= same_set;
                 write_match_q <= rd_set[SET_W-1:VG_W] == valid_write_set[SET_W-1:VG_W];
                 pending_match_q <= rd_set[SET_W-1:VG_W] == pend_addr[SET_W-1:VG_W];
         end
         if (!i_hold || tag_ram_clean || line_clear) begin
                 meta_d_read <= dirty_read_group;
                 meta_d_write <= dirty_write_set;
-                d_match_q <= rd_set == tag_ram_wr_addr;
+                d_match_q <= same_set;
                 meta_now_d_en <= wr_sel & {WAYS{tag_ram_wr_en}};
                 meta_now_dirty <= i_cache_tag_dirty;
         end
@@ -811,7 +820,7 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         assign dirty_s1_raw[w] = dirty_group_live[w] && dirty_group_q[w][dirty_read_bit_ff];
         if (1) begin : g_short
                 assign valid_q[w] = (meta_now_v_en[w] && now_v_match) || valid_s1_raw[w];
-                assign dirty_q[w] = meta_now_d_en[w] && d_match_q ? meta_now_dirty : dirty_s1_raw[w];
+                assign dirty_q[w] = meta_now_d_en[w] && (&d_match_q) ? meta_now_dirty : dirty_s1_raw[w];
         end : g_short
 end
 
