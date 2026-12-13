@@ -715,10 +715,16 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         end : g_valid_lanes
         for (genvar b=0; b<VALID_GROUP; b++) begin : g_valid_bank
                 logic read_bit, collision, forward_bit;
-                wire write_bank = valid_write_en && valid_write_way[w] &&
-                    ((!valid_live[valid_write_set[SET_W-1:VG_W]] && valid_write_data) ||
-                     valid_write_set[VG_W-1:0] == b[VG_W-1:0]);
-                wire write_bit = valid_write_set[VG_W-1:0] == b[VG_W-1:0] && valid_write_data;
+                // Only an install can revive a dead group. Read that
+                // bit at the pending address while the maintenance
+                // operation checks its way. A line clear always writes
+                // a single zero, even in a group that is already dead.
+                wire selected = pend_addr[VG_W-1:0] == b[VG_W-1:0];
+                wire install_bank = pend_en && pend_sel[w] &&
+                        (selected || !valid_live[pend_addr[SET_W-1:VG_W]]);
+                wire clear_bank = rd_way == WAY_W'(w) && rd_flat_ff[VG_W-1:0] == b[VG_W-1:0];
+                wire write_bank = line_clear ? clear_bank : install_bank;
+                wire write_bit = selected && valid_write_data;
                 if (1) begin : g_packed
                         assign valid_lane_we[b] = write_bank; assign valid_lane_wd[b] = write_bit;
                         assign read_bit = valid_lane_q[b];

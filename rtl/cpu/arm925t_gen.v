@@ -1087,8 +1087,11 @@ module arm925t_cache_tag_ram (
 				wire read_bit;
 				reg collision;
 				reg forward_bit;
-				wire write_bank = (valid_write_en && valid_write_way[w]) && ((!valid_live[valid_write_set[SET_W - 1:VG_W]] && valid_write_data) || (valid_write_set[VG_W - 1:0] == b[VG_W - 1:0]));
-				wire write_bit = (valid_write_set[VG_W - 1:0] == b[VG_W - 1:0]) && valid_write_data;
+				wire selected = pend_addr[VG_W - 1:0] == b[VG_W - 1:0];
+				wire install_bank = (pend_en && pend_sel[w]) && (selected || !valid_live[pend_addr[SET_W - 1:VG_W]]);
+				wire clear_bank = (rd_way == sv2v_cast_4BDF2_signed(w)) && (rd_flat_ff[VG_W - 1:0] == b[VG_W - 1:0]);
+				wire write_bank = (line_clear ? clear_bank : install_bank);
+				wire write_bit = selected && valid_write_data;
 				if (1) begin : g_packed
 					assign valid_lane_we[b] = write_bank;
 					assign valid_lane_wd[b] = write_bit;
