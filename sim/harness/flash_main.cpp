@@ -551,18 +551,29 @@ void test_lock(Bench &b) {
 	CHECK_EQ(lock_status(b, base), 1, "locked before medint's unlock");
 	b.wr(base, 0x60); b.wr(base, 0x60); b.wr(base + 0x42, 0x60); b.wr(base, 0xF0);
 	CHECK_EQ(lock_status(b, base), 0, "lock status after medint's unlock sequence");
-	// a parameter sector has its own bit
-	uint32_t pa = sector_base(b.aw, sectors(b.aw) - 3), pn = sector_base(b.aw, sectors(b.aw) - 2);
-	b.wr(0x0, 0x60); b.wr(pa, 0x60); b.wr(pa, 0x60);
-	CHECK_EQ(lock_status(b, pa + 9), 1, "parameter sector's lock status after locking");
-	CHECK_EQ(lock_status(b, pn), 0, "the next parameter sector locked too");
-	b.wr(0x0, 0x60); b.wr(pa, 0x60); b.wr(pa + 0x40, 0x60);
-	CHECK_EQ(lock_status(b, pa), 0, "parameter sector's lock status after unlocking");
+	// Exercise both sides of the boundary between the final regular
+	// sector and all eight parameter sectors. Each update must keep
+	// every previous bit in the row, including the first sector at bit 15.
+	const int first = sectors(b.aw) - 8;
+	for (int i = 0; i < 8; ++i) {
+		uint32_t a = sector_base(b.aw, first + i);
+		b.wr(0, 0x60); b.wr(a, 0x60); b.wr(a, 0x60);
+		for (int j = -1; j < 8; ++j)
+			CHECK_EQ(lock_status(b, sector_base(b.aw, first + j) + 9), j >= 0 && j <= i, "parameter sector lock map");
+	}
+	for (int i = 0; i < 8; i += 2) {
+		uint32_t a = sector_base(b.aw, first + i);
+		b.wr(0, 0x60); b.wr(a, 0x60); b.wr(a + 0x40, 0x60);
+	}
+	for (int i = 0; i < 8; ++i)
+		CHECK_EQ(lock_status(b, sector_base(b.aw, first + i)), i & 1, "alternate parameter locks");
 	// RP# unlocks everything
 	b.wr(0x0, 0x60); b.wr(other, 0x60); b.wr(other, 0x60);
 	CHECK_EQ(lock_status(b, other), 1, "lock before RP#");
 	b.t->rst_n = 0; b.ticks(3); b.t->rst_n = 1; b.ticks(2);
 	CHECK_EQ(lock_status(b, other), 0, "lock after RP#");
+	for (int i = 0; i < 8; ++i)
+		CHECK_EQ(lock_status(b, sector_base(b.aw, first + i)), 0, "parameter lock after RP#");
 }
 
 void test_line_port(Bench &b) {

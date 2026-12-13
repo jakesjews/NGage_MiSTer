@@ -62,7 +62,7 @@ keypad: $(BUILD)/keypad/Vkeypad_matrix
 	$< $(RUNFLAGS) --seed $(SEED)
 
 # The NOR flash, as the 16 MB CS0 chip and the 8 MB CS1 chip, with short busy times
-FLASH_RTL := $(ROOT)/rtl/board/nor_flash.sv
+FLASH_RTL := $(ROOT)/sim/stubs/altdpram.sv $(ROOT)/rtl/board/nor_sector_ram.sv $(ROOT)/rtl/board/nor_flash.sv
 FLASH_G   := -GPROGRAM_CLKS=40 -GSECTOR_ERASE_CLKS=3000 -GERASE_WINDOW_CLKS=200
 $(BUILD)/flash_cs0/Vnor_flash: $(FLASH_RTL) $(ROOT)/sim/harness/flash_main.cpp $(ROOT)/sim/harness/common.h
 	mkdir -p $(BUILD)/flash_cs0 && $(VERILATOR) $(VFLAGS) --top-module nor_flash --Mdir $(BUILD)/flash_cs0 -o Vnor_flash \
@@ -120,7 +120,7 @@ trace: $(BUILD)/trace/Vdbg_trace
 
 # The memory system (upp_bus, SDRAM including the on-chip RAM window,
 # flash chips, DDR3 path) under a scripted Wishbone master
-UPP_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv $(ROOT)/rtl/mem/bram32.sv \
+UPP_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(FLASH_RTL) $(ROOT)/rtl/mem/bram32.sv \
            $(ROOT)/rtl/mem/sdram.sv $(ROOT)/rtl/mem/ddram_flash.sv $(ROOT)/rtl/upp/upp_bus.sv $(ROOT)/rtl/upp/wb_arb2.sv \
            $(ROOT)/rtl/upp/ngage_mem.sv
 UPP_DEPS := $(UPP_RTL) $(ROOT)/sim/harness/upp_main.cpp $(ROOT)/sim/harness/sdram_model.h \
@@ -172,7 +172,7 @@ ADSP_RTL := $(ROOT)/rtl/board/ngage_aic23.v \
             $(ROOT)/rtl/board/ngage_adsp.v \
             $(ROOT)/rtl/board/ngage_d550_boot.v \
             $(ROOT)/rtl/upp/upp_euart.v
-PERIPH_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/tdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv \
+PERIPH_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/tdp_ram.sv $(FLASH_RTL) \
               $(ROOT)/rtl/board/lcd_panel.sv $(ROOT)/rtl/board/ngage_nem4_lcd.v \
               $(ROOT)/rtl/board/mmc_card.sv $(ROOT)/rtl/board/ngage_keys.sv \
               $(ROOT)/rtl/board/bt_module.sv \
@@ -215,7 +215,7 @@ periph-miter:
 
 # The CS1 save file (rtl/mister/flash_save.sv) with the memory system: mount,
 # marks, write-back (sim/harness/save_tb.sv)
-SAVE_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv $(ROOT)/rtl/mem/bram32.sv \
+SAVE_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(FLASH_RTL) $(ROOT)/rtl/mem/bram32.sv \
             $(ROOT)/rtl/mem/sdram.sv $(ROOT)/rtl/mem/ddram_flash.sv $(ROOT)/rtl/upp/upp_bus.sv \
             $(ROOT)/rtl/upp/wb_arb2.sv $(ROOT)/rtl/upp/ngage_mem.sv $(ROOT)/rtl/mister/flash_save.sv \
             $(ROOT)/sim/harness/save_tb.sv

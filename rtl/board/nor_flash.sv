@@ -336,14 +336,20 @@ module nor_flash #(
 	localparam int RW = SW - 4;
 	localparam int ROWS = 1 << RW;
 	typedef logic [15:0] row_t;
-	(* ramstyle = "MLAB" *) row_t locked_row [ROWS];
-	(* ramstyle = "MLAB" *) row_t selected_row [ROWS];
+	// The first parameter sector is the last number in a regular
+	// row. Keep it with the other small sectors in the extra row,
+	// using its otherwise unused bit 15. This lets the address select
+	// the row before the model-specific sector size is known.
+	localparam logic [RW-1:0] TOP_ROW = RW'((NMAIN+1) >> 4);
+	function automatic logic [RW-1:0] row_of(input logic [SW-1:0] sec);
+		return TOP_BOOT && sec == NMAIN_S ? TOP_ROW : sec[SW-1:4];
+	endfunction
 	logic [ROWS-1:0] lock_valid, sel_valid;
 	logic chip_erase;
 	logic sec_set_q, lock_set_q, lock_v_q;
 	logic [SW-1:0] sec_q;
 	row_t old_lock, old_sel;
-	wire [RW-1:0] wr_row = sec_q[SW-1:4];
+	wire [RW-1:0] wr_row = row_of(sec_q);
 	wire [15:0] bit_mask = 16'b1 << sec_q[3:0];
 
 	// Chip erase selects every unlocked sector in the active map.
@@ -360,16 +366,34 @@ module nor_flash #(
 		return !(locked ^ marked);
 	endfunction
 
-	function automatic row_t locks(input logic [RW-1:0] r);
-		return lock_valid[r] ? locked_row[r] : {16{LOCKED_AT_RESET}};
-	endfunction
-	function automatic row_t marks(input logic [RW-1:0] r);
-		return sel_valid[r] ? selected_row[r] : '0;
-	endfunction
 	logic [NBANKS-1:0] bank_sel;
-	logic [SW-1:0]     e_sector;
-	wire [15:0] scan_lock = locks(e_sector[SW-1:4]);
-	wire [15:0] scan_sel = marks(e_sector[SW-1:4]);
+	logic [SW-1:0] e_sector;
+	wire [SW-1:0] bus_sec = sector_of(bus_addr);
+	wire param_block = (&bus_addr[AW-1:15]) ||
+	                   (c_mid_sectors && bus_addr[AW-1:15] == C_MID_BLOCK);
+	wire [RW-1:0] bus_row = TOP_BOOT ? (param_block ? TOP_ROW : RW'(bus_addr >> 19)) :
+	                                 bus_sec[SW-1:4];
+	wire [RW-1:0] scan_row = row_of(e_sector);
+	wire [15:0] scan_lock, scan_sel, bus_lock, bus_sel;
+	wire lock_wr = lock_set_q;
+	wire mark_wr = sec_set_q || (lock_set_q && chip_erase);
+	wire [15:0] next_locks = (old_lock & ~bit_mask) | ({16{lock_v_q}} & bit_mask);
+	wire [15:0] next_marks = lock_set_q && chip_erase ?
+	                          old_sel ^ (bit_mask & (old_lock ^ {16{lock_v_q}})) :
+	                          old_sel | (bit_mask & ~old_lock);
+
+	nor_sector_ram #(.AW(RW), .DEFAULT_BIT(LOCKED_AT_RESET)) lock_bits (
+		.clk(clk), .wr(lock_wr), .wr_addr(wr_row), .wr_data(next_locks),
+		.valid(lock_valid), .bus_addr(bus_row), .scan_addr(scan_row),
+		.bus_data(bus_lock), .scan_data(scan_lock));
+	nor_sector_ram #(.AW(RW), .DEFAULT_BIT(1'b0)) erase_bits (
+		.clk(clk), .wr(mark_wr), .wr_addr(wr_row), .wr_data(next_marks),
+		.valid(sel_valid), .bus_addr(bus_row), .scan_addr(scan_row),
+		.bus_data(bus_sel), .scan_data(scan_sel));
+	// synthesis translate_off
+	always @(posedge clk) if (!reset && bus_req)
+		assert (bus_row == row_of(bus_sec)) else $fatal(1, "Sector row mismatch");
+	// synthesis translate_on
 	wire scan_selected = selected(e_sector, scan_lock[e_sector[3:0]], scan_sel[e_sector[3:0]]);
 	logic [1:0]        e_step;
 	logic [AW-1:0]     e_ptr;
@@ -422,7 +446,6 @@ module nor_flash #(
 	logic                 d_v = 1'b0;         // rq_pend's second clock: decide it
 	logic                 d_we;
 	row_t                 d_locks, d_marks;
-	wire [SW-1:0]         bus_sec = sector_of(bus_addr);
 	logic [AW-1:0]        d_addr;
 	logic [15:0]          d_wdata;
 	logic [SW-1:0]        d_sec;
@@ -492,18 +515,8 @@ module nor_flash #(
 		lock_set_q <= 1'b0;
 		old_lock <= d_locks;
 		old_sel  <= d_marks;
-		if (sec_set_q) begin
-			selected_row[wr_row] <= old_sel | (bit_mask & ~old_lock);
-			sel_valid[wr_row] <= 1'b1;
-		end
-		if (lock_set_q) begin
-			locked_row[wr_row] <= (old_lock & ~bit_mask) | ({16{lock_v_q}} & bit_mask);
-			lock_valid[wr_row] <= 1'b1;
-			if (chip_erase) begin
-				selected_row[wr_row] <= old_sel ^ (bit_mask & (old_lock ^ {16{lock_v_q}}));
-				sel_valid[wr_row] <= 1'b1;
-			end
-		end
+		if (mark_wr) sel_valid[wr_row] <= 1'b1;
+		if (lock_wr) lock_valid[wr_row] <= 1'b1;
 	endtask
 
 	task automatic bus_write();
@@ -645,8 +658,8 @@ module nor_flash #(
 		d_addr  <= bus_addr;
 		d_wdata <= bus_wdata;
 		d_sec   <= bus_sec;
-		d_locks <= locks(bus_sec[SW-1:4]);
-		d_marks <= marks(bus_sec[SW-1:4]);
+		d_locks <= bus_lock;
+		d_marks <= bus_sel;
 		if (rq_pend && !d_v && rq_fast) begin
 			b_wait <= 1'b1;
 			b_addr <= bus_addr;
