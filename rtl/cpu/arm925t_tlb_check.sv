@@ -150,6 +150,24 @@ always_ff @(posedge i_clk)
                             cacheable_nxt && !(i_wr && wt_nxt);
         end
 
+// Each matched entry contributes its own base and page offset. Keep
+// the no-hit test out of those selects: it qualifies only the VA path.
+// As before, inactive lookups and walks pass through the VA unchanged.
+wire translate = i_mmu_en && (i_rd || i_wr);
+wire use_va = !translate || (!(|match_sp) && !(|match));
+always_comb begin : physical_address
+        phy_addr_nxt = use_va ? i_va : '0;
+        for (int unsigned w = 0; w < SPAGE_TLB_WAYS; w++)
+                if (translate && match_sp[w])
+                        phy_addr_nxt |= phy_sp[w];
+        if (translate && match[1])
+                phy_addr_nxt |= {i_lptlb_rdata[`ARM925T_LPAGE_TLB__BASE], i_va[15:0]};
+        if (translate && match[2])
+                phy_addr_nxt |= {i_setlb_rdata[`ARM925T_SECTION_TLB__BASE], i_va[19:0]};
+        if (translate && match[3])
+                phy_addr_nxt |= {i_fptlb_rdata[`ARM925T_FPAGE_TLB__BASE], i_va[9:0]};
+end
+
 always_comb
 begin : tlb_match_logic
 
@@ -162,7 +180,6 @@ begin : tlb_match_logic
                 // Default values. Taken for MMU disabled esp.
                 fsr_nxt       = 0;        // No fault.
                 far_nxt       = i_va;     // Fault address.
-                phy_addr_nxt  = i_va;     // VA = PA
                 walk_nxt      = 0;        // Walk disabled.
                 cacheable_nxt = MMU_OFF_CACHEABLE; // ARM925T: was 0 (uncacheable).
                 wt_nxt        = 0;
@@ -172,7 +189,7 @@ begin : tlb_match_logic
                 // Code Section
                 // ==========================================
 
-                if ( i_mmu_en && (i_rd || i_wr) ) // MMU enabled and R/W operation.
+                if (translate) // MMU enabled and R/W operation.
                 begin
                         if ( !(|match_sp) && !(|match) )
                         begin
@@ -187,7 +204,6 @@ begin : tlb_match_logic
                                 // are selected by AND-OR, without a
                                 // priority among the sources.
                                 fsr_nxt        = '0;
-                                phy_addr_nxt   = '0;
                                 cacheable_nxt  = 1'b0;
                                 wt_nxt         = 1'b0;
                                 bufferable_nxt = 1'b0;
@@ -198,7 +214,6 @@ begin : tlb_match_logic
                                         if ( match_sp[w] )
                                         begin
                                                 fsr_nxt        |= fsr_sp[w];
-                                                phy_addr_nxt   |= phy_sp[w];
                                                 cacheable_nxt  |= cacheable_sp[w];
                                                 wt_nxt         |= wt_sp[w];
                                                 bufferable_nxt |= bufferable_sp[w];
@@ -219,7 +234,6 @@ begin : tlb_match_logic
                                                 i_lptlb_rdata[15:0]
                                         ) ;
 
-                                        phy_addr_nxt   |= {i_lptlb_rdata[`ARM925T_LPAGE_TLB__BASE], i_va[15:0]};
                                         cacheable_nxt  |= i_lptlb_rdata[3];
                                         wt_nxt         |= i_lptlb_rdata[3:2] == 2'b10;
                                         bufferable_nxt |= i_lptlb_rdata[2];
@@ -238,7 +252,6 @@ begin : tlb_match_logic
                                                 i_setlb_rdata[19:0]
                                         ) ;
 
-                                        phy_addr_nxt   |= {i_setlb_rdata[`ARM925T_SECTION_TLB__BASE], i_va[19:0]};
                                         cacheable_nxt  |= i_setlb_rdata[3];
                                         wt_nxt         |= i_setlb_rdata[3:2] == 2'b10;
                                         bufferable_nxt |= i_setlb_rdata[2];
@@ -257,7 +270,6 @@ begin : tlb_match_logic
                                                 i_fptlb_rdata[9:0]
                                         );
 
-                                        phy_addr_nxt   |= {i_fptlb_rdata[`ARM925T_FPAGE_TLB__BASE], i_va[9:0]};
                                         cacheable_nxt  |= i_fptlb_rdata[3];
                                         wt_nxt         |= i_fptlb_rdata[3:2] == 2'b10;
                                         bufferable_nxt |= i_fptlb_rdata[2];

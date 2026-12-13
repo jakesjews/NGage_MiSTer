@@ -4,6 +4,16 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 build=$root/sim/cpu/build/units-cache
 mkdir -p "$build"
+# Hold a translation through all generation values and check a bitmap
+# on every read, including simultaneous fills and invalidations.
+dir=$build/tlb
+verilator --binary --timing --assert -j 8 --top-module tlb_buffer_tb --Mdir "$dir" \
+    "$root/rtl/cpu/arm925t_ram.sv" "$root/rtl/cpu/arm925t_tlb_buffer.sv" \
+    "$root/sim/cpu/units/tlb_buffer_tb.sv" > "$dir.log" 2>&1 || {
+    cat "$dir.log"; exit 1;
+}
+"$dir/Vtlb_buffer_tb"
+
 for latency in 0 3 9; do
     dir=$build/lat-$latency
     # Cache is the actual committed sv2v netlist. Unused debug outputs are

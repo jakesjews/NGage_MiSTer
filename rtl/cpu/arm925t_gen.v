@@ -11620,11 +11620,13 @@ module arm925t_tlb_buffer (
 	output wire o_rdav;
 	generate
 		if (1) begin : g_short
-			localparam signed [31:0] GEN_W = 48;
-			reg [47:0] gen = 1'sb0;
-			wire [GEN_W:0] gen_q;
+			localparam signed [31:0] GEN_W = $clog2(DEPTH);
+			wire invalidate = i_reset || i_inv;
+			reg [GEN_W - 1:0] gen = 1'sb0;
+			reg [GEN_W:0] stamps [0:DEPTH - 1];
+			reg [GEN_W:0] gen_q;
 			reg fwd;
-			reg fwd_ok;
+			reg fresh;
 			wire en = READ_THROUGH || i_clken;
 			arm925t_ram #(
 				.WIDTH(WIDTH),
@@ -11639,31 +11641,29 @@ module arm925t_tlb_buffer (
 				.o_rd_data_pre(),
 				.o_rd_data(o_rdata_pre)
 			);
-			arm925t_ram #(
-				.WIDTH(49),
-				.DEPTH(DEPTH),
-				.SHORT_RAW(1'b1)
-			) u_gen(
-				.i_clk(i_clk),
-				.i_clken(en),
-				.i_wr_en(i_wen),
-				.i_wr_data({1'b1, gen}),
-				.i_wr_addr(i_waddr),
-				.i_rd_addr(i_raddr),
-				.o_rd_data_pre(),
-				.o_rd_data(gen_q)
-			);
+			initial begin : sv2v_autoblock_1
+				reg signed [31:0] i;
+				for (i = 0; i < DEPTH; i = i + 1)
+					stamps[i] = 1'sb0;
+			end
 			always @(posedge i_clk) begin
-				if (i_reset || i_inv)
-					gen <= gen + 1'd1;
+				if (invalidate || (en && i_wen))
+					stamps[(invalidate ? gen : i_waddr)] <= {!invalidate, gen};
+				if (en)
+					gen_q <= stamps[i_raddr];
+				if (invalidate) begin : sv2v_autoblock_2
+					reg [GEN_W - 1:0] sv2v_tmp_cast;
+					sv2v_tmp_cast = DEPTH - 1;
+					gen <= (gen == sv2v_tmp_cast ? {GEN_W {1'sb0}} : gen + 1'b1);
+				end
 				if (en)
 					fwd <= i_wen && (i_waddr == i_raddr);
-				if (i_reset || i_inv)
-					fwd_ok <= 1'b0;
+				if (invalidate)
+					fresh <= 1'b0;
 				else if (en)
-					fwd_ok <= 1'b1;
+					fresh <= 1'b1;
 			end
-			assign o_rdav_pre = (fwd ? fwd_ok : gen_q[GEN_W] && (gen_q[47:0] == gen));
+			assign o_rdav_pre = fresh && (fwd || (gen_q == {1'b1, gen}));
 			assign o_rdata = o_rdata_pre;
 			assign o_rdav = o_rdav_pre;
 		end
@@ -12005,6 +12005,25 @@ module arm925t_tlb_check (
 			o_hit_ok <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
 			o_hit_ok_short <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
 		end
+	wire translate = i_mmu_en && (i_rd || i_wr);
+	wire use_va = !translate || (!(|match_sp) && !(|match));
+	always @(*) begin : physical_address
+		if (_sv2v_0)
+			;
+		phy_addr_nxt = (use_va ? i_va : {32 {1'sb0}});
+		begin : sv2v_autoblock_1
+			reg [31:0] w;
+			for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
+				if (translate && match_sp[w])
+					phy_addr_nxt = phy_addr_nxt | phy_sp[w * 32+:32];
+		end
+		if (translate && match[1])
+			phy_addr_nxt = phy_addr_nxt | {i_lptlb_rdata[31:16], i_va[15:0]};
+		if (translate && match[2])
+			phy_addr_nxt = phy_addr_nxt | {i_setlb_rdata[31:20], i_va[19:0]};
+		if (translate && match[3])
+			phy_addr_nxt = phy_addr_nxt | {i_fptlb_rdata[31:10], i_va[9:0]};
+	end
 	function automatic [7:0] get_fsr_fpage;
 		input user;
 		input rd;
@@ -12096,26 +12115,23 @@ module arm925t_tlb_check (
 		dummy_nxt = 1'd0;
 		fsr_nxt = 0;
 		far_nxt = i_va;
-		phy_addr_nxt = i_va;
 		walk_nxt = 0;
 		cacheable_nxt = MMU_OFF_CACHEABLE;
 		wt_nxt = 0;
 		bufferable_nxt = 0;
-		if (i_mmu_en && (i_rd || i_wr)) begin
+		if (translate) begin
 			if (!(|match_sp) && !(|match))
 				walk_nxt = 1'd1;
 			else begin
 				fsr_nxt = 1'sb0;
-				phy_addr_nxt = 1'sb0;
 				cacheable_nxt = 1'b0;
 				wt_nxt = 1'b0;
 				bufferable_nxt = 1'b0;
-				begin : sv2v_autoblock_1
+				begin : sv2v_autoblock_2
 					reg [31:0] w;
 					for (w = 0; w < SPAGE_TLB_WAYS; w = w + 1)
 						if (match_sp[w]) begin
 							fsr_nxt = fsr_nxt | fsr_sp[w * 8+:8];
-							phy_addr_nxt = phy_addr_nxt | phy_sp[w * 32+:32];
 							cacheable_nxt = cacheable_nxt | cacheable_sp[w];
 							wt_nxt = wt_nxt | wt_sp[w];
 							bufferable_nxt = bufferable_nxt | bufferable_sp[w];
@@ -12123,21 +12139,18 @@ module arm925t_tlb_check (
 				end
 				if (match[1]) begin
 					fsr_nxt = fsr_nxt | get_fsr_lpage(i_va[15:14], i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_lptlb_rdata[15:0]);
-					phy_addr_nxt = phy_addr_nxt | {i_lptlb_rdata[31:16], i_va[15:0]};
 					cacheable_nxt = cacheable_nxt | i_lptlb_rdata[3];
 					wt_nxt = wt_nxt | (i_lptlb_rdata[3:2] == 2'b10);
 					bufferable_nxt = bufferable_nxt | i_lptlb_rdata[2];
 				end
 				if (match[2]) begin
 					fsr_nxt = fsr_nxt | get_fsr_section(i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_setlb_rdata[19:0]);
-					phy_addr_nxt = phy_addr_nxt | {i_setlb_rdata[31:20], i_va[19:0]};
 					cacheable_nxt = cacheable_nxt | i_setlb_rdata[3];
 					wt_nxt = wt_nxt | (i_setlb_rdata[3:2] == 2'b10);
 					bufferable_nxt = bufferable_nxt | i_setlb_rdata[2];
 				end
 				if (match[3]) begin
 					fsr_nxt = fsr_nxt | get_fsr_fpage(i_cpsr[ARM925T_CPSR_MODE:0] == USR, i_rd, i_wr, i_sr, i_dac_reg, i_fptlb_rdata[9:0]);
-					phy_addr_nxt = phy_addr_nxt | {i_fptlb_rdata[31:10], i_va[9:0]};
 					cacheable_nxt = cacheable_nxt | i_fptlb_rdata[3];
 					wt_nxt = wt_nxt | (i_fptlb_rdata[3:2] == 2'b10);
 					bufferable_nxt = bufferable_nxt | i_fptlb_rdata[2];
