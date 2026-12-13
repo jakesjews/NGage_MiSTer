@@ -262,7 +262,7 @@ module mmc_card #(
 	// buffer: 8 KB (16 x 512-byte sector slots):
 	//   slots  0..11: three 2 KB (4-sector) quarters for aligned 4 KB streaming chunks
 	//   slots 12..15: four 512-byte slots reserved for CMD17 metadata, writes, and sidecar
-	logic  [22:0] tag [0:15];
+	logic  [22:0] meta_tag [0:3];
 	logic  [15:0] tvalid, tzero;
 	logic   [1:0] m_repl;        // round-robin index (0..3) for metadata slots 12..15
 	logic   [1:0] w_m_idx;       // metadata slot (0..3) used by the active write
@@ -342,8 +342,8 @@ module mmc_card #(
 	// pipelined across four lightweight register stages so that no path from a
 	// tag or slot register passes through an adder and a compare in one clock:
 	//   stage 0 (s0_*): candidate sector numbers (adders only)
-	//   stage 1 (s1_*): modulo-3 slot indices and per-slot tag compares in parallel
-	//   stage 2 (s2_*): 1-bit slot-hit muxes and miss priority selection
+	//   stage 1 (s1_*): modulo-3 slot indices and metadata comparisons
+	//   stage 2 (s2_*): streaming tag comparisons and miss priority selection
 	//   stage 3 (want*): HPS request parameters (chunk quarters and block count)
 	// The results are used only once the inputs have stayed the same for all
 	// four stages (settle == 0).
@@ -353,8 +353,9 @@ module mmc_card #(
 	logic [22:0] s1_rlo, s1_rhi, s1_pchunk;
 	logic  [3:0] s1_srlo, s1_srhi, s1_spchunk;
 	logic        s1_act, s1_multi, s1_pc_win, s1_pc_in;
-	logic [15:0] s1_eq_lo, s1_eq_hi;
-	logic [11:0] s1_eq_pc;
+	logic  [3:0] s1_eq_lo, s1_eq_hi;
+	logic [11:0] s1_valid;
+	logic [22:0] stream_lo, stream_hi, stream_pc;
 
 	logic        have_lo, have_hi;
 	logic  [3:0] slot_lo, slot_hi;
@@ -392,15 +393,15 @@ module mmc_card #(
 	wire [22:0] w_rhi    = sec_of(d_addr + {23'd0, bl} - 33'd1);
 	wire [22:0] w_pchunk = {w_rlo[22:3] + 20'd1, 3'b000};
 
-	wire        s2_slo_ok = s1_eq_lo[s1_srlo];
-	wire        s2_mlo_ok = |s1_eq_lo[15:12];
+	wire        s2_slo_ok = s1_valid[s1_srlo] && stream_lo == s1_rlo;
+	wire        s2_mlo_ok = |s1_eq_lo;
 	wire        s2_has_lo = s1_multi ? s2_slo_ok : (s2_slo_ok || s2_mlo_ok);
 
-	wire        s2_shi_ok = s1_eq_hi[s1_srhi];
-	wire        s2_mhi_ok = |s1_eq_hi[15:12];
+	wire        s2_shi_ok = s1_valid[s1_srhi] && stream_hi == s1_rhi;
+	wire        s2_mhi_ok = |s1_eq_hi;
 	wire        s2_has_hi = s1_multi ? s2_shi_ok : (s2_shi_ok || s2_mhi_ok);
 
-	wire        s2_spc_ok = s1_eq_pc[s1_spchunk];
+	wire        s2_spc_ok = s1_valid[s1_spchunk] && stream_pc == s1_pchunk;
 
 	// From s2_want_slot[3:2] = mod3(s2_want[22:2]) and s2_want[2], derive the
 	// two quarters of the aligned 4 KB chunk {s2_want[22:3], 3'b000} without
@@ -420,7 +421,7 @@ module mmc_card #(
 		s0_act    <= d_state != D_IDLE;
 		s0_multi  <= d_multi;
 
-		// stage 1: modulo-3 slot indices and per-slot tag compares in parallel
+		// stage 1: modulo-3 slot indices and metadata comparisons
 		s1_rlo     <= s0_rlo;
 		s1_rhi     <= s0_rhi;
 		s1_pchunk  <= s0_pchunk;
@@ -431,19 +432,17 @@ module mmc_card #(
 		s1_multi   <= s0_multi;
 		s1_pc_win  <= s0_multi && s0_rlo[2] && (s0_rhi[22:2] == s0_rlo[22:2]) && (s0_rlo[2:0] != 3'd7);
 		s1_pc_in   <= ({9'd0, s0_pchunk} < nblk);
-		for (int i = 0; i < 16; i++) begin
-			s1_eq_lo[i] <= tvalid[i] && (tag[i] == s0_rlo);
-			s1_eq_hi[i] <= tvalid[i] && (tag[i] == s0_rhi);
-		end
-		for (int i = 0; i < 12; i++) begin
-			s1_eq_pc[i] <= tvalid[i] && (tag[i] == s0_pchunk);
+		s1_valid   <= tvalid[11:0];
+		for (int i = 0; i < 4; i++) begin
+			s1_eq_lo[i] <= tvalid[12 + i] && (meta_tag[i] == s0_rlo);
+			s1_eq_hi[i] <= tvalid[12 + i] && (meta_tag[i] == s0_rhi);
 		end
 
-		// stage 2: 1-bit slot-hit muxes and miss priority selection
+		// stage 2: streaming tag comparisons and miss priority selection
 		have_lo      <= s2_has_lo;
 		have_hi      <= s2_has_hi;
-		slot_lo      <= pick_slot(s1_multi, s1_srlo, s2_slo_ok, s1_eq_lo[14:12]);
-		slot_hi      <= pick_slot(s1_multi, s1_srhi, s2_shi_ok, s1_eq_hi[14:12]);
+		slot_lo      <= pick_slot(s1_multi, s1_srlo, s2_slo_ok, s1_eq_lo[2:0]);
+		slot_hi      <= pick_slot(s1_multi, s1_srhi, s2_shi_ok, s1_eq_hi[2:0]);
 		s2_want_v    <= 1'b0;
 		s2_want_spec <= 1'b0;
 		s2_want      <= s1_rlo;
@@ -538,6 +537,34 @@ module mmc_card #(
 	wire [22:0] w_sec       = sec_of(w_addr);
 	wire [22:0] h_stream_sec = {h_lba[22:3], sd_buff_addr[10:8]};
 
+	// Stream sectors are direct mapped. Read the three selected tags
+	// instead of comparing each candidate with all twelve slots. These
+	// reads return the old tag on a write, aligned with s1_valid. The
+	// four metadata slots still need associative lookup.
+	wire stream_end = sd_buff_wr && h_state != H_IDLE && !h_wr && !h_meta &&
+	                  sd_buff_addr[12:11] == 2'b00 && sd_buff_addr[7:0] == 8'hFF;
+	wire fetch_sector = d_state != D_IDLE && bk_ok && want_v && allow_fetch &&
+	                    h_state == H_IDLE && !h_done && l_state == L_READY;
+	// stream_end and a synthetic zero sector have opposite HPS states.
+	wire stream_wr = stream_end || (fetch_sector && want_oor && d_multi);
+	wire  [3:0] stream_slot = stream_end ? h_cur_slot : want_slot;
+	wire [22:0] stream_tag = stream_end ? h_stream_sec : want;
+
+	sdp_ram #(.AW(4), .DW(23)) tag_lo (
+		.clk(clk), .we(stream_wr), .waddr(stream_slot), .wdata(stream_tag),
+		.raddr(s_slot(s0_rlo)), .rdata(stream_lo)
+	);
+
+	sdp_ram #(.AW(4), .DW(23)) tag_hi (
+		.clk(clk), .we(stream_wr), .waddr(stream_slot), .wdata(stream_tag),
+		.raddr(s_slot(s0_rhi)), .rdata(stream_hi)
+	);
+
+	sdp_ram #(.AW(4), .DW(23)) tag_pc (
+		.clk(clk), .we(stream_wr), .waddr(stream_slot), .wdata(stream_tag),
+		.raddr(s_slot(s0_pchunk)), .rdata(stream_pc)
+	);
+
 	// Precomputed read byte offsets, write slot/quarter indices, and HPS
 	// metadata invalidation matches (all inputs are stable at least several
 	// clk cycles before these registers are read).
@@ -556,8 +583,8 @@ module mmc_card #(
 		w_q       <= mod3(w_sec[22:2]);
 		w_in_file <= ({9'd0, w_sec} < nblk);
 		for (int m = 0; m < 4; m++) begin
-			w_m_hit[m]   <= tvalid[12 + m] && (tag[12 + m] == w_sec);
-			h_m_match[m] <= (tag[12 + m] == h_stream_sec);
+			w_m_hit[m]   <= tvalid[12 + m] && (meta_tag[m] == w_sec);
+			h_m_match[m] <= (meta_tag[m] == h_stream_sec);
 		end
 	end
 
@@ -622,8 +649,7 @@ module mmc_card #(
 		bk_touch <= 1'b0;
 
 		// ---------------- HPS transfers ----------------
-		if (sd_buff_wr && (h_state != H_IDLE) && !h_wr && !h_meta && sd_buff_addr[12:11] == 2'b00 && sd_buff_addr[7:0] == 8'hFF) begin
-			tag[h_cur_slot]    <= h_stream_sec;
+		if (stream_end) begin
 			tvalid[h_cur_slot] <= 1'b1;
 			tzero[h_cur_slot]  <= 1'b0;
 			for (int m = 0; m < 4; m++)
@@ -641,7 +667,7 @@ module mmc_card #(
 				h_state <= H_IDLE;
 				h_done  <= 1'b1;
 				if (!h_wr && h_meta) begin
-					tag[{2'b11, h_m_idx}]    <= h_lba[22:0];
+					meta_tag[h_m_idx]    <= h_lba[22:0];
 					tvalid[{2'b11, h_m_idx}] <= 1'b1;
 					tzero[{2'b11, h_m_idx}]  <= 1'b0;
 					bk_touch                 <= 1'b1;
@@ -793,15 +819,14 @@ module mmc_card #(
 		end
 		// aligned 4 KB chunks for CMD18 (clamped to nblk), single sectors in
 		// reserved metadata slots 12..15 for CMD17
-		if (d_state != D_IDLE && bk_ok && want_v && allow_fetch && h_state == H_IDLE && !h_done && l_state == L_READY) begin
+		if (fetch_sector) begin
 			bk_touch <= 1'b1;
 			if (want_oor) begin
 				if (d_multi) begin
-					tag[want_slot]    <= want;
 					tvalid[want_slot] <= 1'b1;
 					tzero[want_slot]  <= 1'b1;
 				end else begin
-					tag[{2'b11, m_repl}]    <= want;
+					meta_tag[m_repl]    <= want;
 					tvalid[{2'b11, m_repl}] <= 1'b1;
 					tzero[{2'b11, m_repl}]  <= 1'b1;
 					m_repl                  <= m_repl + 2'd1;
@@ -1006,7 +1031,7 @@ module mmc_card #(
 				if ((w_issued && h_done) || !w_in_file) begin
 					w_issued <= 1'b0;
 					dat_oe   <= 1'b0;
-					tag[{2'b11, w_m_idx}]    <= w_sec;
+					meta_tag[w_m_idx]    <= w_sec;
 					tvalid[{2'b11, w_m_idx}] <= w_in_file;
 					tzero[{2'b11, w_m_idx}]  <= 1'b0;
 					bk_touch                 <= 1'b1;
