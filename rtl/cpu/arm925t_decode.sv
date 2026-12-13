@@ -188,10 +188,10 @@ module arm925t_decode  (
         d2_bank[!d2_owner]<={decoded.p,decoded.target,decoded.condition,
             decoded.reg_shift,decoded.offset,decoded.wb_offset};
     end
-    // The packet already carries the first word's count and list.
-    // Only a block step writes the later words' counters. A stall
-    // needs to retain just the same owner's packet and counters.
-    logic [15:0] block_remaining;
+    // The count and offset start in the packet. Keep the residual
+    // register list in D2 from the first beat, with the bank mode
+    // alongside it. The fourth read does not depend on d2_owner.
+    logic [4:0] block_mode;
     logic [4:0] block_left;
     logic [3:0] block_reg;
     logic signed [7:0] block_offset;
@@ -205,7 +205,6 @@ module arm925t_decode  (
         d2.wb_offset=fields.wb_offset;
         d2.offset=d2_q.first ? fields.offset : block_offset;
         d2.left=d2_q.first ? fields.p.nregs : block_left;
-        d2.remaining=d2_q.first ? fields.p.rest : block_remaining;
         d2.transfer_reg=d2_q.first ? fields.p.first : block_reg;
     end
     (* dont_retime *) logic [3:0][31:0] values;
@@ -750,6 +749,15 @@ module arm925t_decode  (
                 else $fatal(1,"Writer bypassed its reservation outside W");
     // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
+    // Use the bit removed by clear_first to select a physical register
+    // directly. The architectural register number travels separately.
+    wire [15:0] next_onehot=d2.remaining^next_remaining;
+    logic [5:0] next_bank;
+    always_comb begin
+        next_bank='0;
+        for(int n=0;n<16;n++)
+            next_bank|={6{next_onehot[n]}}&bank({1'b0,n[3:0]},block_mode);
+    end
     assign next_register=first16(d2.remaining[14:0]);
     assign taken_match=d2.p.pred_target=={d2.target[31:1],d2.p.thumb};
     assign fallthrough_match=d2.p.pred_target=={d2.p.next_pc[31:1],d2.p.thumb};
@@ -832,9 +840,7 @@ module arm925t_decode  (
     // was. Block transfers only advance the fourth port.
     always_comb begin
         o_rf_row=decoded.tag;
-        if(d2_valid&&!d2.last)
-            o_rf_row[3]=bank({1'b0,next_register},
-                d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+        if(d2_valid&&!d2.last)o_rf_row[3]=next_bank;
     end
     // Only the fourth source changes between transfers of a block.
     // Prepare that choice alongside the issued MCR fence. A hazard
@@ -848,6 +854,11 @@ module arm925t_decode  (
     end
     // synthesis translate_off
     always @(posedge i_clk) if(!i_reset)begin
+        if(d2_valid&&!d2.last)begin
+            assert (|d2.remaining && next_bank==bank({1'b0,next_register},
+                    d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode))
+                else $fatal(1,"Block read selected the wrong register bank");
+        end
         assert (update3==((d2_load&&!mcr_hold&&!issue_mcr)||(step&&!d2.last)))
             else $fatal(1,"Unexpected fourth register read");
     end
@@ -959,14 +970,15 @@ module arm925t_decode  (
                     d2_q.first<=0;block_left<=d2.left-1'b1;d2_q.last<=d2.left==2||end_next;
                     d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
-                    block_remaining<=next_remaining;block_reg<=next_register;block_offset<=d2.offset+8'sd4;
-                    d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
+                    d2_q.remaining<=next_remaining;block_reg<=next_register;block_offset<=d2.offset+8'sd4;
+                    d2_q.dest[0]<=next_bank;
                     d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
                 if(late_redirect)redirect_valid<=1;
             end
             if(d2_load)begin
                 d2_q<=decoded;
+                block_mode<=transfer_mode;
                 d2_owner<=!d2_owner;
             end
             if(pop)begin

@@ -6297,7 +6297,7 @@ module arm925t_decode (
 	reg [371:0] decoded;
 	assign fields = d2_bank[d2_owner];
 	always @(posedge i_clk) d2_bank[!d2_owner] <= {decoded[371-:241], decoded[76-:32], decoded[126-:4], decoded[43], $signed(decoded[15-:8]), $signed(decoded[7-:8])};
-	reg [15:0] block_remaining;
+	reg [4:0] block_mode;
 	reg [4:0] block_left;
 	reg [3:0] block_reg;
 	reg signed [7:0] block_offset;
@@ -6313,7 +6313,6 @@ module arm925t_decode (
 		d2[7-:8] = $signed(fields[7-:8]);
 		d2[15-:8] = (d2_q[42] ? $signed(fields[15-:8]) : block_offset);
 		d2[40-:5] = (d2_q[42] ? fields[80-:5] : block_left);
-		d2[35-:16] = (d2_q[42] ? fields[101-:16] : block_remaining);
 		d2[19-:4] = (d2_q[42] ? fields[75-:4] : block_reg);
 	end
 	(* dont_retime *) reg [127:0] values;
@@ -7019,6 +7018,18 @@ module arm925t_decode (
 					;
 		end
 	assign next_remaining = clear_first(d2[35-:16]);
+	wire [15:0] next_onehot = d2[35-:16] ^ next_remaining;
+	reg [5:0] next_bank;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		next_bank = 1'sb0;
+		begin : sv2v_autoblock_23
+			reg signed [31:0] n;
+			for (n = 0; n < 16; n = n + 1)
+				next_bank = next_bank | ({6 {next_onehot[n]}} & bank({1'b0, n[3:0]}, block_mode));
+		end
+	end
 	assign next_register = first16(d2[34:20]);
 	assign taken_match = d2[243-:32] == {d2[76:46], d2[149]};
 	assign fallthrough_match = d2[243-:32] == {d2[275:245], d2[149]};
@@ -7045,22 +7056,22 @@ module arm925t_decode (
 			;
 	end
 	reg [5:0] producer_hazard;
-	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or d2[94-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_23
+	always @(d2[85+:6] or i_locked[5:0] or i_locked[6] or d2[78] or d2[79+:6] or i_locked[5:0] or i_locked[6] or d2[77] or producer_hazard or d2[94-:4] or i_load_speculate or i_load_valid or i_load_speculate or i_load_valid or i_load_tag or d2[90-:12] or d2[78-:2] or i_load_tag or d2[122-:24] or d2[98-:4] or _sv2v_0) begin : sv2v_autoblock_24
 		reg [3:0] reads;
 		reg [1:0] writes;
 		if (_sv2v_0)
 			;
 		reserve_writer = 0;
-		begin : sv2v_autoblock_24
+		begin : sv2v_autoblock_25
 			reg signed [31:0] pending;
 			for (pending = 0; pending < 6; pending = pending + 1)
 				begin
-					begin : sv2v_autoblock_25
+					begin : sv2v_autoblock_26
 						reg signed [31:0] src;
 						for (src = 0; src < 4; src = src + 1)
 							reads[src] = d2[95 + src] && (d2[99 + (src * 6)+:6] == i_load_tag[pending * 6+:6]);
 					end
-					begin : sv2v_autoblock_26
+					begin : sv2v_autoblock_27
 						reg signed [31:0] dst;
 						for (dst = 0; dst < 2; dst = dst + 1)
 							writes[dst] = d2[77 + dst] && (d2[79 + (dst * 6)+:6] == i_load_tag[pending * 6+:6]);
@@ -7091,7 +7102,7 @@ module arm925t_decode (
 			;
 		o_rf_row = decoded[122-:24];
 		if (d2_valid && !d2[41])
-			o_rf_row[18+:6] = bank({1'b0, next_register}, (d2[330] && !(d2[328] && d2[195]) ? 5'h10 : d2[163-:5]));
+			o_rf_row[18+:6] = next_bank;
 	end
 	wire offer_next = ((((d2_valid && !d2[41]) && allow_issue) && (!out_valid || i_ready)) && !i_flush) && !i_reset;
 	(* keep *) wire offer_port3 = offer_next || (offer_head && (i_reset || (!mcr_hold && !keep_mcr)));
@@ -7103,8 +7114,10 @@ module arm925t_decode (
 			read_tag[18+:6] <= o_rf_row[18+:6];
 	end
 	always @(posedge i_clk)
-		if (!i_reset)
-			;
+		if (!i_reset) begin
+			if (d2_valid && !d2[41])
+				;
+		end
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
 		input reg [371:0] r;
@@ -7150,7 +7163,7 @@ module arm925t_decode (
 	reg [3:0] wt_hit_b;
 	reg [3:0] wt_hit_c;
 	reg [15:0] wt_select;
-	always @(*) begin : sv2v_autoblock_27
+	always @(*) begin : sv2v_autoblock_28
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7165,7 +7178,7 @@ module arm925t_decode (
 				wt_select[n * 4] = ((!wt_hit_c[n] && i_wen) && !wt_hit_b[n]) && wt_hit_a[n];
 			end
 	end
-	always @(*) begin : sv2v_autoblock_28
+	always @(*) begin : sv2v_autoblock_29
 		reg signed [31:0] n;
 		if (_sv2v_0)
 			;
@@ -7173,7 +7186,7 @@ module arm925t_decode (
 			o_value[n * 32+:32] = (((values[n * 32+:32] & {32 {write_through_match[(n * 4) + 3]}}) | (write_through_data[0+:32] & {32 {write_through_match[n * 4]}})) | (write_through_data[32+:32] & {32 {write_through_match[(n * 4) + 1]}})) | (write_through_data[64+:32] & {32 {write_through_match[(n * 4) + 2]}});
 	end
 	always @(posedge i_clk)
-		if (!i_reset && out_valid) begin : sv2v_autoblock_29
+		if (!i_reset && out_valid) begin : sv2v_autoblock_30
 			reg signed [31:0] n;
 			for (n = 0; n < 4; n = n + 1)
 				;
@@ -7200,7 +7213,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_30
+				begin : sv2v_autoblock_31
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7242,7 +7255,7 @@ module arm925t_decode (
 				issued <= d2;
 				values <= raw_values;
 				self_dep <= d2_self_dep;
-				begin : sv2v_autoblock_31
+				begin : sv2v_autoblock_32
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						tag_class_ff[n * 2+:2] <= {d2[99 + (n * 6)+:6] == 32'sd17, d2[99 + (n * 6)+:6] == 32'sd15};
@@ -7252,7 +7265,7 @@ module arm925t_decode (
 				write_through_match <= wt_select;
 				matches_taken <= taken_match;
 				matches_fallthrough <= fallthrough_match;
-				begin : sv2v_autoblock_32
+				begin : sv2v_autoblock_33
 					reg signed [31:0] src;
 					for (src = 0; src < 4; src = src + 1)
 						o_pending[src] <= ((d2[95 + src] && i_load_valid[4]) && !i_w_load_hit) && (d2[99 + (src * 6)+:6] == i_load_tag[24+:6]);
@@ -7273,10 +7286,10 @@ module arm925t_decode (
 					block_left <= d2[40-:5] - 1'b1;
 					d2_q[41] <= (d2[40-:5] == 2) || end_next;
 					d2_q[78] <= ((d2[40-:5] == 2) && d2[329]) && !(d2[328] && d2[180 + d2[327:324]]);
-					block_remaining <= next_remaining;
+					d2_q[35-:16] <= next_remaining;
 					block_reg <= next_register;
 					block_offset <= $signed(d2[15-:8]) + 8'sd4;
-					d2_q[79+:6] <= bank({1'b0, next_register}, (d2[330] && !(d2[328] && d2[195]) ? 5'h10 : d2[163-:5]));
+					d2_q[79+:6] <= next_bank;
 					d2_q[91] <= 0;
 					d2_q[95] <= 0;
 					d2_q[97] <= ((d2[328] && d2[330]) && (d2[40-:5] == 2)) && (next_register == 15);
@@ -7286,6 +7299,7 @@ module arm925t_decode (
 			end
 			if (d2_load) begin
 				d2_q <= decoded;
+				block_mode <= transfer_mode;
 				d2_owner <= !d2_owner;
 			end
 			if (pop) begin
