@@ -139,12 +139,6 @@ module mmc_card #(
 		return r;
 	endfunction
 
-	function automatic logic [6:0] crc7_40(input logic [39:0] d);
-		logic [6:0] r;
-		r = 7'd0;
-		for (int i = 39; i >= 0; i--) r = crc7_bit(r, d[i]);
-		return r;
-	endfunction
 
 	function automatic logic [15:0] crc16_bit(input logic [15:0] c, input logic b);
 		logic fb;
@@ -202,6 +196,8 @@ module mmc_card #(
 
 	// command receiver
 	logic  [47:0] rx_sr;
+	logic   [6:0] rx_crc, t_crc;
+	logic         t_r1;
 	logic   [5:0] rx_cnt;
 	logic         rx_on, rx_done;
 	// the frame's checks, a clock after it is in; the command is decoded then
@@ -520,11 +516,6 @@ module mmc_card #(
 	// ------------------------------------------------------------------
 	// Responses
 	// ------------------------------------------------------------------
-	function automatic logic [47:0] frame48(input logic [5:0] idx, input logic [31:0] arg);
-		logic [39:0] d;
-		d = {2'b00, idx, arg};
-		return {d, crc7_40(d), 1'b1};
-	endfunction
 
 	wire        prg_busy = w_state == W_PROG;
 	wire [31:0] r1_status = err | {19'd0, st == ST_INA ? 4'd0 : st, ~prg_busy, 8'd0};
@@ -535,7 +526,7 @@ module mmc_card #(
 	wire [5:0]  cmd_idx = rx_sr[45:40];
 	wire [31:0] cmd_arg = rx_sr[39:8];
 	wire        cmd_ok  = ~rx_sr[47] & rx_sr[46] & rx_sr[0];
-	wire        crc_ok  = crc7_40(rx_sr[47:8]) == rx_sr[7:1];
+	wire        crc_ok  = rx_crc == rx_sr[7:1];
 	wire        addressed = cmd_arg[31:16] == rca;
 	wire [32:0] arg33 = {1'b0, cmd_arg};
 	wire [33:0] rd_end = {1'b0, arg33} + {24'd0, bl};
@@ -573,12 +564,15 @@ module mmc_card #(
 	task automatic respond(input logic [135:0] bits, input logic [7:0] n, input logic [6:0] dly);
 		t_state <= T_WAIT;
 		t_sr    <= bits;
+		t_r1    <= 1'b0;
+		t_crc   <= 7'd0;
 		t_left  <= n;
 		t_wait  <= dly;
 	endtask
 
 	task automatic respond_r1(input logic [31:0] extra);
-		respond({frame48(cmd_idx, r1_status | extra), 88'd0}, 8'd48, 7'(NCR));
+		respond({2'b00, cmd_idx, r1_status | extra, 7'd0, 1'b1, 88'd0}, 8'd48, 7'(NCR));
+		t_r1 <= 1'b1;
 		err <= 32'd0;
 	endtask
 
@@ -744,9 +738,11 @@ module mmc_card #(
 					rx_on  <= 1'b1;
 					rx_cnt <= 6'd1;
 					rx_sr  <= 48'd0;
+					rx_crc <= 7'd0;
 				end
 			end else begin
 				rx_sr  <= {rx_sr[46:0], cmd_i};
+				if (rx_cnt < 6'd40) rx_crc <= crc7_bit(rx_crc, cmd_i);
 				rx_cnt <= rx_cnt + 6'd1;
 				if (rx_cnt == 6'd47) begin
 					rx_on   <= 1'b0;
@@ -772,6 +768,13 @@ module mmc_card #(
 				cmd_o  <= t_sr[135];
 				t_sr   <= {t_sr[134:0], 1'b1};
 				t_left <= t_left - 8'd1;
+				// The first bit, sent in T_WAIT, is zero. Fold
+				// the remaining 39 header bits as they leave the
+				// card. R2 and R3 already contain their trailers.
+				if (t_r1) begin
+					t_crc <= crc7_bit(t_crc, t_sr[135]);
+					if (t_left == 8'd9) t_sr[135:129] <= crc7_bit(t_crc, t_sr[135]);
+				end
 				if (t_left == 8'd1) t_state <= T_LAST;
 			end
 			T_LAST: if (fall) begin
