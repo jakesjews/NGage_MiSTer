@@ -182,7 +182,11 @@ module bt_module #(
 	wire        w_room   = w_reg0 && wdata[15:14] == 2'b10;
 	wire        w_done   = w_reg0 && wdata[15:14] == 2'b11;
 	wire [9:0]  c_len    = (wdata[13:0] > {4'd0, BUF_SIZE}) ? BUF_SIZE : wdata[9:0];
-	wire        c_valid  = w_done && tx_cnt >= c_len && c_len >= 10'd5 && is_cmd;
+	// Compare the raw command length and the buffer limit in parallel.
+	// Reaching either one covers the clamped length. Both limits must
+	// allow a five-byte header, and BUF_SIZE always does.
+	wire        c_filled = tx_cnt >= BUF_SIZE || {4'd0, tx_cnt} >= wdata[13:0];
+	wire        c_valid  = w_done && c_filled && wdata[13:0] >= 14'd5 && is_cmd;
 	wire [9:0]  c_room   = c_len - 10'd5;
 	wire [7:0]  c_plen   = ({2'd0, plen} > c_room) ? c_room[7:0] : plen;
 	wire [5:0]  c_ogf    = op[15:10];
