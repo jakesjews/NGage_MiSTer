@@ -60,8 +60,15 @@ module upp_mdi (
         {1'b0,output_producer}-{1'b0,output_consumer} :
         {1'b0,output_producer}+9'd250-{1'b0,output_consumer};
     wire [8:0] output_free = 9'd249 - output_used;
-    wire pointer_valid = pointers[15:0] < 250 && pointers[31:16] < 250 &&
-                         receive_ptr[15:0] < 250 && receive_ptr[31:16] < 250;
+    // Validate each half on the edge that writes it. A link update
+    // can replace one half of a masked CPU write on the same edge.
+    // The flags follow the same priority as the pointers so the four
+    // range checks are out of the shared SDRAM request path.
+    wire [31:0] pointers_next = (pointers & ~mask) | (din & mask);
+    wire [31:0] receive_next = (receive_ptr & ~mask) | (din & mask);
+    reg [1:0] pointers_ok, receive_ok;
+    wire pointer_valid = &{pointers_ok, receive_ok};
+
     function [7:0] next_index;
         input [7:0] index;
         begin
@@ -147,6 +154,8 @@ module upp_mdi (
             running_q      <= 0;
             pointers       <= 0;
             receive_ptr    <= 0;
+            pointers_ok    <= 2'b11;
+            receive_ok     <= 2'b11;
             pointers_seen  <= 0;
             receive_seen   <= 0;
             state          <= IDLE;
@@ -174,11 +183,13 @@ module upp_mdi (
                     end
                     2'd1: begin
                         pointers_seen <= 1;
-                        pointers <= (pointers & ~mask) | (din & mask);
+                        pointers <= pointers_next;
+                        pointers_ok <= {pointers_next[31:16] < 250, pointers_next[15:0] < 250};
                     end
                     2'd2: begin
                         receive_seen <= 1;
-                        receive_ptr <= (receive_ptr & ~mask) | (din & mask);
+                        receive_ptr <= receive_next;
+                        receive_ok <= {receive_next[31:16] < 250, receive_next[15:0] < 250};
                     end
                     default: ;
                 endcase
@@ -221,6 +232,7 @@ module upp_mdi (
                             byte_index <= byte_index + 1'b1;
                             if (peer_rx_last || state == RX_LOW) begin
                                 pointers[31:16] <= {8'b0, next_index(consumer)};
+                                pointers_ok[1] <= next_index(consumer) < 250;
                                 irq_events[0]   <= 1;
                                 if (peer_rx_last) begin
                                     word_index  <= 0;
@@ -245,6 +257,7 @@ module upp_mdi (
                             write_index <= next_index(write_index);
                             if (reply_end) begin
                                 receive_ptr[15:0] <= {8'b0, next_index(write_index)};
+                                receive_ok[0] <= next_index(write_index) < 250;
                                 irq_events[1]    <= 1;
                                 state             <= IDLE;
                             end else state <= TX_HIGH;
@@ -254,6 +267,7 @@ module upp_mdi (
                             announce_index <= announce_index + 1'b1;
                             if (announce_index == 3) begin
                                 receive_ptr[15:0] <= {8'b0, next_index(write_index)};
+                                receive_ok[0] <= next_index(write_index) < 250;
                                 irq_events[1]    <= 1;
                                 announced         <= 1;
                                 state             <= IDLE;
