@@ -221,7 +221,7 @@ logic            d_wb_stb;
 logic            d_wb_cyc;
 logic            d_wb_wen;
 logic [3:0]      d_wb_sel;
-logic [31:0]     d_wb_dat;
+logic [31:0]     d_wb_dat_ff;
 logic [31:0]     d_wb_adr;
 logic [2:0]      d_wb_cti;
 logic [1:0]      d_wb_bte;
@@ -437,7 +437,7 @@ arm925t_core #(
         .i_d_wb_cyc(d_wb_cyc ),
         .i_d_wb_wen(d_wb_wen ),
         .i_d_wb_sel(d_wb_sel ),
-        .i_d_wb_dat(d_wb_dat ),
+        .i_d_wb_dat_ff(d_wb_dat_ff),
         .i_d_wb_adr(d_wb_adr ),
         .i_d_wb_cti(d_wb_cti ),
         .i_d_wb_bte(d_wb_bte ),
@@ -549,7 +549,7 @@ u_data_cache (
 .o_wb_cyc               (),
 .o_wb_wen               (),
 .o_wb_sel               (),
-.o_wb_dat               (),
+.o_wb_dat               (d_wb_dat_ff),
 .o_wb_adr               (),
 .o_wb_cti               (),
 .o_wb_bte               (),
@@ -563,7 +563,7 @@ u_data_cache (
 .o_wb_cyc_nxt           (d_wb_cyc),
 .o_wb_wen_nxt           (d_wb_wen),
 .o_wb_sel_nxt           (d_wb_sel),
-.o_wb_dat_nxt           (d_wb_dat),
+.o_wb_dat_nxt           (),
 .o_wb_adr_nxt           (d_wb_adr),
 .o_wb_bte_nxt           (d_wb_bte),
 .o_wb_cti_nxt           (d_wb_cti)

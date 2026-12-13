@@ -491,8 +491,6 @@ module nor_flash #(
 		sel_valid <= '0;
 		bank_sel <= '1;
 		e_state  <= E_RUN;
-		e_sector <= upper_half_only ? UPPER_FIRST : '0;
-		e_step   <= S_FIND;
 		mode     <= M_READ;
 	endtask
 
@@ -504,9 +502,6 @@ module nor_flash #(
 		bank_sel[rq_bank] <= 1'b1;
 		e_state           <= rq_blank || pmm_command ? E_RUN : E_WINDOW;
 		e_fast            <= rq_blank;
-		e_timer           <= 32'(ERASE_WINDOW_CLKS);
-		e_sector          <= upper_half_only ? UPPER_FIRST : '0;
-		e_step            <= S_FIND;
 		mode              <= pmm_command ? M_STATUS : M_READ;
 	endtask
 
@@ -727,6 +722,13 @@ module nor_flash #(
 
 		// ---- the erase engine ----
 		case (e_state)
+			E_IDLE: begin
+				// Only an idle chip can accept a new erase. Stage
+				// the initial state without waiting for command decode.
+				e_timer  <= 32'(ERASE_WINDOW_CLKS);
+				e_sector <= upper_half_only ? UPPER_FIRST : '0;
+				e_step   <= S_FIND;
+			end
 			E_WINDOW: begin
 				if (bus_wr_now) ;               // bus_write() decides
 				else if (e_timer == 32'd0) e_state <= E_RUN;

@@ -5751,7 +5751,6 @@ module arm925t_dcache (
 			o_wb_cti <= CTI_EOB;
 			o_wb_bte <= 2'b00;
 			o_wb_sel <= 1'sbx;
-			o_wb_dat <= 1'sbx;
 			o_wb_wen <= 1'sbx;
 		end
 		else begin
@@ -5762,9 +5761,30 @@ module arm925t_dcache (
 			o_wb_cti <= o_wb_cti_nxt;
 			o_wb_bte <= o_wb_bte_nxt;
 			o_wb_sel <= o_wb_sel_nxt;
-			o_wb_dat <= o_wb_dat_nxt;
 			o_wb_wen <= o_wb_wen_nxt;
 		end
+	(* dont_retime *) reg [31:0] manager_data [3:0];
+	always @(posedge i_clk) begin : sv2v_autoblock_6
+		reg signed [31:0] m;
+		for (m = 0; m < 4; m = m + 1)
+			manager_data[m] <= wb_dat[m];
+	end
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		o_wb_dat = 0;
+		begin : sv2v_autoblock_7
+			reg signed [31:0] m;
+			for (m = 0; m < 4; m = m + 1)
+				o_wb_dat = o_wb_dat | (manager_data[m] & {32 {state_ff[m]}});
+		end
+	end
+	reg [31:0] expected_data;
+	always @(posedge i_clk) begin
+		expected_data <= o_wb_dat_nxt;
+		if ((!i_reset && o_wb_stb) && o_wb_wen)
+			;
+	end
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -13867,7 +13887,7 @@ module arm925t_top (
 	wire d_wb_cyc;
 	wire d_wb_wen;
 	wire [3:0] d_wb_sel;
-	wire [31:0] d_wb_dat;
+	wire [31:0] d_wb_dat_ff;
 	wire [31:0] d_wb_adr;
 	wire [2:0] d_wb_cti;
 	wire [1:0] d_wb_bte;
@@ -14065,7 +14085,7 @@ module arm925t_top (
 		.i_d_wb_cyc(d_wb_cyc),
 		.i_d_wb_wen(d_wb_wen),
 		.i_d_wb_sel(d_wb_sel),
-		.i_d_wb_dat(d_wb_dat),
+		.i_d_wb_dat_ff(d_wb_dat_ff),
 		.i_d_wb_adr(d_wb_adr),
 		.i_d_wb_cti(d_wb_cti),
 		.i_d_wb_bte(d_wb_bte),
@@ -14163,7 +14183,7 @@ module arm925t_top (
 		.o_wb_cyc(),
 		.o_wb_wen(),
 		.o_wb_sel(),
-		.o_wb_dat(),
+		.o_wb_dat(d_wb_dat_ff),
 		.o_wb_adr(),
 		.o_wb_cti(),
 		.o_wb_bte(),
@@ -14174,7 +14194,7 @@ module arm925t_top (
 		.o_wb_cyc_nxt(d_wb_cyc),
 		.o_wb_wen_nxt(d_wb_wen),
 		.o_wb_sel_nxt(d_wb_sel),
-		.o_wb_dat_nxt(d_wb_dat),
+		.o_wb_dat_nxt(),
 		.o_wb_adr_nxt(d_wb_adr),
 		.o_wb_bte_nxt(d_wb_bte),
 		.o_wb_cti_nxt(d_wb_cti)
@@ -14276,7 +14296,7 @@ module arm925t_wb_merger (
 	i_d_wb_cyc,
 	i_d_wb_wen,
 	i_d_wb_sel,
-	i_d_wb_dat,
+	i_d_wb_dat_ff,
 	i_d_wb_adr,
 	i_d_wb_cti,
 	i_d_wb_bte,
@@ -14312,7 +14332,7 @@ module arm925t_wb_merger (
 	input wire i_d_wb_cyc;
 	input wire i_d_wb_wen;
 	input wire [3:0] i_d_wb_sel;
-	input wire [31:0] i_d_wb_dat;
+	input wire [31:0] i_d_wb_dat_ff;
 	input wire [31:0] i_d_wb_adr;
 	input wire [2:0] i_d_wb_cti;
 	input wire [1:0] i_d_wb_bte;
@@ -14530,20 +14550,17 @@ module arm925t_wb_merger (
 	generate
 		if (1) begin : l_genblk1
 			(* dont_retime *) reg [31:0] code_data_ff;
-			(* dont_retime *) reg [31:0] data_data_ff;
 			(* preserve, dont_retime *) reg data_owner_ff;
 			always @(posedge i_clk)
 				if (i_reset) begin
 					code_data_ff <= 32'b00000000000000000000000000000000;
-					data_data_ff <= 32'b00000000000000000000000000000000;
 					data_owner_ff <= 1'd0;
 				end
 				else begin
 					code_data_ff <= i_c_wb_dat;
-					data_data_ff <= i_d_wb_dat;
 					data_owner_ff <= (select_data ? 1'd1 : 1'd0);
 				end
-			assign o_wb_dat = (data_owner_ff == 1'd0 ? code_data_ff : data_data_ff);
+			assign o_wb_dat = (data_owner_ff == 1'd0 ? code_data_ff : i_d_wb_dat_ff);
 			always @(posedge i_clk)
 				if (i_reset) begin
 					o_wb_cyc <= 0;

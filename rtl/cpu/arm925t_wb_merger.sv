@@ -52,7 +52,7 @@ input logic             i_d_wb_stb,
 input logic             i_d_wb_cyc,
 input logic             i_d_wb_wen,
 input logic [3:0]       i_d_wb_sel,
-input logic [31:0]      i_d_wb_dat,
+input logic [31:0]      i_d_wb_dat_ff, // data port registers its words beside the grant
 input logic [31:0]      i_d_wb_adr,
 input logic [2:0]       i_d_wb_cti,
 input logic [1:0]       i_d_wb_bte, // ARM925T: critical-word-first fill
@@ -150,20 +150,18 @@ begin: l_genblk1
         // ARM925T: only write data uses speculative banks. Keep the bus
         // address registered after arbitration: a post-register address
         // mux lengthens the whole-core bus decode and SDRAM address paths.
-        (* dont_retime *) logic [31:0] code_data_ff, data_data_ff;
+        (* dont_retime *) logic [31:0] code_data_ff;
         (* preserve, dont_retime *) owner_t data_owner_ff;
         always_ff @(posedge i_clk) begin
                 if (i_reset) begin
                         code_data_ff <= 32'b0;
-                        data_data_ff <= 32'b0;
                         data_owner_ff <= CODE;
                 end else begin
                         code_data_ff <= i_c_wb_dat;
-                        data_data_ff <= i_d_wb_dat;
                         data_owner_ff <= select_data ? DATA : CODE;
                 end
         end
-        assign o_wb_dat = data_owner_ff == CODE ? code_data_ff : data_data_ff;
+        assign o_wb_dat = data_owner_ff == CODE ? code_data_ff : i_d_wb_dat_ff;
 
         //
         // We can flop these, because we're using NXT ports.

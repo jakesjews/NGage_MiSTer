@@ -595,7 +595,6 @@ begin
                 o_wb_cti <= CTI_EOB;
                 o_wb_bte <= 2'b00;
                 o_wb_sel <= 'x;
-                o_wb_dat <= 'x;
                 o_wb_wen <= 'x;
         end
         else
@@ -607,10 +606,30 @@ begin
                 o_wb_cti <= o_wb_cti_nxt;
                 o_wb_bte <= o_wb_bte_nxt;
                 o_wb_sel <= o_wb_sel_nxt;
-                o_wb_dat <= o_wb_dat_nxt;
                 o_wb_wen <= o_wb_wen_nxt;
         end
 end
+
+// ARM925T: capture each manager's write word alongside the grant.
+// The bus address still has a single output register. A late change
+// of manager only affects the selector for these data banks.
+(* dont_retime *) logic [31:0] manager_data [3:0];
+always_ff @(posedge i_clk)
+        for (int m=0; m<4; m++) manager_data[m] <= wb_dat[m];
+always_comb begin
+        o_wb_dat = 0;
+        for (int m=0; m<4; m++)
+                o_wb_dat |= manager_data[m] & {32{state_ff[m]}};
+end
+// synthesis translate_off
+logic [31:0] expected_data;
+always @(posedge i_clk) begin
+        expected_data <= o_wb_dat_nxt;
+        if (!i_reset && o_wb_stb && o_wb_wen)
+                assert ($onehot(state_ff) && o_wb_dat == expected_data)
+                        else $fatal(1,"Write data and data-bus grant disagree");
+end
+// synthesis translate_on
 
 // Next state logic.
 always_comb
