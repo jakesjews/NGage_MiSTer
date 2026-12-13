@@ -895,7 +895,15 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_dc_reg_idx_bin=w.dest[0];
     assign o_data_stall=0;
     assign o_instr_wb_adr_nxt=fcse(f_address_nxt);
-    assign o_instr_wb_adr_check=fcse(f_address_check);
+    // Keep the FCSE region test with the PC in F1. Use the current
+    // PID at lookup so a held F1 also observes a CP15 change. This
+    // leaves just a mux before the I-TLB tag and permission checks.
+    (* dont_retime *) logic f1_low;
+    always_ff @(posedge i_clk)
+        if(i_reset)f1_low<=1;
+        else if(!o_code_stall)f1_low<=f_address_nxt[31:25]==0;
+    assign o_instr_wb_adr_check={f1_low?o_pid[6:0]:f_address_check[31:25],
+                                 f_address_check[24:0]};
     // Register the FCSE prefix on F1 -> F2 alongside the fetch PC.
     // CP15 publishes the PID on the same edge. A held lookup keeps its
     // PC but still sees a new PID, exactly as a live FCSE lookup would.
@@ -908,8 +916,11 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign o_instr_wb_adr={fetch_prefix,f_address[24:0]};
     assign o_instr_wb_cyc=o_instr_wb_stb;
     // synthesis translate_off
-    always @(posedge i_clk) if(!i_reset)
+    always @(posedge i_clk) if(!i_reset)begin
+        assert (f1_low==(f_address_check[31:25]==0)&&o_instr_wb_adr_check==fcse(f_address_check))
+            else $fatal(1,"F1 lost its FCSE region");
         assert (o_instr_wb_adr==fcse(f_address)) else $fatal(1,"F2 lost its FCSE prefix");
+    end
     // synthesis translate_on
     assign o_instr_wb_we=0;assign o_instr_wb_sel=15;assign o_cpsr=cpsr[CPSR_MODE:0];
 

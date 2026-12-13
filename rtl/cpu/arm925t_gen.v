@@ -2378,7 +2378,13 @@ module arm925t_core (
 	assign o_dc_reg_idx_bin = w[92+:6];
 	assign o_data_stall = 0;
 	assign o_instr_wb_adr_nxt = fcse(f_address_nxt);
-	assign o_instr_wb_adr_check = fcse(f_address_check);
+	(* dont_retime *) reg f1_low;
+	always @(posedge i_clk)
+		if (i_reset)
+			f1_low <= 1;
+		else if (!o_code_stall)
+			f1_low <= f_address_nxt[31:25] == 0;
+	assign o_instr_wb_adr_check = {(f1_low ? o_pid[6:0] : f_address_check[31:25]), f_address_check[24:0]};
 	wire [6:0] next_pid;
 	wire [6:0] fetch_region = (o_code_stall ? f_address[31:25] : f_address_check[31:25]);
 	(* dont_retime *) reg [6:0] fetch_prefix;
