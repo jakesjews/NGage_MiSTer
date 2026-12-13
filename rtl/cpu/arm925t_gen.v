@@ -1116,7 +1116,15 @@ module arm925t_cache_tag_ram (
 				wire walk_here = rd_way == sv2v_cast_4BDF2_signed(w);
 				wire pend_initialized = dirty_initialized[pend_addr[SET_W - 1:4]];
 				wire walk_initialized = dirty_initialized[rd_flat_ff[SET_W - 1:4]];
-				wire dirty_write_here = (dirty_walk ? walk_here : pend_here);
+				wire writing_back = state_ff == 13'b0000000100000;
+				wire clear_ack = writing_back && !(o_wb_stb_ff ? beat_inc_ok : beat_cur_ok);
+				wire clear_wait = writing_back && !beat_cur_ok;
+				(* keep *) wire write_ack = (line_clear || clear_ack ? walk_here : pend_here);
+				(* keep *) wire write_wait = (line_clear || clear_wait ? walk_here : pend_here);
+				wire dirty_write_here = (i_wb_ack ? write_ack : write_wait);
+				always @(posedge i_clk)
+					if (!i_reset)
+						;
 				always @(posedge i_clk) begin
 					if (i_reset)
 						dirty_initialized <= 1'sb0;
@@ -9668,7 +9676,7 @@ module arm925t_icache_fsm (
 			fill_fault_ff <= fill_fault_nxt;
 			fill_ready_ff <= (i_stall ? held_ready : next_ready);
 		end
-		if ((state_ff == UNCACHEABLE) && (i_wb_ack || i_wb_err))
+		if (state_ff == UNCACHEABLE)
 			response_dat_ff <= i_wb_dat;
 		else if (state_ff != UNC_DONE)
 			response_dat_ff <= (i_stall ? held_word : next_word);
@@ -9727,8 +9735,15 @@ module arm925t_icache_fsm (
 	end
 	reg unc_err_ff;
 	always @(posedge i_clk)
-		if ((state_ff == UNCACHEABLE) && (i_wb_ack || i_wb_err))
+		if (state_ff == UNCACHEABLE)
 			unc_err_ff <= i_wb_err;
+	reg [32:0] checked_unc;
+	always @(posedge i_clk) begin
+		if ((state_ff == UNCACHEABLE) && (i_wb_ack || i_wb_err))
+			checked_unc <= {i_wb_err, i_wb_dat};
+		if (!i_reset && (state_ff == UNC_DONE))
+			;
+	end
 	always @(posedge i_clk) o_idle <= ~(|state_nxt);
 	assign o_dat = (((state_ff == UNC_DONE) || (state_ff == FETCH_SINGLE)) || (state_ff == FILL_COMPLETE) ? response_dat_ff : (i_cache_word_sel ? i_cache_words[(WAYS > 1 ? 1 : 0) * 32+:32] : i_cache_words[0+:32]));
 	wire fetching = i_rd || i_wr;

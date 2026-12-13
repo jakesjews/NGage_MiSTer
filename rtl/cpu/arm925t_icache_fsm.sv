@@ -290,7 +290,9 @@ begin
                 fill_fault_ff <= fill_fault_nxt;
                 fill_ready_ff <= i_stall ? held_ready : next_ready;
         end
-        if (state_ff == UNCACHEABLE && (i_wb_ack || i_wb_err))
+        // UNC_DONE consumes the word from the response edge. While
+        // waiting, UNCACHEABLE neither uses nor exposes this register.
+        if (state_ff == UNCACHEABLE)
                 response_dat_ff <= i_wb_dat;
         else if (state_ff != UNC_DONE)
                 response_dat_ff <= i_stall ? held_word : next_word;
@@ -391,11 +393,22 @@ logic        unc_err_ff;
 
 always_ff @ ( posedge i_clk )
 begin
-        if ( state_ff == UNCACHEABLE && (i_wb_ack || i_wb_err) )
+        if ( state_ff == UNCACHEABLE )
         begin
                 unc_err_ff <= i_wb_err;
         end
 end
+
+// synthesis translate_off
+logic [32:0] checked_unc;
+always @(posedge i_clk) begin
+        if (state_ff == UNCACHEABLE && (i_wb_ack || i_wb_err))
+                checked_unc <= {i_wb_err,i_wb_dat};
+        if (!i_reset && state_ff == UNC_DONE)
+                assert ({unc_err_ff,response_dat_ff} == checked_unc)
+                        else $fatal(1,"Uncached instruction lost its response");
+end
+// synthesis translate_on
 
 // Idle indication
 always_ff @ ( posedge i_clk )
