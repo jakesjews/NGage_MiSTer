@@ -169,7 +169,11 @@ logic                            cf_cache_tag_wr_en;
 logic [`ARM925T_CACHE_TAG_WDT-1:0]   tr_cache_tag, cf_cache_tag;
 logic                            tr_cache_tag_valid;
 logic                            tr_cache_hit_early;
-logic                            tr_cache_hit, tr_cache_hit_dirty; // ARM925T
+// Keep W's hit at the same register boundary as its TLB permission.
+// Retiming it into the individual way comparisons puts a second OR
+// tree on the path to the issue enables.
+(* dont_retime, preserve *) logic tr_cache_hit;
+logic                            tr_cache_hit_dirty; // ARM925T
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] tr_cache_way, cf_cache_way; // ARM925T
 logic                            tr_cache_tag_dirty, cf_cache_tag_dirty;
 logic [WAYS-1:0][CACHE_LINE*8-1:0] raw_way_line, way_line_ff;
@@ -491,21 +495,20 @@ always_comb begin
 end
 `include "arm925t_load_format.svh"
 generate if (1) begin : g_short_response
-    (* dont_retime *) logic [WAYS-1:0][31:0] word_ff;
-    (* dont_retime *) logic select_ff;
-    // ARM925T: each formatted bit is a source bit or zero. Rotate
-    // and extend the store and its byte mask exactly like the raw RAM
-    // words. The way comparison and store permission then reach only
-    // the match registers, independent of the RAM-to-word path.
-    (* dont_retime *) logic [31:0] store_ff, mask_ff;
-    (* dont_retime *) logic [WAYS-1:0] merge_ff;
+    // Format the words in parallel with the tag compare. Register
+    // the selected word and the store match at the M/W boundary.
+    // Each W bit needs just the byte mask and the two data sources.
+    logic [WAYS-1:0][31:0] formatted;
+    always_comb for(int w=0; w<WAYS; w++)
+        formatted[w]=ld_transform(raw_cache_words[w], i_ldfmt_check);
+    (* dont_retime *) logic [31:0] cached_ff, store_ff, mask_ff;
+    (* dont_retime *) logic merge_ff;
     wire [31:0] byte_mask={{8{i_ben[3]}},{8{i_ben[2]}},{8{i_ben[1]}},{8{i_ben[0]}}};
     wire same_word=forward_store &&
         compare_address[LINE_W-1:2] == i_address[LINE_W-1:2];
-    wire sel=WAYS > 1 && select_ff;
-    wire [31:0] cached=word_ff[sel ? WAYS-1 : 0];
-    wire [31:0] mask=mask_ff & {32{merge_ff[sel ? WAYS-1 : 0]}};
-    assign tr_cache_word=(store_ff & mask) | (cached & ~mask);
+    wire sel=WAYS > 1 && raw_cache_word_sel;
+    wire [31:0] mask=mask_ff & {32{merge_ff}};
+    assign tr_cache_word=(store_ff & mask) | (cached_ff & ~mask);
     always_ff @(posedge i_clk) begin
         if (!hold && !i_stall) begin
             way_line_ff <= raw_way_line;
@@ -520,11 +523,8 @@ generate if (1) begin : g_short_response
             tr_cache_way <= raw_cache_way;
             tr_cache_hit_dirty <= raw_cache_hit_dirty ||
                 (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
-            for(int w=0; w<WAYS; w++)begin
-                word_ff[w] <= ld_transform(raw_cache_words[w], i_ldfmt_check);
-                merge_ff[w] <= same_word && cache_write_way == ((WAYS > 1) ? w[0] : 1'b0);
-            end
-            select_ff <= raw_cache_word_sel;
+            cached_ff <= formatted[sel ? WAYS-1 : 0];
+            merge_ff <= same_word && cache_write_way == sel;
             mask_ff <= ld_transform(byte_mask, i_ldfmt_check);
             store_ff <= ld_transform(i_dat, i_ldfmt_check);
         end

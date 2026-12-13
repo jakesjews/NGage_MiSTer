@@ -5495,7 +5495,7 @@ module arm925t_dcache (
 	wire [((31 - $clog2(CACHE_LINE)) + (((31 - $clog2(CACHE_LINE)) - $clog2((CACHE_SIZE / WAYS) / CACHE_LINE)) + 1)) + 0:0] cf_cache_tag;
 	reg tr_cache_tag_valid;
 	wire tr_cache_hit_early;
-	reg tr_cache_hit;
+	(* dont_retime, preserve *) reg tr_cache_hit;
 	reg tr_cache_hit_dirty;
 	reg [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] tr_cache_way;
 	wire [(WAYS > 1 ? $clog2(WAYS) : 1) - 1:0] cf_cache_way;
@@ -5827,17 +5827,23 @@ module arm925t_dcache (
 	endfunction
 	generate
 		if (1) begin : g_short_response
-			(* dont_retime *) reg [(WAYS * 32) - 1:0] word_ff;
-			(* dont_retime *) reg select_ff;
+			reg [(WAYS * 32) - 1:0] formatted;
+			always @(*) begin : sv2v_autoblock_4
+				reg signed [31:0] w;
+				if (_sv2v_0)
+					;
+				for (w = 0; w < WAYS; w = w + 1)
+					formatted[w * 32+:32] = ld_transform(raw_cache_words[w * 32+:32], i_ldfmt_check);
+			end
+			(* dont_retime *) reg [31:0] cached_ff;
 			(* dont_retime *) reg [31:0] store_ff;
 			(* dont_retime *) reg [31:0] mask_ff;
-			(* dont_retime *) reg [WAYS - 1:0] merge_ff;
+			(* dont_retime *) reg merge_ff;
 			wire [31:0] byte_mask = {{8 {i_ben[3]}}, {8 {i_ben[2]}}, {8 {i_ben[1]}}, {8 {i_ben[0]}}};
 			wire same_word = forward_store && (compare_address[LINE_W - 1:2] == i_address[LINE_W - 1:2]);
-			wire sel = (WAYS > 1) && select_ff;
-			wire [31:0] cached = word_ff[(sel ? WAYS - 1 : 0) * 32+:32];
-			wire [31:0] mask = mask_ff & {32 {merge_ff[(sel ? WAYS - 1 : 0)]}};
-			assign tr_cache_word = (store_ff & mask) | (cached & ~mask);
+			wire sel = (WAYS > 1) && raw_cache_word_sel;
+			wire [31:0] mask = mask_ff & {32 {merge_ff}};
+			assign tr_cache_word = (store_ff & mask) | (cached_ff & ~mask);
 			always @(posedge i_clk)
 				if (!hold && !i_stall) begin
 					way_line_ff <= raw_way_line;
@@ -5851,15 +5857,8 @@ module arm925t_dcache (
 					tr_cache_hit <= raw_cache_hit;
 					tr_cache_way <= raw_cache_way;
 					tr_cache_hit_dirty <= raw_cache_hit_dirty || ((forward_store && raw_cache_hit) && (raw_cache_way == cache_write_way));
-					begin : sv2v_autoblock_4
-						reg signed [31:0] w;
-						for (w = 0; w < WAYS; w = w + 1)
-							begin
-								word_ff[w * 32+:32] <= ld_transform(raw_cache_words[w * 32+:32], i_ldfmt_check);
-								merge_ff[w] <= same_word && (cache_write_way == (WAYS > 1 ? w[0] : 1'b0));
-							end
-					end
-					select_ff <= raw_cache_word_sel;
+					cached_ff <= formatted[(sel ? WAYS - 1 : 0) * 32+:32];
+					merge_ff <= same_word && (cache_write_way == sel);
 					mask_ff <= ld_transform(byte_mask, i_ldfmt_check);
 					store_ff <= ld_transform(i_dat, i_ldfmt_check);
 				end
