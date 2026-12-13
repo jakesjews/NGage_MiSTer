@@ -958,42 +958,67 @@ module arm925t_cache_tag_ram (
 	reg [SET_W - 1:0] meta_v_pending;
 	reg [SET_W - 1:0] meta_d_write;
 	reg [SET_W - 5:0] meta_d_read;
-	reg [SET_W - 1:0] meta_now_v_read;
-	reg [SET_W - 1:0] meta_now_v_write;
-	reg [SET_W - 1:0] meta_now_d_read;
-	reg [SET_W - 1:0] meta_now_d_write;
 	reg [WAYS - 1:0] meta_now_v_en;
 	reg [WAYS - 1:0] meta_now_d_en;
 	reg [WAYS - 1:0] meta_pending_en;
 	reg meta_now_dirty;
+	wire meta_v_step = (!i_hold || tag_ram_clear) || line_clear;
+	wire meta_d_step = (!i_hold || tag_ram_clean) || line_clear;
+	reg meta_v_match;
+	reg meta_d_match;
 	generate
-		if (1) begin : g_short_descriptors
+		if (REG_COLLISION) begin : g_meta_match
+			wire same_set = rd_set == tag_ram_wr_addr;
 			always @(posedge i_clk) begin
-				if ((!i_hold || tag_ram_clear) || line_clear) begin
-					meta_v_read <= rd_set;
-					meta_v_write <= valid_write_set;
-					meta_v_pending <= pend_addr;
-					meta_pending_en <= pend_sel & {WAYS {pend_en}};
-					meta_now_v_read <= rd_set;
-					meta_now_v_write <= tag_ram_wr_addr;
-					meta_now_v_en <= wr_sel & {WAYS {tag_ram_wr_en}};
-				end
-				if ((!i_hold || tag_ram_clean) || line_clear) begin
-					meta_d_read <= dirty_read_group;
-					meta_d_write <= dirty_write_set;
-					meta_now_d_read <= rd_set;
-					meta_now_d_write <= tag_ram_wr_addr;
-					meta_now_d_en <= wr_sel & {WAYS {tag_ram_wr_en}};
-					meta_now_dirty <= i_cache_tag_dirty;
-				end
-				if (i_reset) begin
-					meta_now_v_en <= 0;
-					meta_now_d_en <= 0;
-					meta_pending_en <= 0;
-				end
+				if (meta_v_step)
+					meta_v_match <= same_set;
+				if (meta_d_step)
+					meta_d_match <= same_set;
 			end
 		end
+		else begin : g_meta_addresses
+			reg [SET_W - 1:0] v_read;
+			reg [SET_W - 1:0] v_write;
+			reg [SET_W - 1:0] d_read;
+			reg [SET_W - 1:0] d_write;
+			always @(posedge i_clk) begin
+				if (meta_v_step) begin
+					v_read <= rd_set;
+					v_write <= tag_ram_wr_addr;
+				end
+				if (meta_d_step) begin
+					d_read <= rd_set;
+					d_write <= tag_ram_wr_addr;
+				end
+			end
+			wire [1:1] sv2v_tmp_2BB0F;
+			assign sv2v_tmp_2BB0F = v_read == v_write;
+			always @(*) meta_v_match = sv2v_tmp_2BB0F;
+			wire [1:1] sv2v_tmp_C9B7D;
+			assign sv2v_tmp_C9B7D = d_read == d_write;
+			always @(*) meta_d_match = sv2v_tmp_C9B7D;
+		end
 	endgenerate
+	always @(posedge i_clk) begin
+		if (meta_v_step) begin
+			meta_v_read <= rd_set;
+			meta_v_write <= valid_write_set;
+			meta_v_pending <= pend_addr;
+			meta_pending_en <= pend_sel & {WAYS {pend_en}};
+			meta_now_v_en <= wr_sel & {WAYS {tag_ram_wr_en}};
+		end
+		if (meta_d_step) begin
+			meta_d_read <= dirty_read_group;
+			meta_d_write <= dirty_write_set;
+			meta_now_d_en <= wr_sel & {WAYS {tag_ram_wr_en}};
+			meta_now_dirty <= i_cache_tag_dirty;
+		end
+		if (i_reset) begin
+			meta_now_v_en <= 1'sb0;
+			meta_now_d_en <= 1'sb0;
+			meta_pending_en <= 1'sb0;
+		end
+	end
 	genvar _gv_w_2;
 	generate
 		for (_gv_w_2 = 0; _gv_w_2 < WAYS; _gv_w_2 = _gv_w_2 + 1) begin : g_metadata
@@ -1127,8 +1152,8 @@ module arm925t_cache_tag_ram (
 			end
 			assign dirty_s1_raw[w] = dirty_group_q[(w * 16) + dirty_read_bit_ff];
 			if (1) begin : g_short
-				assign valid_q[w] = (meta_now_v_en[w] && (meta_now_v_write == meta_now_v_read)) || valid_s1_raw[w];
-				assign dirty_q[w] = (meta_now_d_en[w] && (meta_now_d_write == meta_now_d_read) ? meta_now_dirty : dirty_s1_raw[w]);
+				assign valid_q[w] = (meta_now_v_en[w] && meta_v_match) || valid_s1_raw[w];
+				assign dirty_q[w] = (meta_now_d_en[w] && meta_d_match ? meta_now_dirty : dirty_s1_raw[w]);
 			end
 		end
 	endgenerate
