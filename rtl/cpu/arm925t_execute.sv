@@ -58,6 +58,7 @@ module arm925t_execute  (
     // o_a_waw is the mark of the record in A.
     input logic i_waw,
     output logic o_a_waw,
+    input logic i_late_shift,
     input logic [63:0] i_return_select, // Registered background port C.
     input logic i_return_next_valid,i_return_ready,
     input logic [5:0] i_return_next_tag,
@@ -155,6 +156,9 @@ module arm925t_execute  (
         logic [3:0][5:0] tag;
         logic [3:0] late_used,pending;
         logic self_dep,waw;
+        logic late_shift;
+        logic [4:0] late_rot;
+        logic [31:0] late_keep;
         logic signed [7:0] wb_offset;
         logic [3:0][5:0] take;             // FREE_SELECT: one-hot late selects (take_of)
     } a_t;
@@ -324,6 +328,29 @@ module arm925t_execute  (
     end
     arm925t_alu u_alu(.i_a(left_a),.i_b(right_a),.i_op(a.op),.i_flags(flags),
         .i_shift_carry(a.carry_preserve?flags[1]:a.shift_carry),.o_result(alu_result),.o_flags(alu_flags));
+    // LATE_SHIFT: A's own shifter, beside the ALU, for a plain shift's late
+    // Rm. The amount and the kind are the instruction's. MOVS's flags: C
+    // is the shifter's, N the result's top bit, and Z is taken from the
+    // operand under the mask of the bits the shift leaves (late_keep, set
+    // when the record enters A), so that no zero test stands behind the
+    // shifter; V stays.
+    logic [31:0] late_shifted;
+    logic late_carry,late_preserve_unused,late_rrx_unused;
+    arm925t_rotate u_rotate_late(.i_value(right_a),.i_amount({3'd0,a.ins[11:7]}),.i_type(a.ins[6:5]),.i_rot(a.late_rot),
+        .i_register(1'b0),.i_carry(1'b0),.o_value(late_shifted),
+        .o_carry(late_carry),.o_preserve(late_preserve_unused),.o_rrx(late_rrx_unused));
+    wire [3:0] late_flags={late_shifted[31],(right_a&a.late_keep)==32'd0,late_carry,flags[0]};
+    // The operand's bits that reach the result: LSL #n the low 32 - n; LSR
+    // and ASR #n the bits from n up (ASR's copies of bit 31 are zero when
+    // those are); LSR #32 none; ASR #32 bit 31; ROR all.
+    function automatic logic [31:0] late_keep_of(input logic [1:0] t,input logic [4:0] n);
+        case(t)
+            2'd0:late_keep_of=32'hffffffff>>n;
+            2'd1:late_keep_of=n==0?32'd0:32'hffffffff<<n;
+            2'd2:late_keep_of=n==0?32'h80000000:32'hffffffff<<n;
+            default:late_keep_of=32'hffffffff;
+        endcase
+    endfunction
     // S/A captures multiplier operands. A private first clock registers four
     // half-products from those registers; forwarding never precedes a DSP.
     // Two carry-save layers and one final sum finish on the next clock.
@@ -385,7 +412,7 @@ module arm925t_execute  (
         endcase
         next_flags=flags;will_write_flags=0;
         if(condition_pass&&!a.fault)case(a.kind)
-            DP:if(a.set_flags&&(!a.writes[0]||a.dest[0]!=15))begin next_flags=alu_flags;will_write_flags=1;end
+            DP:if(a.set_flags&&(!a.writes[0]||a.dest[0]!=15))begin next_flags=a.late_shift?late_flags:alu_flags;will_write_flags=1;end
             MUL:if(a.set_flags)begin next_flags={mult_result[31],mul_z32,flags[1:0]};will_write_flags=1;end
             MULL:if(a.set_flags)begin next_flags={mult_result[63],mul_z64,flags[1:0]};will_write_flags=1;end
             MSR:if(!a.ins[22]&&a.ins[19])begin next_flags=right_a[31:28];will_write_flags=1;end
@@ -419,7 +446,7 @@ module arm925t_execute  (
                 o_cpsr={flags,a.cpsr_low};o_cpsr_next={next_flags,a.cpsr_low};
                 o_write_flags=will_write_flags;
                 o_write=a.writes&{2{condition_pass&&!a.fault}};
-                o_result[0]=alu_result;o_result[1]=0;
+                o_result[0]=a.late_shift?late_shifted:alu_result;o_result[1]=0;
                 o_address=alu_result;o_store_data=store_a;
                 o_memory=(a.kind==MEM||a.kind==BLOCK||a.kind==SWP)&&condition_pass&&!a.fault;
                 o_store=(a.kind==SWP||((a.kind==MEM||a.kind==BLOCK)&&!a.ins[20]))&&condition_pass&&!a.fault;
@@ -551,7 +578,10 @@ module arm925t_execute  (
                 a.thumb<=i_thumb;a.fault<=i_fault;a.first<=i_first;a.last<=i_last;
                 a.direct<=i_direct;a.predicted<=i_predicted;a.match_taken<=i_match_taken;
                 a.match_fallthrough<=i_match_fallthrough;a.pred_hit<=i_pred_hit;a.pred_state<=i_pred_state;a.ras_pointer<=i_ras_pointer;a.ras_count<=i_ras_count;
-                a.spsr_tag<=i_tag[2];a.self_dep<=i_self_dep;a.waw<=i_waw;a.dest<=i_dest;a.writes<=planned_writes;a.left<=operand[0];a.right<=shifted;
+                a.spsr_tag<=i_tag[2];a.self_dep<=i_self_dep;a.waw<=i_waw;
+                a.late_shift<=i_late_shift;a.late_rot<=(i_instruction[6:5]==2'd0) ? 5'(-i_instruction[11:7]) : i_instruction[11:7];
+                a.late_keep<=late_keep_of(i_instruction[6:5],i_instruction[11:7]);
+                a.dest<=i_dest;a.writes<=planned_writes;a.left<=operand[0];a.right<=shifted;
                 a.store_data<=operand[3];a.special<=operand[2];a.cpsr_read<=tag_psr[2];
                 a.op<=i_instruction[24:21];a.set_flags<=i_instruction[20]||(i_kind==DP&&i_instruction[24:23]==2'b10);
                 a.shift_carry<=shift_carry;a.carry_preserve<=carry_preserve;a.rrx<=rrx;a.wb_offset<=i_writeback_offset;

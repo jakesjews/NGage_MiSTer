@@ -33,6 +33,7 @@ module execute_tb;
     // (arm925t_decode shift_controls, op1_class).
     wire i_load_trust=1'b1, i_self_dep=1'b0;
     wire i_waw=1'b0;
+    wire i_late_shift=1'b0;
     wire o_a_waw;
     wire o_ready_payload;
     logic [18:0] i_shift_pre;
