@@ -2283,16 +2283,30 @@ module arm925t_core (
 		next_check_record = (((memory_state_next == 4'd1) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8) ? w_next : m_next);
 		next_check_enable = ((((memory_state_next == 4'd0) || ((memory_state_next == 4'd1) && (memory_state != 4'd0))) || (memory_state_next == 4'd3)) || (memory_state_next == 4'd5)) || (memory_state_next == 4'd8);
 	end
+	reg [513:0] lookup_record;
+	always @(*) begin
+		if (_sv2v_0)
+			;
+		case (memory_state)
+			4'd2: lookup_record = m;
+			4'd3: lookup_record = skid;
+			4'd1, 4'd4, 4'd5, 4'd7, 4'd8: lookup_record = w;
+			default: lookup_record = input_record;
+		endcase
+	end
+	always @(posedge i_clk)
+		if (((!i_reset && next_check_enable) && next_check_record[513]) && next_check_record[507])
+			;
 	always @(posedge i_clk)
 		if (i_reset) begin
 			check_ff <= 1'sb0;
 			request_live <= 0;
 		end
 		else begin
-			check_ff[45-:32] <= {next_check_record[370:341], 2'b00};
-			check_ff[13-:5] <= next_check_record[403 + CPSR_MODE:403];
-			check_ff[8] <= next_check_record[500];
-			check_ff[7-:6] <= next_check_record[25-:6];
+			check_ff[45-:32] <= {lookup_record[370:341], 2'b00};
+			check_ff[13-:5] <= lookup_record[403 + CPSR_MODE:403];
+			check_ff[8] <= lookup_record[500];
+			check_ff[7-:6] <= lookup_record[25-:6];
 			check_ff[1] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && !next_check_record[506];
 			check_ff[0] <= ((next_check_enable && next_check_record[513]) && next_check_record[507]) && next_check_record[506];
 			request_live <= (((w_next[513] && w_next[507]) && !w_cls_next[6]) && ((memory_state_next == 4'd0) || (memory_state_next == 4'd1))) && !((i_data_fill_busy && !i_data_fill_busy_nxt) && !i_data_fill_keep_nxt);
@@ -2376,16 +2390,20 @@ module arm925t_core (
 			;
 	(* dont_retime *) reg [5:1] rf_static_class;
 	wire [5:0] rf_class;
+	function automatic [5:1] exception_class;
+		input reg [513:0] r;
+		exception_class = {5 {r[513]}} & {r[512] && (r[8-:4] == UND), r[512] && (r[8-:4] == SWI), r[510], r[503], r[502]};
+	endfunction
 	always @(posedge i_clk)
-		if (i_reset)
+		if (i_reset || wb_flush)
 			rf_static_class <= 0;
-		else begin
-			rf_static_class[1] <= w_next[513] && w_next[502];
-			rf_static_class[2] <= w_next[513] && w_next[503];
-			rf_static_class[3] <= w_next[513] && w_next[510];
-			rf_static_class[4] <= (w_next[513] && w_next[512]) && (w_next[8-:4] == SWI);
-			rf_static_class[5] <= (w_next[513] && w_next[512]) && (w_next[8-:4] == UND);
-		end
+		else if (forward_advance)
+			rf_static_class <= exception_class(m);
+		else if (drop_w)
+			rf_static_class <= 0;
+	always @(posedge i_clk)
+		if (!i_reset)
+			;
 	assign rf_class = (memory_state == 4'd9 ? 6'd0 : {rf_static_class, (memory_state == 4'd10) || (request_done && resp_err)});
 	assign wb_restore = memory_state == 4'd9;
 	reg [2:0] target_hi_eq;

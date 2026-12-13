@@ -795,13 +795,35 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             (memory_state_next==HOLD&&memory_state!=RUN)||
             memory_state_next==RELOAD1||memory_state_next==RETRY1||memory_state_next==SWAP1;
     end
+    // Launch the translation payload with the speculative RAM index.
+    // W's completion only decides whether the check is live. A fast
+    // pair reload cannot need a lookup, since neither record accesses
+    // memory. A retry issues W's address again before the check.
+    /* verilator lint_off UNUSEDSIGNAL */
+    record_t lookup_record;
+    /* verilator lint_on UNUSEDSIGNAL */
+    always_comb case(memory_state)
+        RELOAD0:lookup_record=m;
+        RELOAD1:lookup_record=skid;
+        HOLD,RETRY0,RETRY1,SWAP0,SWAP1:lookup_record=w;
+        default:lookup_record=input_record;
+    endcase
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&next_check_enable&&
+                                 next_check_record.valid&&next_check_record.memory)
+        assert ({lookup_record.fcse_address[31:2],lookup_record.flags[4:0],
+                 lookup_record.format,lookup_record.user_access}==
+                {next_check_record.fcse_address[31:2],next_check_record.flags[4:0],
+                 next_check_record.format,next_check_record.user_access})
+            else $fatal(1,"Translation does not match the launched address");
+    // synthesis translate_on
     always_ff @(posedge i_clk) begin
         if(i_reset)begin check_ff<='0;request_live<=0;end
         else begin
-            check_ff.address<={next_check_record.fcse_address[31:2],2'b0};
-            check_ff.mode<=next_check_record.flags[CPSR_MODE:0];
-            check_ff.user_access<=next_check_record.user_access;
-            check_ff.format<=next_check_record.format;
+            check_ff.address<={lookup_record.fcse_address[31:2],2'b0};
+            check_ff.mode<=lookup_record.flags[CPSR_MODE:0];
+            check_ff.user_access<=lookup_record.user_access;
+            check_ff.format<=lookup_record.format;
             check_ff.rd<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&!next_check_record.store;
             check_ff.wr<=next_check_enable&&next_check_record.valid&&next_check_record.memory&&next_check_record.store;
             request_live<=(w_next.valid&&w_next.memory&&
@@ -942,16 +964,24 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     // qualified by completion in the original writeback control tree.
     (* dont_retime *) logic [5:1] rf_static_class;
     logic [5:0] rf_class;
+    // Classify M before it advances. Interrupt and exception identity
+    // remain unchanged through every cycle W holds the same instruction.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [5:1] exception_class(input record_t r);
+        return {5{r.valid}} & {r.pass&&r.kind==UND,r.pass&&r.kind==SWI,
+                               r.fault,r.irq,r.fiq};
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
     always_ff @(posedge i_clk) begin
-        if(i_reset)rf_static_class<=0;
-        else begin
-            rf_static_class[1]<=w_next.valid&&w_next.fiq;
-            rf_static_class[2]<=w_next.valid&&w_next.irq;
-            rf_static_class[3]<=w_next.valid&&w_next.fault;
-            rf_static_class[4]<=w_next.valid&&w_next.pass&&w_next.kind==SWI;
-            rf_static_class[5]<=w_next.valid&&w_next.pass&&w_next.kind==UND;
-        end
+        if(i_reset||wb_flush)rf_static_class<=0;
+        else if(forward_advance)rf_static_class<=exception_class(m);
+        else if(drop_w)rf_static_class<=0;
     end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset)
+        assert (rf_static_class==exception_class(w))
+            else $fatal(1,"Writeback exception class does not match W");
+    // synthesis translate_on
     assign rf_class=memory_state==RESTORE?6'd0:{rf_static_class,(memory_state==ABORT)||(request_done&&resp_err)};
     assign wb_restore=memory_state==RESTORE;
     // REDIRECT_EQ: the return target's upper 30 bits against the prediction,
