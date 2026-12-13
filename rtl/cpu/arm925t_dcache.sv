@@ -161,7 +161,7 @@ logic                            tlb_fault;
 logic                            tlb_cacheable, tlb_bufferable;
 logic                            tlb_wt;        // ARM925T
 logic                            tlb_busy, tlb_hit_ok, tlb_hit_ok_short;
-logic tlb_hit_ready;
+logic tlb_hit_ready, tlb_idle_store_ok;
 logic [CACHE_LINE*8-1:0]         tr_cache_line;    // the victim's line: chosen behind the registers, see way_line_ff
 (* dont_retime *) logic [31:0]                     tr_cache_word;    // ARM925T: the short response's formatted hit word
 logic [CACHE_LINE*8-1:0]         cf_cache_line;
@@ -235,6 +235,7 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .i_reset                (i_reset),
         .i_address              (i_address),
         .i_address_check        (i_address_check),
+        .i_idle_store_ok        (tlb_idle_store_ok),
         .i_hit_ok               (tlb_hit_ok),
         .i_cache_hit_early      (tr_cache_hit_early),
         .i_rd                   (i_rd),
@@ -547,6 +548,7 @@ u_tlb (
         .o_wt           (tlb_wt),
         .o_bufferable   (tlb_bufferable),
         .o_busy         (tlb_busy),
+        .o_idle_store_ok(tlb_idle_store_ok),
         .o_hit_ready    (tlb_hit_ready),
         .o_hit_ok       (tlb_hit_ok),
         .o_hit_ok_short (tlb_hit_ok_short),
