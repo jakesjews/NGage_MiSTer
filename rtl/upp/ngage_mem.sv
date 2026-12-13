@@ -192,14 +192,40 @@ module ngage_mem #(
 		.s_ack(dev_ack), .s_err(dev_err), .s_idle(!dbg_dma_owner || b_idle)
 	);
 
+	// Device requests are single beats held through ACK or ERR. Request
+	// the CPU bus immediately, capturing the selected DMA or MDI payload
+	// while we wait for the grant. If already granted, take one clock
+	// to capture it. Never replay the just-answered beat on the next edge.
+	logic        dev_ready = 1'b0;
+	logic        dev_we_q;
+	logic [31:0] dev_adr_q, dev_wdata_q;
+	logic [3:0]  dev_sel_q;
+
+	always_ff @(posedge clk) begin
+		dev_ready   <= !reset && dev_cyc && dev_stb && !dev_ack && !dev_err;
+		dev_we_q    <= dev_we;
+		dev_adr_q   <= dev_adr;
+		dev_wdata_q <= dev_wdata;
+		dev_sel_q   <= dev_sel;
+	end
+
+	// synthesis translate_off
+	always @(posedge clk) if (!reset && dev_ready && dev_cyc && dev_stb) begin
+		assert ({dev_we_q, dev_adr_q, dev_sel_q} == {dev_we, dev_adr, dev_sel})
+			else $fatal(1, "device request changed before response");
+		if (dev_we) assert (dev_wdata_q == dev_wdata)
+			else $fatal(1, "device write data changed before response");
+	end
+	// synthesis translate_on
+
 	wb_arb2 arb (
 		.dbg_m1_owner(dbg_dma_owner),
 		.clk(clk),
 		.reset(reset),
 		.m0_cyc(wb_cyc), .m0_stb(wb_stb), .m0_we(wb_we), .m0_adr(wb_adr), .m0_dat(wb_dat_i),
 		.m0_sel(wb_sel), .m0_cti(wb_cti), .m0_bte(wb_bte), .m0_ack(wb_ack), .m0_err(wb_err),
-		.m1_cyc(dev_cyc), .m1_stb(dev_stb), .m1_we(dev_we), .m1_adr(dev_adr), .m1_dat(dev_wdata),
-		.m1_sel(dev_sel), .m1_ack(dev_ack), .m1_err(dev_err),
+		.m1_cyc(dev_cyc), .m1_stb(dev_ready && dev_stb), .m1_we(dev_we_q),
+		.m1_adr(dev_adr_q), .m1_dat(dev_wdata_q), .m1_sel(dev_sel_q), .m1_ack(dev_ack), .m1_err(dev_err),
 		.s_cyc(b_cyc), .s_stb(b_stb), .s_we(b_we), .s_adr(b_adr), .s_dat(b_dat_w), .s_sel(b_sel),
 		.s_cti(b_cti), .s_bte(b_bte), .s_ack(b_ack), .s_err(b_err), .s_idle(b_idle)
 	);
@@ -215,7 +241,7 @@ module ngage_mem #(
 		.wb_cyc(b_cyc), .wb_stb(b_stb), .wb_we(b_we), .wb_adr(b_adr), .wb_dat_i(b_dat_w),
 		.wb_sel(b_sel), .wb_cti(b_cti), .wb_bte(b_bte), .wb_ack(b_ack), .wb_err(b_err), .wb_dat_o(b_dat_r),
 		.wb_no_late_error(wb_no_late_error),
-        .decode_cpu_adr(wb_adr), .decode_dma_adr(dev_adr),
+        .decode_cpu_adr(wb_adr), .decode_dma_adr(dev_adr_q),
         .decode_dma_owner(dbg_dma_owner),
 		.fl0_req(fl0_req), .fl0_we(fl0_we), .fl0_addr(fl0_addr), .fl0_wdata(fl0_wdata), .fl0_rdata(fl0_rdata), .fl0_ack(fl0_ack),
 		.fl0_array(fl0_array), .fl0_lreq(fl0_lreq), .fl0_laddr(fl0_laddr), .fl0_ltaken(fl0_ltaken),

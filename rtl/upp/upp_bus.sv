@@ -745,8 +745,10 @@ module upp_bus #(
 					end else begin
 						sdr_wbe  <= sdr_wbe | (16'(wb_sel) << (4 * wb_adr[3:2]));
 					end
+					// A new block replaces the byte enables above. Unselected
+					// lanes are masked at SDRAM, even across a block boundary.
 					for (int i = 0; i < 4; i++)
-						if (wb_sel[i] || wb_adr[31:4] != blk) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
+						if (wb_sel[i]) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
 					ack_q <= 1'b1;
 				end
 			end

@@ -450,6 +450,60 @@ struct Bench {
 	}
 };
 
+// Three outstanding masters. Each device keeps its request active
+// across a change of owner, then supplies the next beat without a gap.
+// CPU traffic uses another block and checks each response as usual.
+static void device_contention(Bench &b) {
+	constexpr uint32_t dma = 0x0A041300, mdi = 0x0C100100;
+	uint32_t expected[2] = {0x10203040, 0x89ABCDEF};
+	b.run(b.single(true, dma, 15, expected[0], "DMA initial word"));
+	b.run(b.single(true, mdi, 15, expected[1], "MDI initial word"));
+	auto *t = b.t;
+	for (unsigned trial = 0; trial < 32; trial++) {
+		b.cur = b.burst(false, 0x0A020000 + 16 * trial, 4, 1, "CPU alongside DMA and MDI");
+		b.bi = 0;
+		b.busy = true;
+		b.start = b.beat_seen = b.cyc;
+		for (unsigned i = 0; i < trial % 6; i++) b.tick();
+		unsigned step[2] = {};
+		const uint64_t limit = b.cyc + 20000;
+		while ((step[0] < 4 || step[1] < 4 || b.busy) && b.cyc < limit) {
+			uint8_t sel[2] = {uint8_t(1 << (trial & 3)), uint8_t(1 << ((trial + 1) & 3))};
+			uint32_t word[2] = {0x01010101u * (trial + step[0]), 0x80808080u ^ (0x01010101u * (trial + step[1]))};
+			t->dma_cyc = t->dma_stb = step[0] < 4;
+			t->dma_adr = dma;
+			t->dma_we = !(step[0] & 1);
+			t->dma_sel = t->dma_we ? sel[0] : 15;
+			t->dma_dat_i = word[0];
+			t->mdi_req = step[1] < 4;
+			t->mdi_word = (mdi >> 2) & 255;
+			t->mdi_we = !(step[1] & 1);
+			t->mdi_be = t->mdi_we ? sel[1] : 15;
+			t->mdi_wdata = word[1];
+			b.drive_master();
+			t->eval();
+			CHECK(!t->dma_err && !t->mdi_err, "device access succeeded");
+			CHECK(t->dma_ack + t->mdi_ack + t->wb_ack <= 1, "only the owner gets ACK");
+			for (unsigned n = 0; n < 2; n++) if (n ? t->mdi_ack : t->dma_ack) {
+				CHECK(step[n] < 4, "no replay of an answered request");
+				if (step[n] & 1) {
+					CHECK_EQ(n ? t->mdi_rdata : t->dma_dat_o, expected[n], "device reads its partial write");
+				} else {
+					uint32_t mask = 0xFFu << (8 * ((trial + n) & 3));
+					expected[n] = (expected[n] & ~mask) | (word[n] & mask);
+					b.apply_write(n ? mdi : dma, sel[n], word[n]);
+				}
+				step[n]++;
+			}
+			b.tick();
+		}
+		t->dma_cyc = t->dma_stb = t->mdi_req = 0;
+		CHECK(!b.busy && step[0] == 4 && step[1] == 4, "all three masters completed");
+		b.run(b.single(false, dma, 15, 0, "CPU checks DMA word"));
+		b.run(b.single(false, mdi, 15, 0, "CPU checks MDI word"));
+	}
+}
+
 // The read-ahead line. A line fill of the SDRAM is a pair read; the fill of
 // the row's next line is then answered without the SDRAM (its first beat two
 // clocks after it is seen, the others a clock apart), unless that line may
@@ -1011,6 +1065,7 @@ int main(int argc, char **argv) {
 	for (int i = 0; i < txns && sim::failures() < 20; i++) b.random_txn();
 	read_ahead(b);
 
+	device_contention(b);
 	restart_mid_read(b);
 	flash_commands(b);
 	flash_line_bursts(b);
