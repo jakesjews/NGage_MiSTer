@@ -306,6 +306,16 @@ module tb_cpu #(
 	logic dc_installed;
 	logic [31:DLINE_W] dc_victim_line;
 	always_ff @(posedge clk) begin
+        // Compare with the full walker/fault decision even on idle bubbles.
+        if (!reset && `DC.o_idle)
+            assert (`DC.i_idle_store_ok == (!`DC.i_fault && !`DC.i_busy && `DC.i_cacheable))
+                else $fatal(1, "D-TLB store permission differs from full check");
+        if (!reset)
+            assert (`DC.live_write == (`DC.i_wr && !`DC.i_align_fault && `DC.i_cache_en &&
+                ((`DC.o_idle && !`DC.i_fault && !`DC.i_busy && `DC.i_cacheable &&
+                  (!`DC.i_wt || `DC.post_stream) && !`DC.i_post_full) ||
+                 (`DC.hum_slot_ff && `DC.i_hit_ok && `DC.i_cache_hit_early))))
+                else $fatal(1, "D-cache live write differs from original enable");
 		if (reset || `DC.o_idle) dc_installed <= 1'b0;
 		else if (`DC.state_ff[7]) dc_installed <= 1'b1;
 		if (!`DT.i_hold) begin

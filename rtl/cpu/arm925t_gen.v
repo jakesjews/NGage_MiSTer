@@ -3804,6 +3804,7 @@ module arm925t_dcache_fsm (
 	i_address,
 	i_address_check,
 	i_cache_hit_early,
+	i_idle_store_ok,
 	i_hit_ok,
 	i_rd,
 	i_wr,
@@ -3911,6 +3912,7 @@ module arm925t_dcache_fsm (
 	input wire [31:0] i_address;
 	input wire [31:0] i_address_check;
 	input wire i_cache_hit_early;
+	input wire i_idle_store_ok;
 	input wire i_hit_ok;
 	input wire i_rd;
 	input wire i_wr;
@@ -4685,7 +4687,8 @@ module arm925t_dcache_fsm (
 	wire fill_write;
 	wire saved_write;
 	wire [(CACHE_LINE * 8) - 1:0] fill_line;
-	assign live_write = ((i_wr && !i_align_fault) && i_cache_en) && ((((((o_idle && !i_fault) && !i_busy) && i_cacheable) && (!i_wt || post_stream)) && !i_post_full) || ((hum_slot_ff && i_hit_ok) && i_cache_hit_early));
+	wire idle_store = (o_idle && !i_post_full) && (!i_wt || i_writebuffer_en);
+	assign live_write = ((i_wr && !i_align_fault) && i_cache_en) && ((idle_store && i_idle_store_ok) || ((hum_slot_ff && i_hit_ok) && i_cache_hit_early));
 	assign fill_write = state_ff[UNLOCK_REG];
 	assign saved_write = (state_ff[UNC_DONE] && !unc_err_ff) && wt_hit;
 	assign o_cache_tag_wr_en = (live_write || fill_write) || saved_write;
@@ -5336,6 +5339,7 @@ module arm925t_dcache (
 	wire tlb_hit_ok;
 	wire tlb_hit_ok_short;
 	wire tlb_hit_ready;
+	wire tlb_idle_store_ok;
 	reg [(CACHE_LINE * 8) - 1:0] tr_cache_line;
 	(* dont_retime *) reg [31:0] tr_cache_word;
 	wire [(CACHE_LINE * 8) - 1:0] cf_cache_line;
@@ -5416,6 +5420,7 @@ module arm925t_dcache (
 		.i_reset(i_reset),
 		.i_address(i_address),
 		.i_address_check(i_address_check),
+		.i_idle_store_ok(tlb_idle_store_ok),
 		.i_hit_ok(tlb_hit_ok),
 		.i_cache_hit_early(tr_cache_hit_early),
 		.i_rd(i_rd),
@@ -5729,6 +5734,7 @@ module arm925t_dcache (
 		.o_wt(tlb_wt),
 		.o_bufferable(tlb_bufferable),
 		.o_busy(tlb_busy),
+		.o_idle_store_ok(tlb_idle_store_ok),
 		.o_hit_ready(tlb_hit_ready),
 		.o_hit_ok(tlb_hit_ok),
 		.o_hit_ok_short(tlb_hit_ok_short),
@@ -10175,6 +10181,7 @@ module arm925t_icache (
 		.o_hit_ok_short(),
 		.o_cacheable(tlb_cacheable),
 		.o_busy(tlb_busy),
+		.o_idle_store_ok(),
 		.o_hit_ready(),
 		.o_wb_stb_nxt(wb_stb[2]),
 		.o_wb_cyc_nxt(wb_cyc[2]),
@@ -11710,6 +11717,7 @@ module arm925t_tlb_check (
 	i_setlb_rdav,
 	i_fptlb_rdata,
 	i_fptlb_rdav,
+	o_store_ok,
 	o_hit_ok,
 	o_hit_ok_short,
 	o_walk,
@@ -11746,6 +11754,7 @@ module arm925t_tlb_check (
 	input wire i_setlb_rdav;
 	input wire [(54 - $clog2(FPAGE_TLB_ENTRIES)) - 1:0] i_fptlb_rdata;
 	input wire i_fptlb_rdav;
+	(* dont_retime *) output reg o_store_ok;
 	output reg o_hit_ok;
 	(* dont_retime, preserve *) output reg o_hit_ok_short;
 	output reg o_walk;
@@ -12025,6 +12034,7 @@ module arm925t_tlb_check (
 			o_wt <= wt_nxt;
 			o_bufferable <= bufferable_nxt;
 			dummy <= dummy_nxt;
+			o_store_ok <= (!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt;
 			o_hit_ok <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
 			o_hit_ok_short <= ((!walk_nxt && !(|fsr_nxt[3:0])) && cacheable_nxt) && !(i_wr && wt_nxt);
 		end
@@ -12681,6 +12691,7 @@ module arm925t_tlb (
 	o_bufferable,
 	o_wt,
 	o_busy,
+	o_idle_store_ok,
 	o_hit_ready,
 	o_hit_ok,
 	o_hit_ok_short,
@@ -12728,6 +12739,7 @@ module arm925t_tlb (
 	output wire o_bufferable;
 	output wire o_wt;
 	output wire o_busy;
+	output wire o_idle_store_ok;
 	output wire o_hit_ready;
 	output wire o_hit_ok;
 	output wire o_hit_ok_short;
@@ -12962,6 +12974,7 @@ module arm925t_tlb (
 	wire [7:0] fsr;
 	wire [31:0] far;
 	wire cacheable;
+	wire store_ok;
 	wire wt;
 	wire [31:0] phy_addr;
 	wire [31:0] tlb_address;
@@ -13206,6 +13219,7 @@ module arm925t_tlb (
 		.i_fptlb_rdav(fptlb_ren_pre),
 		.o_walk(walk),
 		.o_walk_va(walk_va),
+		.o_store_ok(store_ok),
 		.o_hit_ok(o_hit_ok),
 		.o_hit_ok_short(o_hit_ok_short),
 		.o_fsr(fsr),
@@ -13275,6 +13289,7 @@ module arm925t_tlb (
 		else if (!i_hold)
 			check_stale <= 1'b0;
 	assign o_busy = fsm_busy || (((check_stale || !walk_go) && walk) && i_mmu_en);
+	assign o_idle_store_ok = (i_mmu_en ? o_hit_ready && store_ok : cacheable && !fsm_busy);
 endmodule
 module arm925t_top (
 	o_dbg_pc,

@@ -67,6 +67,7 @@ input logic                              i_setlb_rdav,   // Small page TLB valid
 input logic [`ARM925T_FPAGE_TLB_WDT-1:0]     i_fptlb_rdata,  // Fine page TLB read data.
 input logic                              i_fptlb_rdav,   // Fine page TLB valid.
 
+(* dont_retime *) output logic           o_store_ok,
 output logic                            o_hit_ok,       // ARM925T: translated, permitted cache hit (WB stores only).
 // ARM925T: o_hit_ok's copy for the D-cache's short hit, kept a register of
 // its own (no retiming, no merging): the CPU's W hit starts at a flop.
@@ -144,6 +145,9 @@ always_ff @(posedge i_clk)
                 o_wt <= wt_nxt;
                 o_bufferable <= bufferable_nxt;
                 dummy <= dummy_nxt;
+                // A buffered write-through hit can also update the data RAM.
+                // Keep its permission beside the check, under the same hold.
+                o_store_ok <= !walk_nxt && !(|fsr_nxt[3:0]) && cacheable_nxt;
                 o_hit_ok <= !walk_nxt && !(|fsr_nxt[3:0]) &&
                             cacheable_nxt && !(i_wr && wt_nxt);
                 o_hit_ok_short <= !walk_nxt && !(|fsr_nxt[3:0]) &&

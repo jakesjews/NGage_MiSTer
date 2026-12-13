@@ -51,6 +51,7 @@ input   logic                      i_reset,
 input   logic    [31:0]            i_address,
 input   logic    [31:0]            i_address_check, // ARM925T: next pipeline access.
 input   logic                      i_cache_hit_early, // ARM925T: registered tag compare for HUM.
+input   logic                      i_idle_store_ok,
 input   logic                      i_hit_ok, // ARM925T: registered TLB hit eligibility.
 input   logic                      i_rd,
 input   logic                      i_wr,
@@ -666,8 +667,11 @@ always_ff @(posedge i_clk)
 // In IDLE the RAM selects the hit way; background writes use the saved way.
 logic live_write, fill_write, saved_write;
 logic [CACHE_LINE*8-1:0] fill_line;
+// On a permitted cacheable WT store, post_stream reduces to the
+// write-buffer enable. Keep request selection parallel to permission.
+wire idle_store = o_idle && !i_post_full && (!i_wt || i_writebuffer_en);
 assign live_write = i_wr && !i_align_fault && i_cache_en &&
-                    ((o_idle && !i_fault && !i_busy && i_cacheable && (!i_wt || post_stream) && !i_post_full) ||
+                    ((idle_store && i_idle_store_ok) ||
                      (hum_slot_ff && i_hit_ok && i_cache_hit_early));
 // ARM925T: one registered state owns the full-line write. The last bus
 // beat is already in buf_ff; no bus response arbitrates with a live hit.

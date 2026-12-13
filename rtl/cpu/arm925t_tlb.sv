@@ -91,6 +91,7 @@ output  logic            o_cacheable,
 output  logic            o_bufferable,
 output  logic            o_wt,          // ARM925T: write-through page (C=1 B=0).
 output  logic            o_busy,
+output logic             o_idle_store_ok,
 output logic             o_hit_ready,
 output  logic            o_hit_ok,      // ARM925T: registered check, independent of walker IDLE.
 output  logic            o_hit_ok_short, // ARM925T: o_hit_ok's unretimed copy (arm925t_tlb_check)
@@ -159,7 +160,7 @@ wire                             walk_go = CHECK_WALK ||
                                            (walk_ok_q1 && walk_ok_q2 && !answered_q && i_access);
 logic [7:0]                      fsr;
 logic [31:0]                     far;
-logic                            cacheable;
+logic                            cacheable, store_ok;
 logic                            wt;           // ARM925T
 logic [31:0]                     phy_addr;
 logic [31:0]                     tlb_address;
@@ -494,6 +495,7 @@ u_tlb_check (
 
 .o_walk         (walk),
 .o_walk_va      (walk_va),
+.o_store_ok     (store_ok),
 .o_hit_ok       (o_hit_ok),
 .o_hit_ok_short (o_hit_ok_short),
 .o_fsr          (fsr),
@@ -590,6 +592,13 @@ always_ff @(posedge i_clk)
         else if (!i_hold) check_stale <= 1'b0;
 
 assign o_busy = fsm_busy || ((check_stale || !walk_go) && walk && i_mmu_en);
+
+// With the cache idle and translation enabled, a walk blocks the
+// request even if it is stale. A non-walk checks the FSR in IDLE and
+// TRANSLATION_FAULT, exactly the two states in o_hit_ready. With the
+// MMU off a held check may predate the change, so keep the busy test.
+assign o_idle_store_ok = i_mmu_en ? (o_hit_ready && store_ok) :
+                                    (cacheable && !fsm_busy);
 
 endmodule : arm925t_tlb
 
