@@ -183,7 +183,7 @@ logic [7:0]      dc_fsr;
 logic [31:0]     dc_far;
 logic            cpu_dc_en, cpu_ic_en, cpu_writebuffer_en;
 logic [1:0]      cpu_sr;
-logic [31:0]     cpu_baddr, cpu_dac_reg;
+logic [31:0]     cpu_baddr, cpu_dac_reg, cpu_dac_reg_d;
 logic            cpu_dc_inv, cpu_ic_inv;
 logic            cpu_dc_clean, cpu_ic_clean;
 logic            dc_inv_done, ic_inv_done, dc_clean_done, ic_clean_done;
@@ -362,6 +362,7 @@ arm925t_core #(
 .i_dcache_line_done     (dc_line_done),
 .i_dcache_writeback_busy (dc_writeback_busy),
 .o_dac                  (cpu_dac_reg),
+.o_dac_d                (cpu_dac_reg_d),
 .o_baddr                (cpu_baddr),
 .o_mmu_en               (cpu_mmu_en),
 .o_mmu_en_d             (cpu_mmu_en_d),
@@ -542,7 +543,7 @@ u_data_cache (
 .i_cpsr                 (cpu_mem_translate ? USR : cpu_mem_cpsr),
 .i_sr                   (cpu_sr),
 .i_baddr                (cpu_baddr),
-.i_dac_reg              (cpu_dac_reg),
+.i_dac_reg              (cpu_dac_reg_d),
 .i_tlb_inv              (cpu_dtlb_inv),
 
 .o_err2                 (dcache_err2),

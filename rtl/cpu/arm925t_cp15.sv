@@ -107,6 +107,9 @@ module arm925t_cp15
 
         // Domain Access Control Register.
         output logic      [31:0]                  o_dac,
+        // Keep a copy of the domain permissions near each TLB. Both
+        // take the same C3 value on every edge, including in reset.
+        (* preserve *) output logic [31:0]         o_dac_d,
 
         // Base address of page table.
         output logic      [31:0]                  o_baddr,
@@ -413,6 +416,7 @@ end
 // Ties register ports via register.
 always_ff @ ( posedge i_clk )
 begin
+        o_dac_d     <= r[3];
         o_dac       <= r[3];                     // DAC register.
         o_baddr     <= r[2];                     // Base address.
         o_sr        <= {r[1][8],r[1][9]};        // SR register.

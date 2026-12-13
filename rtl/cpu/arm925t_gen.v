@@ -1512,6 +1512,7 @@ module arm925t_core (
 	i_fsr,
 	i_far,
 	o_dac,
+	o_dac_d,
 	o_baddr,
 	o_mmu_en,
 	o_mmu_en_d,
@@ -1635,6 +1636,7 @@ module arm925t_core (
 	input wire [31:0] i_fsr;
 	input wire [31:0] i_far;
 	output wire [31:0] o_dac;
+	output wire [31:0] o_dac_d;
 	output wire [31:0] o_baddr;
 	output wire o_mmu_en;
 	output wire o_mmu_en_d;
@@ -2899,6 +2901,7 @@ module arm925t_core (
 		.i_fsr(i_fsr),
 		.i_far(i_far),
 		.o_dac(o_dac),
+		.o_dac_d(o_dac_d),
 		.o_baddr(o_baddr),
 		.o_mmu_en(o_mmu_en),
 		.o_mmu_en_d(o_mmu_en_d),
@@ -2949,6 +2952,7 @@ module arm925t_cp15 (
 	i_fsr,
 	i_far,
 	o_dac,
+	o_dac_d,
 	o_baddr,
 	o_mmu_en,
 	o_mmu_en_d,
@@ -3005,6 +3009,7 @@ module arm925t_cp15 (
 	input wire [31:0] i_fsr;
 	input wire [31:0] i_far;
 	output reg [31:0] o_dac;
+	(* preserve *) output reg [31:0] o_dac_d;
 	output reg [31:0] o_baddr;
 	output reg o_mmu_en;
 	(* preserve *) output reg o_mmu_en_d;
@@ -3440,7 +3445,7 @@ module arm925t_cp15 (
 			65536: xCACHE_TYPE_WORD[8-:3] = 3'd7;
 			default: begin
 				xCACHE_TYPE_WORD[8-:3] = {3 {1'bx}};
-				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:294:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Code cache size not in range.");
+				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:297:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Code cache size not in range.");
 				$finish(2);
 			end
 		endcase
@@ -3471,7 +3476,7 @@ module arm925t_cp15 (
 			65536: xCACHE_TYPE_WORD[20-:3] = 3'd7;
 			default: begin
 				xCACHE_TYPE_WORD[20-:3] = {3 {1'bx}};
-				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:323:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Data cache size not in range.");
+				$display("Fatal [%0t] rtl/cpu/arm925t_cp15.sv:326:17 - arm925t_cp15.<unnamed_block>.<unnamed_block>\n msg: ", $time, "Data cache size not in range.");
 				$finish(2);
 			end
 		endcase
@@ -3529,6 +3534,7 @@ module arm925t_cp15 (
 			o_align_en <= r[1][1];
 		end
 	always @(posedge i_clk) begin
+		o_dac_d <= r[3];
 		o_dac <= r[3];
 		o_baddr <= r[2];
 		o_sr <= {r[1][8], r[1][9]};
@@ -14012,6 +14018,7 @@ module arm925t_top (
 	wire [1:0] cpu_sr;
 	wire [31:0] cpu_baddr;
 	wire [31:0] cpu_dac_reg;
+	wire [31:0] cpu_dac_reg_d;
 	wire cpu_dc_inv;
 	wire cpu_ic_inv;
 	wire cpu_dc_clean;
@@ -14184,6 +14191,7 @@ module arm925t_top (
 		.i_dcache_line_done(dc_line_done),
 		.i_dcache_writeback_busy(dc_writeback_busy),
 		.o_dac(cpu_dac_reg),
+		.o_dac_d(cpu_dac_reg_d),
 		.o_baddr(cpu_baddr),
 		.o_mmu_en(cpu_mmu_en),
 		.o_mmu_en_d(cpu_mmu_en_d),
@@ -14343,7 +14351,7 @@ module arm925t_top (
 		.i_cpsr((cpu_mem_translate ? USR : cpu_mem_cpsr)),
 		.i_sr(cpu_sr),
 		.i_baddr(cpu_baddr),
-		.i_dac_reg(cpu_dac_reg),
+		.i_dac_reg(cpu_dac_reg_d),
 		.i_tlb_inv(cpu_dtlb_inv),
 		.o_err2(dcache_err2),
 		.o_wb_stb(d_wb_stb),
