@@ -733,6 +733,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         (w.kind==DP&&w.ins[20]&&w.dest[0]==15)||
         (w.kind==BLOCK&&w.ins[22]&&w.ins[20]&&w.ins[15]&&w.last);
     assign w_exception=w_cls.exc;
+    // MCR fences D2 until W redirects. Use the unused fourth RF
+    // port for CP15 during that interval, including its read delay.
+    wire cp_owns_read = w.valid && w.kind==CP && !w.ins[20] && !wb_flush;
+    wire [5:0] read_index_3 = cp_owns_read ? copro_reg_rd_index : rf_tag[3];
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset && cp_owns_read)
+        assert (!d_valid) else $fatal(1,"MCR competed with decode for RF read");
+    // synthesis translate_on
     assign cp_request=w.valid&&w_cp&&!w_exception&&(cp_read||(!i_dc_lock_any&&!i_data_fill_busy))&&!wb_flush;
     // REQ_FF: the request, less W's flush and a fill's end, as one register.
     // REG_DONE: a non-fast acknowledge waits in late_done for one clock;
@@ -895,7 +903,9 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
             wb_target<=wb_dabt?vector_base+16:wb_fiq?vector_base+28:wb_irq?vector_base+24:
                 wb_pabt?vector_base+12:wb_swi?vector_base+8:wb_und?vector_base+4:
                 return_event?return_target:w.next_pc;
-            w_train<=wb_complete&&return_event&&!wb_exception;
+            // Without a recorded call, a return target from the last
+            // caller can send speculative fetches back into a stale path.
+            w_train<=wb_complete&&return_event&&!wb_exception&&(!return_kind||w.ras_count!=0);
             w_train_pc<=w.pc;w_train_target<={return_target[31:1],return_thumb};
             w_train_thumb<=w.thumb;w_train_hit<=w.pred_hit;w_train_state<=w.pred_state;
             w_train_kind<=return_kind?2'd2:2'd0;
@@ -1142,16 +1152,14 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_rf_class(rf_class),.i_clk(i_clk),.i_reset(i_reset),.i_valid(wb_valid),
         .i_l4_enable(l4_enable),
         .i_rd_index_0(rf_tag[0]),.i_rd_index_1(rf_tag[1]),
-        .i_rd_index_2(rf_tag[2]),.i_rd_index_3(rf_tag[3]),
+        .i_rd_index_2(rf_tag[2]),.i_rd_index_3(read_index_3),
         .i_mem_load_ff(wb_pair),.i_wr_index(wb_tag0),.i_wr_data(wb_data0),
         .i_flags(wb_flags),.i_wr_index_1(wb_tag1),.i_wr_data_1(wb_data1),
         .i_wr_index_2(i_dc_reg_idx[39:0]),.i_wr_data_2(i_dc_reg_dat),
         .i_irq(wb_irq),.i_fiq(wb_fiq),.i_instr_abt(wb_pabt),
         .i_data_abt({1'b0,wb_dabt}),.i_swi(wb_swi),.i_und(wb_und),
         .i_pc_plus_8_buf_ff(o_dbg_wb_pc),.i_copro_reg_en(copro_reg_en),
-        // MRC only writes the RF; the coprocessor reads through the
-        // register file's port E, which is its alone.
-        .i_copro_reg_wr_index(copro_reg_wr_index),.i_copro_reg_rd_index(copro_reg_rd_index),
+        .i_copro_reg_wr_index(copro_reg_wr_index),
         .i_copro_reg_wr_data(copro_reg_wr_data),.o_copro_reg_rd_data_ff(copro_reg_rd_data),
         .o_rd_data_0(rf_value[0]),.o_rd_data_1(rf_value[1]),
         .o_rd_data_2(rf_value[2]),.o_rd_data_3(rf_value[3]),

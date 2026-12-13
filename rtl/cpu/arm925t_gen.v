@@ -2301,6 +2301,11 @@ module arm925t_core (
 	assign o_cpsr = cpsr[CPSR_MODE:0];
 	assign w_serial = ((((((((w[8-:4] == CP) && !cp_read) || ((w[8-:4] == MSR) && (w[485] || (((w[540] && w[479]) && (w[435:431] != 5'h10)) && (w[243:239] != w[435:431]))))) || (w[8-:4] == SWP)) || (w[8-:4] == SWI)) || (w[8-:4] == UND)) || w[538]) || (((w[8-:4] == DP) && w[483]) && (w[92+:6] == 15))) || (((((w[8-:4] == BLOCK) && w[485]) && w[483]) && w[478]) && w[536]);
 	assign w_exception = w_cls[5];
+	wire cp_owns_read = ((w[541] && (w[8-:4] == CP)) && !w[483]) && !wb_flush;
+	wire [5:0] read_index_3 = (cp_owns_read ? copro_reg_rd_index : rf_tag[18+:6]);
+	always @(posedge i_clk)
+		if (!i_reset && cp_owns_read)
+			;
 	assign cp_request = (((w[541] && w_cp) && !w_exception) && (cp_read || (!i_dc_lock_any && !i_data_fill_busy))) && !wb_flush;
 	assign request = request_live && !late_done;
 	wire ack_now = request && i_data_ack_fast;
@@ -2468,7 +2473,7 @@ module arm925t_core (
 			wb_repair_action <= (wb_exception || !w[540] ? 2'd0 : (((w[8-:4] == BR) && w[487]) || (w[8-:4] == SUFFIX) ? 2'd1 : (return_event && return_kind ? 2'd2 : 2'd0)));
 			wb_thumb <= (wb_exception ? 1'b0 : cpsr_next[5]);
 			wb_target <= (wb_dabt ? vector_base + 16 : (wb_fiq ? vector_base + 28 : (wb_irq ? vector_base + 24 : (wb_pabt ? vector_base + 12 : (wb_swi ? vector_base + 8 : (wb_und ? vector_base + 4 : (return_event ? return_target : w[206-:32])))))));
-			w_train <= (wb_complete && return_event) && !wb_exception;
+			w_train <= ((wb_complete && return_event) && !wb_exception) && (!return_kind || (w[12-:4] != 0));
 			w_train_pc <= w[526-:32];
 			w_train_target <= {return_target[31:1], return_thumb};
 			w_train_thumb <= w[539];
@@ -2794,7 +2799,7 @@ module arm925t_core (
 		.i_rd_index_0(rf_tag[0+:6]),
 		.i_rd_index_1(rf_tag[6+:6]),
 		.i_rd_index_2(rf_tag[12+:6]),
-		.i_rd_index_3(rf_tag[18+:6]),
+		.i_rd_index_3(read_index_3),
 		.i_mem_load_ff(wb_pair),
 		.i_wr_index(wb_tag0),
 		.i_wr_data(wb_data0),
@@ -2812,7 +2817,6 @@ module arm925t_core (
 		.i_pc_plus_8_buf_ff(o_dbg_wb_pc),
 		.i_copro_reg_en(copro_reg_en),
 		.i_copro_reg_wr_index(copro_reg_wr_index),
-		.i_copro_reg_rd_index(copro_reg_rd_index),
 		.i_copro_reg_wr_data(copro_reg_wr_data),
 		.o_copro_reg_rd_data_ff(copro_reg_rd_data),
 		.o_rd_data_0(rf_value[0+:32]),
@@ -10814,7 +10818,7 @@ module arm925t_predict (
 	o_count
 );
 	reg _sv2v_0;
-	parameter integer ENTRIES = 256;
+	parameter integer ENTRIES = 4096;
 	localparam integer INDEX_W = $clog2(ENTRIES);
 	localparam integer TAG_W = 31 - INDEX_W;
 	input wire i_clk;
@@ -10850,10 +10854,27 @@ module arm925t_predict (
 	output wire [3:0] o_count;
 	localparam [1:0] CALL = 1;
 	localparam [1:0] RETURN = 2;
-	reg [TAG_W + 36:0] write_entry;
-	wire [TAG_W + 36:0] read_entry;
-	reg [ENTRIES - 1:0] valid;
-	reg [ENTRIES - 1:0] valid_next;
+	reg [(8 + TAG_W) + 36:0] write_entry;
+	wire [(8 + TAG_W) + 36:0] read_entry;
+	reg [7:0] stamp;
+	reg resetting;
+	reg [INDEX_W - 1:0] cursor;
+	initial begin
+		stamp = 1;
+		resetting = 0;
+		cursor = 0;
+	end
+	wire sweeping = stamp == 0;
+	always @(posedge i_clk) begin
+		resetting <= i_reset;
+		if (sweeping) begin
+			cursor <= cursor + 1'b1;
+			if (&cursor)
+				stamp <= 1;
+		end
+		else if ((i_reset ? !resetting : i_clear))
+			stamp <= stamp + 1'b1;
+	end
 	(* dont_retime *) reg read_thumb;
 	(* dont_retime *) reg [31:0] read_pc;
 	(* dont_retime *) reg [2:0] pointer;
@@ -10868,10 +10889,10 @@ module arm925t_predict (
 	(* dont_retime *) reg [31:0] push_link_a;
 	wire [31:0] call_link = (read_pc + (read_thumb ? 32'd2 : 32'd4)) | {31'd0, read_thumb};
 	reg [1:0] update_state;
-	wire write_enable = (i_update && !i_reset) && !i_clear;
-	wire [INDEX_W - 1:0] rd_index = i_pc[INDEX_W:1];
-	wire [INDEX_W - 1:0] wr_index = i_update_pc[INDEX_W:1];
-	wire unused = &{1'b0, i_pc[0], i_update_pc[0], i_pc_redirect[31:INDEX_W + 1], i_pc_redirect[0], i_pc_sequential[31:INDEX_W + 1], i_pc_sequential[0]};
+	wire write_enable = ((i_update && !i_reset) && !i_clear) && (i_update_hit || i_update_taken);
+	wire [INDEX_W - 1:0] rd_index = i_pc[INDEX_W:1] ^ i_pc[2 * INDEX_W:INDEX_W + 1];
+	wire [INDEX_W - 1:0] wr_index = i_update_pc[INDEX_W:1] ^ i_update_pc[2 * INDEX_W:INDEX_W + 1];
+	wire unused = &{1'b0, i_pc[0], i_update_pc[0], i_pc_redirect, i_pc_sequential, i_sel_redirect, i_sel_predicted};
 	always @(*) begin
 		if (_sv2v_0)
 			;
@@ -10882,48 +10903,32 @@ module arm925t_predict (
 		end
 		else if (update_state != 2'b00)
 			update_state = update_state - 1'b1;
-		write_entry = {i_update_pc[31:INDEX_W + 1], i_update_thumb, i_update_target, update_state, i_update_kind};
+		write_entry = {stamp, i_update_pc[31:INDEX_W + 1], i_update_thumb, i_update_target, update_state, i_update_kind};
 	end
 	arm925t_ram_nopipe #(
-		.WIDTH(((TAG_W + 36) >= 0 ? TAG_W + 37 : 1 - (TAG_W + 36))),
+		.WIDTH((((8 + TAG_W) + 36) >= 0 ? (8 + TAG_W) + 37 : 1 - ((8 + TAG_W) + 36))),
 		.DEPTH(ENTRIES)
 	) u_entries(
 		.i_clk(i_clk),
-		.i_wr_en(write_enable),
+		.i_wr_en(sweeping || write_enable),
 		.i_rd_en(i_lookup),
-		.i_wr_data(write_entry),
-		.i_wr_addr(wr_index),
+		.i_wr_data((sweeping ? {(((8 + TAG_W) + 36) >= 0 ? (8 + TAG_W) + 37 : 1 - ((8 + TAG_W) + 36)) {1'b0}} : write_entry)),
+		.i_wr_addr((sweeping ? cursor : wr_index)),
 		.i_rd_addr(rd_index),
 		.o_rd_data(read_entry)
 	);
-	always @(*) begin
-		if (_sv2v_0)
-			;
-		valid_next = valid;
-		if (write_enable)
-			valid_next[wr_index] = 1'b1;
-	end
+	reg read_valid;
 	always @(posedge i_clk) begin
-		if (i_reset || i_clear)
-			valid <= {ENTRIES {1'b0}};
-		else
-			valid <= valid_next;
 		if (i_lookup) begin
 			read_pc <= i_pc;
 			read_thumb <= i_thumb;
 		end
-	end
-	(* dont_retime *) reg read_valid_bit;
-	wire valid_redirect = valid[i_pc_redirect[INDEX_W:1]] || (write_enable && (wr_index == i_pc_redirect[INDEX_W:1]));
-	wire valid_predicted = valid[o_target[INDEX_W:1]] || (write_enable && (wr_index == o_target[INDEX_W:1]));
-	wire valid_sequential = valid[i_pc_sequential[INDEX_W:1]] || (write_enable && (wr_index == i_pc_sequential[INDEX_W:1]));
-	wire valid_launch = (i_sel_redirect ? valid_redirect : (i_sel_predicted ? valid_predicted : valid_sequential));
-	always @(posedge i_clk)
 		if (i_reset || i_clear)
-			read_valid_bit <= 1'b0;
+			read_valid <= 0;
 		else if (i_lookup)
-			read_valid_bit <= valid_launch;
-	assign o_hit = (read_valid_bit && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
+			read_valid <= !sweeping;
+	end
+	assign o_hit = ((read_valid && (read_entry[8 + (TAG_W + 36)-:((8 + (TAG_W + 36)) >= (TAG_W + 37) ? ((8 + (TAG_W + 36)) - (TAG_W + 37)) + 1 : ((TAG_W + 37) - (8 + (TAG_W + 36))) + 1)] == stamp)) && (read_entry[TAG_W + 36-:((TAG_W + 36) >= 37 ? TAG_W + 0 : 38 - (TAG_W + 36))] == read_pc[31:INDEX_W + 1])) && (read_entry[36] == read_thumb);
 	assign o_taken = o_hit && read_entry[3];
 	assign o_target = ((read_entry[1-:2] == RETURN) && (count != 0) ? ras_top : read_entry[35-:32]);
 	function automatic [31:0] staged_over;
@@ -11025,6 +11030,11 @@ module arm925t_ram_nopipe (
 	input wire [$clog2(DEPTH) - 1:0] i_rd_addr;
 	output wire [WIDTH - 1:0] o_rd_data;
 	reg [WIDTH - 1:0] mem [DEPTH - 1:0];
+	initial begin : sv2v_autoblock_1
+		reg signed [31:0] i;
+		for (i = 0; i < DEPTH; i = i + 1)
+			mem[i] = {WIDTH {1'b0}};
+	end
 	(* dont_retime *) reg [WIDTH - 1:0] mem_rd_data;
 	always @(posedge i_clk)
 		if (i_rd_en)
@@ -11157,12 +11167,10 @@ module arm925t_register_file (
 	i_rd_addr_b,
 	i_rd_addr_c,
 	i_rd_addr_d,
-	i_rd_addr_e,
 	o_rd_data_a,
 	o_rd_data_b,
 	o_rd_data_c,
-	o_rd_data_d,
-	o_rd_data_e
+	o_rd_data_d
 );
 	reg _sv2v_0;
 	input wire i_clk;
@@ -11178,12 +11186,10 @@ module arm925t_register_file (
 	input wire [5:0] i_rd_addr_b;
 	input wire [5:0] i_rd_addr_c;
 	input wire [5:0] i_rd_addr_d;
-	input wire [5:0] i_rd_addr_e;
 	output wire [31:0] o_rd_data_a;
 	output wire [31:0] o_rd_data_b;
 	output wire [31:0] o_rd_data_c;
 	output wire [31:0] o_rd_data_d;
-	output wire [31:0] o_rd_data_e;
 	function automatic signed [5:0] sv2v_cast_6_signed;
 		input reg signed [5:0] inp;
 		sv2v_cast_6_signed = inp;
@@ -11192,10 +11198,10 @@ module arm925t_register_file (
 		if (1) begin : g_write_ff
 			(* dont_retime, ramstyle = "logic" *) reg [79:0] latest;
 			(* dont_retime *) reg [39:0] initialized;
-			wire [29:0] read_index;
-			reg [159:0] bank_value;
-			reg [159:0] read_value;
-			assign read_index = {i_rd_addr_e, i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
+			wire [23:0] read_index;
+			reg [127:0] bank_value;
+			reg [127:0] read_value;
+			assign read_index = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
 			(* dont_retime *) reg [31:0] held_data_a;
 			(* dont_retime *) reg [31:0] held_data_b;
 			(* dont_retime *) reg [31:0] held_data_c;
@@ -11279,7 +11285,7 @@ module arm925t_register_file (
 					end
 				end
 			genvar _gv_port_1;
-			for (_gv_port_1 = 0; _gv_port_1 < 5; _gv_port_1 = _gv_port_1 + 1) begin : g_read
+			for (_gv_port_1 = 0; _gv_port_1 < 4; _gv_port_1 = _gv_port_1 + 1) begin : g_read
 				localparam port = _gv_port_1;
 				wire [31:0] bank_a_q;
 				wire [31:0] bank_b_q;
@@ -11420,7 +11426,7 @@ module arm925t_register_file (
 						read_value[port * 32+:32] = held_data_c;
 				end
 			end
-			assign {o_rd_data_e, o_rd_data_d, o_rd_data_c, o_rd_data_b, o_rd_data_a} = read_value;
+			assign {o_rd_data_d, o_rd_data_c, o_rd_data_b, o_rd_data_a} = read_value;
 		end
 	endgenerate
 	initial _sv2v_0 = 0;
@@ -14510,7 +14516,6 @@ module arm925t_writeback (
 	i_pc_plus_8_buf_ff,
 	i_copro_reg_en,
 	i_copro_reg_wr_index,
-	i_copro_reg_rd_index,
 	i_copro_reg_wr_data,
 	o_copro_reg_rd_data_ff,
 	o_rd_data_0,
@@ -14550,7 +14555,6 @@ module arm925t_writeback (
 	input wire [31:0] i_pc_plus_8_buf_ff;
 	input wire i_copro_reg_en;
 	input wire [$clog2(PHY_REGS) - 1:0] i_copro_reg_wr_index;
-	input wire [$clog2(PHY_REGS) - 1:0] i_copro_reg_rd_index;
 	input wire [31:0] i_copro_reg_wr_data;
 	output reg [31:0] o_copro_reg_rd_data_ff;
 	output wire [31:0] o_rd_data_0;
@@ -14797,7 +14801,6 @@ module arm925t_writeback (
 			end
 		end
 	endgenerate
-	wire [31:0] copro_rd_data;
 	arm925t_register_file u_register_file(
 		.i_clk(i_clk),
 		.i_reset(i_reset),
@@ -14812,12 +14815,10 @@ module arm925t_writeback (
 		.i_rd_addr_b(i_rd_index_1),
 		.i_rd_addr_c(i_rd_index_2),
 		.i_rd_addr_d(i_rd_index_3),
-		.i_rd_addr_e(i_copro_reg_rd_index),
 		.o_rd_data_a(o_rd_data_0),
 		.o_rd_data_b(o_rd_data_1),
 		.o_rd_data_c(o_rd_data_2),
-		.o_rd_data_d(o_rd_data_3),
-		.o_rd_data_e(copro_rd_data)
+		.o_rd_data_d(o_rd_data_3)
 	);
 	always @(*) begin : register_file_write
 		if (_sv2v_0)
@@ -14879,7 +14880,7 @@ module arm925t_writeback (
 			cpsr_ff <= CPSR_INIT;
 		else begin
 			cpsr_ff <= cpsr_nxt;
-			o_copro_reg_rd_data_ff <= copro_rd_data;
+			o_copro_reg_rd_data_ff <= o_rd_data_3;
 		end
 	initial _sv2v_0 = 0;
 endmodule

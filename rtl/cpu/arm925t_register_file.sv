@@ -58,14 +58,12 @@ module arm925t_register_file
         input logic  [5:0]       i_rd_addr_b,
         input logic  [5:0]       i_rd_addr_c,
         input logic  [5:0]       i_rd_addr_d,
-        input logic  [5:0]       i_rd_addr_e,   // ARM925T: the coprocessor's own read port
 
         // Read data corresponding. Combinationally read via MUX.
         output logic  [31:0]      o_rd_data_a,
         output logic  [31:0]      o_rd_data_b,
         output logic  [31:0]      o_rd_data_c,
-        output logic  [31:0]      o_rd_data_d,
-        output logic  [31:0]      o_rd_data_e
+        output logic  [31:0]      o_rd_data_d
 );
 
 // ARM925T: keep the RF edge at its architectural write boundary. Otherwise
@@ -76,13 +74,13 @@ if (1) begin : g_write_ff
 
 // Each write port owns a bank; a small table names the latest writer
 // of each architectural register. Each read port has a physical replica
-// of all three banks, allowing five asynchronous reads without a mux over
+// of all three banks, allowing four asynchronous reads without a mux over
 // forty 32-bit flip-flop words. Reset invalidates the words, not the RAM.
 (* dont_retime, ramstyle="logic" *) logic [39:0][1:0] latest;
 (* dont_retime *) logic [39:0] initialized;
-logic [4:0][5:0] read_index;
-logic [4:0][31:0] bank_value, read_value;
-assign read_index={i_rd_addr_e,i_rd_addr_d,i_rd_addr_c,i_rd_addr_b,i_rd_addr_a};
+logic [3:0][5:0] read_index;
+logic [3:0][31:0] bank_value, read_value;
+assign read_index={i_rd_addr_d,i_rd_addr_c,i_rd_addr_b,i_rd_addr_a};
 (* dont_retime *) logic [31:0] held_data_a, held_data_b, held_data_c;
 // The read bypass compares the read address with each held write's binary
 // index (a 6-bit compare beside the storage read) instead of selecting the
@@ -144,7 +142,7 @@ begin
         end
 end
 
-for(genvar port=0;port<5;port++)begin : g_read
+for(genvar port=0;port<4;port++)begin : g_read
         wire [31:0] bank_a_q,bank_b_q,bank_c_q;
         altdpram #(.width(32),.widthad(6),.numwords(64),
                 .intended_device_family("Cyclone V"),.ram_block_type("MLAB"),
@@ -195,7 +193,7 @@ for(genvar port=0;port<5;port++)begin : g_read
         end
 end
 // Architectural view used by the existing test-bench taps only.
-assign {o_rd_data_e,o_rd_data_d,o_rd_data_c,o_rd_data_b,o_rd_data_a}=read_value;
+assign {o_rd_data_d,o_rd_data_c,o_rd_data_b,o_rd_data_a}=read_value;
 
 end
 

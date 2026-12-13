@@ -73,7 +73,6 @@ module arm925t_writeback #(
         // Coprocessor.
         input logic                              i_copro_reg_en,
         input logic      [$clog2(PHY_REGS)-1:0]  i_copro_reg_wr_index,
-        input logic      [$clog2(PHY_REGS)-1:0]  i_copro_reg_rd_index,
         input logic      [31:0]                  i_copro_reg_wr_data,
         output logic      [31:0]                 o_copro_reg_rd_data_ff,
 
@@ -156,7 +155,6 @@ if (1) begin : g_rf_select
     end
 end
 
-logic [31:0] copro_rd_data;
 arm925t_register_file u_register_file
 (
 .i_clk(i_clk),
@@ -175,13 +173,11 @@ arm925t_register_file u_register_file
  .i_rd_addr_b    (       i_rd_index_1    ),
  .i_rd_addr_c    (       i_rd_index_2    ),
  .i_rd_addr_d    (       i_rd_index_3    ),
- .i_rd_addr_e    (  i_copro_reg_rd_index ),
 
  .o_rd_data_a    (       o_rd_data_0     ),
  .o_rd_data_b    (       o_rd_data_1     ),
  .o_rd_data_c    (       o_rd_data_2     ),
- .o_rd_data_d    (       o_rd_data_3     ),
- .o_rd_data_e    (       copro_rd_data   )
+ .o_rd_data_d    (       o_rd_data_3     )
 
 );
 
@@ -298,7 +294,7 @@ begin
         else
         begin
                 cpsr_ff                <= cpsr_nxt;
-                o_copro_reg_rd_data_ff <= copro_rd_data;
+                o_copro_reg_rd_data_ff <= o_rd_data_3;
         end
 end
 

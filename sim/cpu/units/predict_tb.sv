@@ -36,9 +36,27 @@ module predict_tb;
     initial begin
         tick(); i_reset=0;
         lookup(32'h100); check(!o_hit && !o_taken,"reset miss");
+        // The first reset advanced stamp 1 to 2. Force a wrap and
+        // reuse stamp 2. No pre-wrap tag or in-sweep write may survive.
+        train(32'h100,32'h180);
+        train(32'h1ffc,32'h200);
+        i_clear=1;repeat(254)tick();i_clear=0;
+        i_lookup=1;i_pc=32'h100;i_update=1;
+        i_update_pc=32'h108;i_update_target=32'h128;
+        repeat(4096)begin tick();check(!o_hit,"no hits during wrap");end
+        i_update=0;i_lookup=0;
+        lookup(32'h108);check(!o_hit,"no training during wrap");
+        i_clear=1;tick();i_clear=0;
+        lookup(32'h100);check(!o_hit,"no stale hit on stamp reuse");
+        lookup(32'h1ffc);check(!o_hit,"sweep covered the table");
+        // A miss already predicts not taken. Keep a conflicting target.
+        train(32'h100,32'h180);
+        i_update=1;i_update_pc=32'h4104;i_update_taken=0;i_update_hit=0;
+        tick();i_update=0;
+        lookup(32'h100);check(o_hit && o_taken,"untaken miss keeps alias");
         train(32'h100,32'h180);
         lookup(32'h100); check(o_hit && o_taken && o_target==32'h180 && o_state==2,"one-edge lookup");
-        lookup(32'h300); check(!o_hit,"full source tag rejects index alias");
+        lookup(32'h4104); check(!o_hit,"full source tag rejects index alias");
         lookup(32'h100,1); check(!o_hit,"source instruction state is tagged");
         // Same-edge write-first read must survive a disabled read clock.
         i_pc=32'h100; i_thumb=0; i_lookup=1;
@@ -46,7 +64,7 @@ module predict_tb;
         tick(); i_lookup=0; i_update=0;
         check(o_taken && o_target==32'h1c0,"same-edge write-first");
         repeat(5) begin tick(); check(o_taken && o_target==32'h1c0,"collision output holds"); end
-        train(32'h300,32'h400);
+        train(32'h4104,32'h400);
         check(o_taken && o_target==32'h1c0,"held output unaffected by later alias write");
         lookup(32'h100); check(!o_hit,"replacement observed on next lookup");
         // All counter transitions; payload and state are one coherent record.
@@ -60,10 +78,10 @@ module predict_tb;
             end
         end
         // Exercise all indexes and high address bits independently of source code.
-        for(int n=0;n<256;n++) train(32'hfe000000+32'(n*2),32'h20000000+32'(n*4),1'(n%2));
-        for(int n=0;n<256;n++) begin
+        for(int n=0;n<4096;n++) train(32'hfe000000+32'(n*2),32'h20000000+32'(n*4),1'(n%2));
+        for(int n=0;n<4096;n++) begin
             lookup(32'hfe000000+32'(n*2),1'(n%2));
-            check(o_taken && o_target==32'h20000000+32'(n*4),"all 256 entries");
+            check(o_taken && o_target==32'h20000000+32'(n*4),"all 4096 entries");
         end
         i_clear=1; tick(); i_clear=0;
         check(!o_hit && o_count==0,"clear invalidates held entry and RAS");

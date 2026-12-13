@@ -54,6 +54,9 @@ module arm925t_ram_nopipe #(
 
 // Memory array.
 logic [WIDTH-1:0] mem [DEPTH-1:0];
+// ARM925T: the BTB reserves the zero stamp for untrained entries.
+// Initialize once at configuration. Runtime resets advance the stamp.
+initial for (int i=0; i<DEPTH; i++) mem[i] = {WIDTH{1'b0}};
 (* dont_retime *) logic [WIDTH-1:0] mem_rd_data;
 
 always_ff @ (posedge i_clk) if ( i_rd_en ) mem_rd_data <= mem [ i_rd_addr ];

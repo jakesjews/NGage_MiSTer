@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The predictor with its return stack written a clock later, against the predictor before (631b6a0).
+"""The predictor with its return stack written a clock later, against the previous stack (631b6a0).
 
 arm925t_predict registers a return-stack write whole and lets the stack take
 it in the next clock (STACK_STAGED); every read goes through the stack with
 that write in. It must give the same answers in every clock as the predictor
-that wrote the stack in the clock of the decision: the two, the reference
-read from git, run on the same inputs and every output is compared. The
+that wrote the stack in the clock of the decision. Both use the current
+branch table. The stack declarations and the entire target, depth and
+repair logic for the reference come from git. Compare every output. The
 inputs train entries of every kind on a small pool of addresses, look them
 up, accept or hold the predictions, and repair (restore, call, return,
 clear) at random.
@@ -23,6 +24,14 @@ root = Path(__file__).resolve().parents[3]
 out = root / 'sim/cpu/build/return-stack-miter'
 out.mkdir(parents=True, exist_ok=True)
 gold = subprocess.check_output(['git', 'show', GOLD + ':rtl/cpu/arm925t_predict.sv'], cwd=root, text=True)
+now = (root / 'rtl/cpu/arm925t_predict.sv').read_text()
+# Isolate the stack comparison from unrelated changes to BTB training,
+# indexing and invalidation. Share only the interface and table logic.
+stack = '    (* dont_retime *) logic [2:0] pointer;'
+table = '    logic [1:0] update_state;'
+target = '    assign o_target ='
+gold = (now[:now.index(stack)] + gold[gold.index(stack):gold.index(table)] +
+        now[now.index(table):now.index(target)] + gold[gold.index(target):])
 (out / 'gold.sv').write_text(gold.replace('module arm925t_predict', 'module gold_predict'))
 CYCLES = int(sys.argv[1]) if len(sys.argv) > 1 else 3000000
 tb = '''module miter(output logic done);
@@ -82,7 +91,7 @@ tb = '''module miter(output logic done);
         $display("calls pushed %0d, returns popped %0d, repairs: restore %0d call %0d return %0d clear %0d; stack read the clock after a write %0d; return predictions %0d; clocks four deep or more %0d; a call accepted in a clear's clock %0d",
                  pushes,pops,rep_restore,rep_call,rep_ret,rep_clear,after,ret_hits,deep,clear_call);
         if(!(pushes>10000&&pops>10000&&rep_restore>10000&&rep_call>10000&&rep_ret>10000&&rep_clear>10000&&after>5000&&ret_hits>10000&&deep>10000&&clear_call>100))$fatal(1,"coverage");
-        $display("PASS: the return stack written a clock later, against the predictor of ''' + GOLD + ''': every output in every clock");
+        $display("PASS: the return stack written a clock later, against the return stack of ''' + GOLD + ''': every output in every clock");
         done=1;$finish;
     end
 endmodule

@@ -8,7 +8,7 @@ alternate 328
 pairs 328
 two_of_three 488
 three_of_four 392
-word 335
+word 328
 random 776
 random_ref 776
 thumb_alternate 168
