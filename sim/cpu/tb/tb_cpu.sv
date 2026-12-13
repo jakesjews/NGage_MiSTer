@@ -295,6 +295,18 @@ module tb_cpu #(
 	`define TC dut.u_top.u_data_cache.u_tlb.u_tlb_check
 	localparam int DLINE_W = $clog2(CACHE_LINE);
 	localparam int DSET_W = $clog2(DCACHE_SIZE / DCACHE_WAYS / CACHE_LINE);
+    // Check the W response across the first stall, repeated stalls and the
+    // release clock. A waiting fill can re-probe with ACK low and hold low.
+    assert property (@(posedge clk) disable iff (reset)
+        `DC.o_hold |=> $stable({`DC.i_cache_line, `DC.i_cache_word, `DC.i_cache_tag,
+            `DC.i_cache_tag_valid, `DC.i_cache_tag_dirty, `DC.i_cache_way,
+            `DC.i_cache_hit, `DC.i_cache_hit_dirty}))
+        else $fatal(1, "Stalled D-cache request lost its response");
+    assert property (@(posedge clk) disable iff (reset)
+        !`DC.o_hold |=> {`DC.i_cache_tag, `DC.i_cache_tag_valid,
+            `DC.i_cache_hit, `DC.i_cache_way} ==
+            $past({`DT.o_cache_tag, `DT.o_cache_tag_valid, `DT.o_cache_hit, `DT.o_cache_way}))
+        else $fatal(1, "D-cache response did not advance with the lookup");
 	logic [DSET_W-1:0] dc_read_set, dc_response_set;
 	logic dc_victim_valid;
 	logic dc_installed;

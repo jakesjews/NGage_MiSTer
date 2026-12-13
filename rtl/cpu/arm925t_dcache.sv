@@ -69,7 +69,8 @@ input   logic [31:0]     i_va,           // ARM925T: full address, for the FAR.
 input   logic [5:0]      i_ldfmt,        // ARM925T: load format (see arm925t_core).
 input logic [5:0] i_ldfmt_check,
 // ARM925T: the short-port response registers, before the FSM response mux.
-// Permission and hit are registered on the same check edge as the word.
+// First-pass forwarding only (arm925t_core: w_hit_candidate, fast_pc_hit).
+// A blocked request uses the saved response at the FSM port.
 output logic [31:0] o_short_data,
 output logic o_short_hit,
 // ARM925T: the FSM can acknowledge a hit in this clock (IDLE or a background-
@@ -162,30 +163,40 @@ logic                            tlb_cacheable, tlb_bufferable;
 logic                            tlb_wt;        // ARM925T
 logic                            tlb_busy, tlb_hit_ok, tlb_hit_ok_short;
 logic tlb_hit_ready;
-logic [CACHE_LINE*8-1:0]         tr_cache_line;    // the victim's line: chosen behind the registers, see way_line_ff
-(* dont_retime *) logic [31:0]                     tr_cache_word;    // ARM925T: the short response's formatted hit word
+// M checks one new lookup per clock. W has a separate slot for a response
+// the FSM could not consume. Save only the selected, forwarded victim.
+typedef struct packed {
+    logic [31:0] word;
+    logic hit, hit_dirty;
+    logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] way;
+    logic tag_valid, tag_dirty;
+} match_t;
+typedef struct packed {
+    match_t result;
+    logic [`ARM925T_CACHE_TAG_WDT-1:0] tag;
+    logic [CACHE_LINE*8-1:0] line;
+} lookup_t;
+(* dont_retime *) match_t match_ff;
+lookup_t fresh, pending_ff, response;
+(* dont_retime *) logic pending_valid;
 logic [CACHE_LINE*8-1:0]         cf_cache_line;
 logic [CACHE_LINE-1:0]           cf_cache_line_ben;
 logic                            cf_cache_tag_wr_en;
-logic [`ARM925T_CACHE_TAG_WDT-1:0]   tr_cache_tag, cf_cache_tag;
-logic                            tr_cache_tag_valid;
+logic [`ARM925T_CACHE_TAG_WDT-1:0]   cf_cache_tag;
 logic                            tr_cache_hit_early;
-logic                            tr_cache_hit, tr_cache_hit_dirty; // ARM925T
-logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] tr_cache_way, cf_cache_way; // ARM925T
-logic                            tr_cache_tag_dirty, cf_cache_tag_dirty;
+logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] cf_cache_way;
+logic                            cf_cache_tag_dirty;
 logic [WAYS-1:0][CACHE_LINE*8-1:0] raw_way_line, way_line_ff;
 logic [WAYS-1:0] fwd_way, fwd_way_ff;
 logic [CACHE_LINE-1:0] fwd_ben_ff;
 logic [31:0] fwd_dat_ff;
-logic [CACHE_LINE*8-1:0] victim_line;
-logic [WAYS-1:0][`ARM925T_CACHE_TAG_WDT-1:0] raw_way_tag;
+logic [WAYS-1:0][`ARM925T_CACHE_TAG_WDT-1:0] raw_way_tag, way_tag_ff;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_victim, victim_ff;
 logic [WAYS-1:0][31:0] raw_cache_words;
 logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit, raw_cache_tag_dirty, raw_cache_hit_dirty;
-logic [`ARM925T_CACHE_TAG_WDT-1:0] raw_cache_tag;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_cache_way;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] cache_write_way;
-logic ram_write, forward_store, forward_victim;
+logic ram_write, forward_store;
 logic [31:0] compare_address;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
 logic                            cf_line_req, tr_line_done;   // ARM925T
@@ -199,8 +210,10 @@ logic                            fill_busy;
 logic [3:0]                      cf_dbg_dcache;
 logic                            clean_line_event;
 assign o_fill_busy = fill_busy;
-assign o_short_data = tr_cache_word;
-assign o_short_hit = tr_cache_hit && tlb_hit_ok_short;
+// Never put the replay mux on the CPU's forwarding path. The permission
+// check can stay frozen while match_ff advances, so suppress stale pairs.
+assign o_short_data = match_ff.word;
+assign o_short_hit = !pending_valid && match_ff.hit && tlb_hit_ok_short;
 // ARM925T: during a fill, the line it evicts keeps its tag until UNLOCK_REG
 // and still gives a short hit, but its lookups are unsafe: the FSM withholds
 // the ACK, and after installation the access misses. live_lookup is
@@ -268,14 +281,14 @@ arm925t_dcache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE),
         .o_line_done            (o_line_done),
         .o_line_req             (cf_line_req),
         .i_line_done_tr         (tr_line_done),
-        .i_cache_line           (tr_cache_line),
-        .i_cache_word           (tr_cache_word),
-        .i_cache_tag_dirty      (tr_cache_tag_dirty),
-        .i_cache_tag            (tr_cache_tag),
-        .i_cache_tag_valid      (tr_cache_tag_valid),
-        .i_cache_hit            (tr_cache_hit),
-        .i_cache_hit_dirty      (tr_cache_hit_dirty),
-        .i_cache_way            (tr_cache_way),
+        .i_cache_line           (response.line),
+        .i_cache_word           (response.result.word),
+        .i_cache_tag_dirty      (response.result.tag_dirty),
+        .i_cache_tag            (response.tag),
+        .i_cache_tag_valid      (response.result.tag_valid),
+        .i_cache_hit            (response.result.hit),
+        .i_cache_hit_dirty      (response.result.hit_dirty),
+        .i_cache_way            (response.result.way),
         .o_cache_way            (cf_cache_way),
         .o_cache_tag            (cf_cache_tag),
         .o_cache_tag_dirty      (cf_cache_tag_dirty),
@@ -377,9 +390,9 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .i_access               ((i_rd_check || i_wr_check) && idle),
         // ARM925T: only the accepted response updates LRU, including HUM. Its
         // way is registered; a younger check probe may be held or replayed.
-        .i_accepted_hit         ((i_rd || i_wr) && o_ack && !o_err && !o_err2 && live_lookup && tr_cache_hit),
+        .i_accepted_hit         ((i_rd || i_wr) && o_ack && !o_err && !o_err2 && live_lookup && response.result.hit),
         .i_accepted_address     (i_address),
-        .i_accepted_way         (tr_cache_way),
+        .i_accepted_way         (response.result.way),
         .i_idle                 (1'b0),
         .o_cache_hit            (raw_cache_hit),
         .o_cache_hit_dirty      (raw_cache_hit_dirty),
@@ -398,7 +411,7 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .i_cache_tag_wr_en      (cf_cache_tag_wr_en && ram_write),
         .i_cache_tag            (cf_cache_tag),
         .i_cache_tag_dirty      (cf_cache_tag_dirty),
-        .o_cache_tag            (raw_cache_tag),
+        .o_cache_tag            (),
         .o_cache_tag_valid      (raw_cache_tag_valid),
         .o_cache_tag_dirty      (raw_cache_tag_dirty),
         .i_cache_inv_req        (cf_cache_inv_req),
@@ -440,34 +453,42 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
 assign compare_address = i_address_check;
 // The FSM exposes its saved victim way. Stores while the lookup is live
 // use the registered live hit way.
-assign cache_write_way = live_lookup ? tr_cache_way : cf_cache_way;
-assign ram_write = !live_lookup || tr_cache_hit;
-assign forward_store = live_lookup && cf_cache_tag_wr_en && tr_cache_hit &&
+assign cache_write_way = live_lookup ? response.result.way : cf_cache_way;
+assign ram_write = !live_lookup || response.result.hit;
+assign forward_store = live_lookup && cf_cache_tag_wr_en && response.result.hit &&
                        compare_address[LINE_W +: SET_W] == cache_address[LINE_W +: SET_W];
-assign forward_victim = forward_store &&
-                       raw_cache_tag[`ARM925T_CACHE_TAG__TAG] == cf_cache_tag[`ARM925T_CACHE_TAG__TAG];
 // The RAM's collision register covers the E lookup sampled on this write
 // edge. This merge covers the older M1 lookup already outside the RAM.
-// The victim's line is registered for a write-back (tr_cache_line). Which
-// way is the victim hangs on the access accepted in this very clock (the
-// LRU bit it turns), so that choice sat in front of the line's 128
-// registers behind the cache's answer (132 failing endpoints at seed 5, to
-// -1.4 ns). Both ways' lines are registered instead, as the RAMs give
-// them, and the registered choice picks one behind them, where only the
-// FSM's write-back buffer reads the line. The store that W may be writing
-// into the victim's line is merged behind the registers too (its word, its
-// byte enables and a flag a way are registered: a store's line is its word
-// four times), so W's store data no longer spreads over both ways' lines.
+// A hit accepted in W can turn M's LRU bit. Register both tags and lines
+// before choosing the victim, to keep that choice off the wide data inputs.
+// The same per-way comparison forwards both the dirty bit and store bytes.
 always_comb for (int w=0; w<WAYS; w++)
     fwd_way[w] = forward_store &&
         raw_way_tag[w][`ARM925T_CACHE_TAG__TAG] == cf_cache_tag[`ARM925T_CACHE_TAG__TAG];
+wire victim_last = WAYS > 1 && victim_ff[0];
+wire victim_forward = victim_last ? fwd_way_ff[WAYS-1] : fwd_way_ff[0];
 always_comb begin
-    victim_line = (WAYS > 1 && victim_ff[0]) ? way_line_ff[WAYS-1] : way_line_ff[0];
-    tr_cache_line = victim_line;
+    fresh.result = match_ff;
+    fresh.result.tag_dirty = match_ff.tag_dirty || victim_forward;
+    fresh.tag = victim_last ? way_tag_ff[WAYS-1] : way_tag_ff[0];
+    fresh.line = victim_last ? way_line_ff[WAYS-1] : way_line_ff[0];
     for (int b=0; b<CACHE_LINE; b++)
-        if (((WAYS > 1 && victim_ff[0]) ? fwd_way_ff[WAYS-1] : fwd_way_ff[0]) && fwd_ben_ff[b])
-            tr_cache_line[8*b +: 8] = fwd_dat_ff[8*(b%4) +: 8];
+        if (victim_forward && fwd_ben_ff[b])
+            fresh.line[8*b +: 8] = fwd_dat_ff[8*(b%4) +: 8];
 end
+
+// On the first blocked edge keep W's response as M's probe advances.
+// Speculatively copying it whenever the slot is empty keeps the late hold
+// decision off all payload enables. The release edge still consumes the
+// saved response and makes the new probe available on the next clock.
+// A fill can suppress ACK while the RAMs re-probe. Only hold freezes W.
+always_ff @(posedge i_clk) begin
+    if (i_reset) pending_valid <= 1'b0;
+    else pending_valid <= hold || i_stall;
+    if (!pending_valid) pending_ff <= fresh;
+end
+assign response = pending_valid ? pending_ff : fresh;
+
 `include "arm925t_load_format.svh"
 generate if (1) begin : g_short_response
     logic [31:0] formatted;
@@ -491,21 +512,19 @@ generate if (1) begin : g_short_response
     end
     assign formatted = way_formatted[(WAYS > 1 && raw_cache_word_sel) ? 1 : 0];
     always_ff @(posedge i_clk) begin
-        if (!hold && !i_stall) begin
-            way_line_ff <= raw_way_line;
-            fwd_way_ff <= fwd_way;
-            fwd_ben_ff <= cf_cache_line_ben;
-            fwd_dat_ff <= cf_cache_line[31:0];
-            victim_ff <= raw_victim;
-            tr_cache_tag <= raw_cache_tag;
-            tr_cache_tag_valid <= raw_cache_tag_valid;
-            tr_cache_tag_dirty <= raw_cache_tag_dirty || forward_victim;
-            tr_cache_hit <= raw_cache_hit;
-            tr_cache_way <= raw_cache_way;
-            tr_cache_hit_dirty <= raw_cache_hit_dirty ||
-                (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
-            tr_cache_word <= formatted;
-        end
+        way_line_ff <= raw_way_line;
+        way_tag_ff <= raw_way_tag;
+        fwd_way_ff <= fwd_way;
+        fwd_ben_ff <= cf_cache_line_ben;
+        fwd_dat_ff <= cf_cache_line[31:0];
+        victim_ff <= raw_victim;
+        match_ff.tag_valid <= raw_cache_tag_valid;
+        match_ff.tag_dirty <= raw_cache_tag_dirty;
+        match_ff.hit <= raw_cache_hit;
+        match_ff.way <= raw_cache_way;
+        match_ff.hit_dirty <= raw_cache_hit_dirty ||
+            (forward_store && raw_cache_hit && raw_cache_way == cache_write_way);
+        match_ff.word <= formatted;
     end
 end : g_short_response endgenerate
 
