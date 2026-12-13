@@ -497,6 +497,18 @@ module upp_bus #(
 	// ------------------------------------------------------------------
 	wire [1:0] fl_halves = halves(wb_sel, burst && !wb_we);
 
+	// Capture the prospective burst beat without the live bus grant.
+	// ACK commits a beat on the next edge. At a block boundary the
+	// SDRAM request rises on that same edge, with its final data ready.
+	logic [31:0] gather_data;
+	logic [3:0] gather_mask;
+	logic [1:0] gather_index;
+	always_ff @(posedge clk) begin
+		gather_data <= wb_dat_i;
+		gather_mask <= wb_sel;
+		gather_index <= wb_adr[3:2];
+	end
+
 	always_ff @(posedge clk) begin
 		unmapped <= 1'b0;
 
@@ -682,6 +694,9 @@ module upp_bus #(
 
 			S_SDR_WR: begin
 				if (ack_q) begin
+					// A first beat rewrites the same enabled bytes as S_IDLE.
+					for (int i = 0; i < 4; i++)
+						if (gather_mask[i]) sdr_wdata[32 * gather_index + 8 * i +: 8] <= gather_data[8 * i +: 8];
 					// the bus shows the beat just taken
 					ack_q <= 1'b0;
 					if (!wb_cyc || !burst) begin
@@ -703,10 +718,6 @@ module upp_bus #(
 					end else begin
 						sdr_wbe  <= sdr_wbe | (16'(wb_sel) << (4 * wb_adr[3:2]));
 					end
-					// A new block starts with a fresh byte mask. A disabled
-					// byte stays masked until a beat supplies its data.
-					for (int i = 0; i < 4; i++)
-						if (wb_sel[i]) sdr_wdata[32 * wb_adr[3:2] + 8 * i +: 8] <= wb_dat_i[8 * i +: 8];
 					ack_q <= 1'b1;
 				end
 			end
