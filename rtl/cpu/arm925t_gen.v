@@ -1964,7 +1964,7 @@ module arm925t_core (
 	wire fill_end_raw = fill_was_busy && !i_data_fill_busy;
 	wire fill_ended = fill_end_raw && !i_data_fill_kept;
 	always @(posedge i_clk) fill_was_busy <= !i_reset && i_data_fill_busy;
-	wire [23:0] rf_next;
+	wire [23:0] rf_tag;
 	wire [23:0] rf_row;
 	wire [23:0] early_tag;
 	wire [127:0] rf_value;
@@ -2325,8 +2325,6 @@ module arm925t_core (
 	assign o_cpsr = cpsr[CPSR_MODE:0];
 	assign w_serial = w_cls[1];
 	assign w_exception = w_cls[6];
-	reg [5:0] port3_q;
-	always @(posedge i_clk) port3_q <= rf_next[18+:6];
 	always @(posedge i_clk)
 		if (((!i_reset && cp_request) && !w[455]) && copro_reg_en)
 			;
@@ -2613,7 +2611,7 @@ module arm925t_core (
 		.i_wr_tag_c({i_dc_returning, i_dc_lock_tag}),
 		.i_locked({i_dc_lock_any, i_dc_lock_tag}),
 		.i_rf_value(rf_value),
-		.o_rf_next(rf_next),
+		.o_rf_tag(rf_tag),
 		.o_rf_row(rf_row),
 		.i_load_tag(load_tag),
 		.i_load_valid(load_valid),
@@ -2844,10 +2842,10 @@ module arm925t_core (
 		.i_valid(wb_valid),
 		.i_l4_enable(l4_enable),
 		.i_rd_row(rf_row),
-		.i_rd_index_0(rf_next[0+:6]),
-		.i_rd_index_1(rf_next[6+:6]),
-		.i_rd_index_2(rf_next[12+:6]),
-		.i_rd_index_3(rf_next[18+:6]),
+		.i_rd_index_0(rf_tag[0+:6]),
+		.i_rd_index_1(rf_tag[6+:6]),
+		.i_rd_index_2(rf_tag[12+:6]),
+		.i_rd_index_3(rf_tag[18+:6]),
 		.i_mem_load_ff(wb_pair),
 		.i_wr_index(wb_tag0),
 		.i_wr_data(wb_data0),
@@ -5977,7 +5975,7 @@ module arm925t_decode (
 	i_wr_tag_b,
 	i_wr_pair,
 	i_rf_value,
-	o_rf_next,
+	o_rf_tag,
 	o_rf_row,
 	i_load_tag,
 	i_load_valid,
@@ -6082,7 +6080,7 @@ module arm925t_decode (
 	input wire [5:0] i_wr_tag_b;
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
-	output reg [23:0] o_rf_next;
+	output wire [23:0] o_rf_tag;
 	output reg [23:0] o_rf_row;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
@@ -6179,6 +6177,8 @@ module arm925t_decode (
 	(* dont_retime *) reg [372:0] d2_q;
 	(* dont_retime *) reg [372:0] issued;
 	reg [372:0] d2;
+	(* dont_retime, maxfan = 32 *) reg [23:0] read_tag;
+	assign o_rf_tag = read_tag;
 	(* dont_retime *) reg [293:0] d2_bank [0:1];
 	(* dont_retime, maxfan = 32 *) reg d2_owner;
 	wire [293:0] fields;
@@ -6193,6 +6193,7 @@ module arm925t_decode (
 		if (_sv2v_0)
 			;
 		d2 = d2_q;
+		d2[123-:24] = read_tag;
 		d2[372-:241] = fields[293-:241];
 		d2[77-:32] = fields[52-:32];
 		d2[127-:4] = fields[20-:4];
@@ -6901,8 +6902,11 @@ module arm925t_decode (
 	assign fast_select = ((count == 0) && !i_fault) && (i_thumb ? i_word[15:11] == 5'b11100 : i_word[31:25] == 7'b1110101);
 	assign shortcut = (accept && fast_select) && (!d2_valid || (step && d2[42]));
 	assign push = accept && !shortcut;
-	wire step_raw = ((d2_valid && (!out_valid || i_ready_payload)) && !o_hazard) && (!redirect_ff[74] || redirect_in_d2);
-	wire d2_load = ((count != 0) || ((i_valid && (count < 2)) && fast_select)) && (!d2_valid || (step_raw && d2[42]));
+	wire allow_issue = !redirect_ff[74] || redirect_in_d2;
+	wire d2_replace = !d2_valid || ((d2[42] && allow_issue) && (!out_valid || i_ready_payload));
+	wire head_ready = (count != 0) || ((i_valid && (count < 2)) && fast_select);
+	(* keep *) wire offer_head = head_ready && d2_replace;
+	wire d2_load = offer_head && !o_hazard;
 	wire payload_en = !out_valid || i_ready_payload;
 	wire d1_load = count < 2;
 	assign new_d2 = pop || shortcut;
@@ -6974,14 +6978,18 @@ module arm925t_decode (
 		o_rf_row = admitted[123-:24];
 		if (d2_valid && !d2[42])
 			o_rf_row[18+:6] = bank({1'b0, next_register}, (d2[331] && !(d2[329] && d2[196]) ? 5'h10 : d2[164-:5]));
-		o_rf_next = d2[123-:24];
+	end
+	wire offer_next = ((((d2_valid && !d2[42]) && allow_issue) && (!out_valid || i_ready)) && !i_flush) && !i_reset;
+	(* keep *) wire offer_port3 = offer_next || (offer_head && (i_reset || (!mcr_hold && !keep_mcr)));
+	wire update3 = offer_port3 && !o_hazard;
+	always @(posedge i_clk) begin
 		if (d2_load)
-			o_rf_next[0+:18] = o_rf_row[0+:18];
-		if ((d2_load && (i_reset || (!mcr_hold && !keep_mcr))) || ((!i_reset && step) && !d2[42]))
-			o_rf_next[18+:6] = o_rf_row[18+:6];
+			read_tag[0+:18] <= o_rf_row[0+:18];
+		if (update3)
+			read_tag[18+:6] <= o_rf_row[18+:6];
 	end
 	always @(posedge i_clk)
-		if (!i_reset && d2_load)
+		if (!i_reset)
 			;
 	assign raw_values = i_rf_value;
 	function automatic [15:0] shift_controls;
@@ -7056,7 +7064,7 @@ module arm925t_decode (
 			for (n = 0; n < 4; n = n + 1)
 				;
 		end
-	always @(posedge i_clk) begin
+	always @(posedge i_clk)
 		if (i_reset) begin
 			fenced <= 0;
 			count <= 0;
@@ -7215,8 +7223,6 @@ module arm925t_decode (
 			redirect_ff[5-:4] <= (d2_late ? d2[135-:4] : admitted[135-:4]);
 			redirect_ff[1-:2] <= (d2_late ? ((d2[131-:4] == K_BL_SUFFIX) || d2[333] ? 2'd1 : 2'd0) : ((admitted[131-:4] == K_BL_SUFFIX) || admitted[333] ? 2'd1 : 2'd0));
 		end
-		d2_q[123-:24] <= o_rf_next;
-	end
 	assign o_held = ({1'b0, count} + {2'd0, d2_valid}) + {2'd0, out_valid};
 	assign o_valid = out_valid;
 	assign o_pc = issued[372-:32];
@@ -8702,7 +8708,7 @@ module arm925t_front_decode (
 	i_wr_tag_b,
 	i_wr_pair,
 	i_rf_value,
-	o_rf_next,
+	o_rf_tag,
 	o_rf_row,
 	i_load_tag,
 	i_load_valid,
@@ -8823,7 +8829,7 @@ module arm925t_front_decode (
 	input wire [5:0] i_wr_tag_b;
 	input wire i_wr_pair;
 	input wire [127:0] i_rf_value;
-	output wire [23:0] o_rf_next;
+	output wire [23:0] o_rf_tag;
 	output wire [23:0] o_rf_row;
 	input wire [35:0] i_load_tag;
 	input wire [5:0] i_load_valid;
@@ -9017,7 +9023,7 @@ module arm925t_front_decode (
 		.i_wr_tag_b(i_wr_tag_b),
 		.i_wr_pair(i_wr_pair),
 		.i_rf_value(i_rf_value),
-		.o_rf_next(o_rf_next),
+		.o_rf_tag(o_rf_tag),
 		.o_rf_row(o_rf_row),
 		.i_load_tag(i_load_tag),
 		.i_load_valid(i_load_valid),
@@ -11493,25 +11499,26 @@ module arm925t_register_file (
 	generate
 		if (1) begin : g_write_ff
 			(* dont_retime, ramstyle = "logic" *) reg [79:0] latest;
-			reg [23:0] read_index;
 			(* dont_retime *) reg [23:0] ram_index;
 			(* dont_retime *) reg [127:0] previous_value;
 			reg [127:0] read_value;
-			wire [23:0] read_next = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
+			wire [23:0] read_index = {i_rd_addr_d, i_rd_addr_c, i_rd_addr_b, i_rd_addr_a};
 			always @(posedge i_clk) begin
-				read_index <= read_next;
 				ram_index <= i_rd_row;
 				if (i_reset)
 					previous_value <= 0;
 				else
 					previous_value <= read_value;
 			end
-			always @(posedge i_clk)
+			reg [23:0] prior_index;
+			always @(posedge i_clk) begin
+				prior_index <= read_index;
 				if (!i_reset) begin : sv2v_autoblock_1
 					reg signed [31:0] n;
 					for (n = 0; n < 4; n = n + 1)
 						;
 				end
+			end
 			(* dont_retime *) reg [31:0] held_data_a;
 			(* dont_retime *) reg [31:0] held_data_b;
 			(* dont_retime *) reg [31:0] held_data_c;

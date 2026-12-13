@@ -159,7 +159,7 @@ module arm925t_front_execute #(
     // The core's register file (arm925t_register_file) as this bench's model:
     // A and B written under i_wen, C always, C > B > A on the same edge,
     // each write visible from the next clock. Decode reads it through
-    // o_rf_next/i_rf_value, as in the core.
+    // o_rf_tag/i_rf_value, as in the core.
     logic [39:0][31:0] model_rf;
     always_ff @(posedge i_clk)
         if(i_reset)model_rf<='0;
@@ -168,13 +168,12 @@ module arm925t_front_execute #(
             if((i_ready&&!i_flush)&&wb[r])model_rf[r]<=mw_value[1][1];
             if(wc[r])model_rf[r]<=mw_cpsr[1];
         end
-    logic [3:0][5:0] rf_next, rf_tag;
-    always_ff @(posedge i_clk) rf_tag<=rf_next;
+    logic [3:0][5:0] rf_tag;
     logic [3:0][31:0] rf_value;
     always_comb for(int n=0;n<4;n++)rf_value[n]=(rf_tag[n]<6'd40) ? model_rf[rf_tag[n]] : 32'd0;
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
         .i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),
-        .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(o_a_can_finish),.o_load_wait(),
+        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(o_a_can_finish),.o_load_wait(),
         .o_writes(d_writes),.o_early(d_early),.i_forward_tag(forward_tag),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_write(forward_write),
         .i_forward_load('0),.o_forward_grant(d_forward_grant),.o_forward_match(d_forward_match),.i_clk(i_clk),
         .i_return_next_tag(6'd0),.o_return_match(),

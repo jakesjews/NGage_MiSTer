@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Real F1/F2 + D1/D2 + the core's register file (arm925t_register_file, read
-// through o_rf_next/i_rf_value as in the core) + registered S-entry, in the
+// through o_rf_tag/i_rf_value as in the core) + registered S-entry, in the
 // core's configuration (the modules' parameter defaults). Caches and S/A/M/W
 // execution are excluded. Every interface input is registered and variable.
 module cpu_trial(input logic clk,input logic [31:0] serial_in,
@@ -61,7 +61,7 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     logic o_self_dep;
     logic [18:0] o_shift_pre;
     logic [3:0][1:0] o_tag_class;
-    logic [3:0][5:0] rf_next,rf_row;
+    logic [3:0][5:0] rf_tag,rf_row;
     logic [3:0][31:0] rf_value;
     assign i_early_tag=0;
     assign i_early_valid=0;
@@ -163,13 +163,13 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
             32'(o_self_dep) ^
             32'(o_shift_pre) ^
             32'(o_tag_class) ^
-            32'(rf_next);
+            32'(rf_tag);
     end
     arm925t_register_file u_rf (.i_clk(i_clk),.i_reset(i_reset),.i_wen(i_wen),
         .i_wr_index_a(6'd0),.i_wr_index_b(6'd0),.i_wr_addr_c(i_wr_addr_c),
         .i_wr_data_a(i_wr_data_a),.i_wr_data_b(i_wr_data_b),.i_wr_data_c(i_wr_data_c),
-        .i_rd_row(rf_row),.i_rd_addr_a(rf_next[0]),.i_rd_addr_b(rf_next[1]),.i_rd_addr_c(rf_next[2]),.i_rd_addr_d(rf_next[3]),
+        .i_rd_row(rf_row),.i_rd_addr_a(rf_tag[0]),.i_rd_addr_b(rf_tag[1]),.i_rd_addr_c(rf_tag[2]),.i_rd_addr_d(rf_tag[3]),
         .o_rd_data_a(rf_value[0]),.o_rd_data_b(rf_value[1]),.o_rd_data_c(rf_value[2]),.o_rd_data_d(rf_value[3]));
     arm925t_front_decode u_front_decode (.i_serial_continue(serial_continue),.o_dbg_fetch(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_return_next_tag(6'd0),.o_return_match(),.i_load_valid('0),.i_load_speculate('0),
-        .i_a_finish(1'b0),.o_load_wait(),.i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(rf_row),.o_writes(),.o_early(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.*);
+        .i_a_finish(1'b0),.o_load_wait(),.i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.o_writes(),.o_early(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_drop(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.*);
 endmodule

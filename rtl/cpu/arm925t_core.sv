@@ -496,7 +496,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     wire fill_end_raw=fill_was_busy&&!i_data_fill_busy;
     wire fill_ended=fill_end_raw&&!i_data_fill_kept;
     always_ff @(posedge i_clk) fill_was_busy<=!i_reset&&i_data_fill_busy;
-    logic [3:0][5:0] rf_next,rf_row,early_tag;
+    logic [3:0][5:0] rf_tag,rf_row,early_tag;
     logic [3:0][31:0] rf_value;
     logic [3:0] early_valid;
     logic [5:0][5:0] load_tag;
@@ -830,12 +830,10 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
     assign w_serial=w_cls.serial;
     assign w_exception=w_cls.exc;
     // synthesis translate_off
-    logic [5:0] port3_q;
-    always_ff @(posedge i_clk) port3_q <= rf_next[3];
     // CP15 supplies its read address during READ_DLY. The address that
     // decode retained must be identical, including banked registers.
     always @(posedge i_clk) if (!i_reset && cp_request && !w.ins[20] && copro_reg_en)
-        assert (!d_valid && port3_q==copro_reg_rd_index)
+        assert (!d_valid && rf_tag[3]==copro_reg_rd_index)
             else $fatal(1,"MCR lost its register read");
     // synthesis translate_on
     assign cp_request=w.valid&&w_cp&&!w_exception&&(cp_read||(!i_dc_lock_any&&!i_data_fill_busy))&&!wb_flush;
@@ -1108,7 +1106,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_wr_tag_a(wb_tag0),.i_wr_tag_b(wb_tag1),.i_wr_pair(wb_pair),
         .i_wr_tag_c({i_dc_returning,i_dc_lock_tag}),
         .i_locked({i_dc_lock_any,i_dc_lock_tag}),
-        .i_rf_value(rf_value),.o_rf_next(rf_next),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
+        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.i_load_tag(load_tag),.i_load_valid(load_valid),.i_load_speculate(load_speculate),.i_a_finish(a_a_can_finish),.o_load_wait(d_load_wait),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
         .i_wr_data_a(wb_data0),
@@ -1286,8 +1284,8 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_rf_class(rf_class),.i_clk(i_clk),.i_reset(i_reset),.i_valid(wb_valid),
         .i_l4_enable(l4_enable),
         .i_rd_row(rf_row),
-        .i_rd_index_0(rf_next[0]),.i_rd_index_1(rf_next[1]),
-        .i_rd_index_2(rf_next[2]),.i_rd_index_3(rf_next[3]),
+        .i_rd_index_0(rf_tag[0]),.i_rd_index_1(rf_tag[1]),
+        .i_rd_index_2(rf_tag[2]),.i_rd_index_3(rf_tag[3]),
         .i_mem_load_ff(wb_pair),.i_wr_index(wb_tag0),.i_wr_data(wb_data0),
         .i_flags(wb_flags),.i_wr_index_1(wb_tag1),.i_wr_data_1(wb_data1),
         .i_wr_index_2(i_dc_reg_idx[39:0]),.i_wr_data_2(i_dc_reg_dat),

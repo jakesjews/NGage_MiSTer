@@ -47,7 +47,7 @@ module arm925t_register_file
         input logic  [31:0]      i_wr_data_b,
         input logic  [31:0]      i_wr_data_c,
 
-        // RAM rows and the addresses accepted for the next clock.
+        // D1's candidate rows and D2's registered addresses.
         input logic [3:0][5:0] i_rd_row,
         input logic  [5:0]       i_rd_addr_a,
         input logic  [5:0]       i_rd_addr_b,
@@ -67,22 +67,23 @@ if (1) begin : g_write_ff
 // Reset invalidates only the owner table. RAM contents need no reset.
 (* dont_retime, ramstyle="logic" *) logic [39:0][1:0] latest;
 
-logic [3:0][5:0] read_index;
 (* dont_retime *) logic [3:0][5:0] ram_index;
 (* dont_retime *) logic [3:0][31:0] previous_value;
 logic [3:0][31:0] read_value;
-wire [3:0][5:0] read_next={i_rd_addr_d,i_rd_addr_c,i_rd_addr_b,i_rd_addr_a};
+wire [3:0][5:0] read_index={i_rd_addr_d,i_rd_addr_c,i_rd_addr_b,i_rd_addr_a};
 always_ff @(posedge i_clk)begin
-        read_index<=read_next;
         ram_index<=i_rd_row;
         if(i_reset)previous_value<=0;
         else previous_value<=read_value;
 end
 // synthesis translate_off
-always @(posedge i_clk) if(!i_reset)
-        for(int n=0;n<4;n++)
-                assert (read_next[n]==i_rd_row[n] || read_next[n]==read_index[n])
+logic [3:0][5:0] prior_index;
+always @(posedge i_clk) begin
+        prior_index<=read_index;
+        if(!i_reset)for(int n=0;n<4;n++)
+                assert (read_index[n]==ram_index[n] || read_index[n]==prior_index[n])
                         else $fatal(1,"Unprobed register read on port %0d",n);
+end
 // synthesis translate_on
 (* dont_retime *) logic [31:0] held_data_a, held_data_b, held_data_c;
 // The read bypass compares the read address with each held write's binary

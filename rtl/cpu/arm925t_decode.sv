@@ -58,7 +58,7 @@ module arm925t_decode  (
     input logic [5:0] i_wr_tag_a, i_wr_tag_b,   // WT_TAGS: W's write tags (16: none)
     input logic i_wr_pair,                     // WT_TAGS: port B writes
     input logic [3:0][31:0] i_rf_value,
-    output logic [3:0][5:0] o_rf_next, o_rf_row,
+    output logic [3:0][5:0] o_rf_tag, o_rf_row,
     input logic [5:0][5:0] i_load_tag,
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,
@@ -163,6 +163,10 @@ module arm925t_decode  (
     (* dont_retime *) logic d2_valid, out_valid;
     (* dont_retime *) decoded_t d2_q, issued;
     decoded_t d2;
+    // One committed source tag per port. Both the scoreboard and
+    // register file use this register, including during held reads.
+    (* dont_retime, maxfan = 32 *) logic [3:0][5:0] read_tag;
+    assign o_rf_tag=read_tag;
     typedef struct packed {
         packet_t p;
         logic [31:0] target;
@@ -187,6 +191,7 @@ module arm925t_decode  (
     logic signed [7:0] block_offset;
     always_comb begin
         d2=d2_q;
+        d2.tag=read_tag;
         d2.p=fields.p;
         d2.target=fields.target;
         d2.condition=fields.condition;
@@ -720,8 +725,11 @@ module arm925t_decode  (
     assign shortcut=accept&&fast_select&&(!d2_valid||(step&&d2.last));
     assign push=accept&&!shortcut;
     // PAYLOAD_FREE: the same terms without kill_younger (or step's i_flush).
-    wire step_raw=d2_valid&&(!out_valid||i_ready_payload)&&!o_hazard&&(!redirect_ff.valid||redirect_in_d2);
-    wire d2_load=(count!=0||(i_valid&&count<2&&fast_select))&&(!d2_valid||(step_raw&&d2.last));
+    wire allow_issue=!redirect_ff.valid||redirect_in_d2;
+    wire d2_replace=!d2_valid||(d2.last&&allow_issue&&(!out_valid||i_ready_payload));
+    wire head_ready=count!=0||(i_valid&&count<2&&fast_select);
+    (* keep *) wire offer_head=head_ready&&d2_replace;
+    wire d2_load=offer_head&&!o_hazard;
     wire payload_en=!out_valid||i_ready_payload;
     wire d1_load=count<2;
     assign new_d2=pop||shortcut;
@@ -790,19 +798,25 @@ module arm925t_decode  (
         if(d2_valid&&!d2.last)
             o_rf_row[3]=bank({1'b0,next_register},
                 d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-        o_rf_next=d2.tag;
-        if(d2_load)o_rf_next[2:0]=o_rf_row[2:0];
-        // On a replacement of a valid D2 record, only a flush can
-        // suppress its issue. Prepare port 3's hold before d2_load.
-        if((d2_load&&(i_reset||(!mcr_hold&&!keep_mcr))) ||
-           (!i_reset&&step&&!d2.last))o_rf_next[3]=o_rf_row[3];
+    end
+    // Only the fourth source changes between transfers of a block.
+    // Prepare that choice alongside the issued MCR fence. A hazard
+    // suppresses the read enable for either kind of update.
+    wire offer_next=d2_valid&&!d2.last&&allow_issue&&(!out_valid||i_ready)&&!i_flush&&!i_reset;
+    (* keep *) wire offer_port3=offer_next||(offer_head&&(i_reset||(!mcr_hold&&!keep_mcr)));
+    wire update3=offer_port3&&!o_hazard;
+    always_ff @(posedge i_clk)begin
+        if(d2_load)read_tag[2:0]<=o_rf_row[2:0];
+        if(update3)read_tag[3]<=o_rf_row[3];
     end
     // synthesis translate_off
-    always @(posedge i_clk) if(!i_reset&&d2_load)
-        assert (issue_mcr==keep_mcr) else $fatal(1, "MCR row selection changed");
+    always @(posedge i_clk) if(!i_reset)begin
+        assert (update3==((d2_load&&!mcr_hold&&!issue_mcr)||(step&&!d2.last)))
+            else $fatal(1,"Unexpected fourth register read");
+    end
     // synthesis translate_on
     // The register file is the core's (arm925t_writeback); decode reads it
-    // through o_rf_next/i_rf_value.
+    // through o_rf_tag/i_rf_value.
     assign raw_values=i_rf_value;
     // S's shifter controls for record r, exactly as arm925t_execute forms
     // them from the issued record (its ref_* terms).
@@ -952,7 +966,6 @@ module arm925t_decode  (
             redirect_ff.action<=d2_late?(d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0):
                 (admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0);
         end
-        d2_q.tag<=o_rf_next;
     end
     assign o_held={1'b0,count}+{2'd0,d2_valid}+{2'd0,out_valid};
     assign o_valid=out_valid;assign o_pc=issued.p.pc;assign o_instruction=issued.p.ins;
