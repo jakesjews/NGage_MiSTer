@@ -452,6 +452,25 @@ struct Bench {
 	}
 };
 
+// Cross a 16-byte boundary with partial writes from every starting word.
+// A wrap-4 stays in its block. Longer wraps can revisit the first block.
+// Read back the entire region to catch old byte enables or clobbered lanes.
+void masked_write_bursts(Bench &b) {
+	for (uint32_t base : {0x0A018000u, 0x0C018000u}) {
+		for (int bte = 0; bte < 4; bte++) {
+			int count = bte == 0 ? 10 : 2 << bte;
+			for (int off = 0; off < 4; off++) {
+				b.run(b.burst(true, base, 16, 0, "prefill SDRAM blocks"));
+				Txn x = b.burst(true, base + 4 * off, count, bte, "masked SDRAM burst");
+				for (int i = 0; i < count; i++)
+					x.beats[i].sel = 1u << ((i + i / 4 + off) & 3);
+				b.run(x);
+				b.run(b.burst(false, base, 16, 0, "masked SDRAM readback"));
+			}
+		}
+	}
+}
+
 // The read-ahead line. A line fill of the SDRAM is a pair read; the fill of
 // the row's next line is then answered without the SDRAM (its first beat two
 // clocks after it is seen, the others a clock apart), unless that line may
@@ -1067,6 +1086,7 @@ int main(int argc, char **argv) {
 	quiet(b.burst(false, 0x00010010, 4, 0, "line fill"));
 	b.lat_prefix = "";
 
+	masked_write_bursts(b);
 	read_ahead(b);
 	b.fills = b.fills_ahead = 0;
 	for (int i = 0; i < txns && sim::failures() < 20; i++) b.random_txn();
