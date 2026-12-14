@@ -1052,6 +1052,23 @@ void flash_line_bursts(Bench &b) {
 	settle_idle();
 	b.t->nem4 = 1;
 	settle_idle();
+	// The original 8 MiB CS0 is mirrored in its 32 MiB window.
+	// Check the scalar and line commands against independent DDR data.
+	for (uint32_t mirror = 0; mirror < 0x02000000u; mirror += 0x00800000u) {
+		const uint32_t base = mirror + 0x00030240u;
+		uint32_t words[4];
+		for (int i = 0; i < 4; i++) {
+			const uint32_t h = 0x00030240u / 2 + 2 * i;
+			words[i] = b.flash_half(0, h) | ((uint32_t)b.flash_half(0, h + 1) << 16);
+			CHECK_EQ(r32_halfpath(base + 4 * i), words[i], "NEM-4 scalar CS0 mirror");
+		}
+		b.raw = true;
+		b.run_class(b.burst(false, base + 12, 4, 1, "NEM-4 CS0 wrap"), true);
+		b.raw = false;
+		CHECK_EQ(b.raw_beats.size(), 4u, "NEM-4 CS0 line size");
+		for (int i = 0; i < 4; i++)
+			CHECK_EQ(b.raw_beats[i], words[(i + 3) & 3], "NEM-4 CS0 line mirror");
+	}
 	const uint32_t cs2 = 0x04020000u;
 	uint32_t expected[4];
 	for (int i = 0; i < 4; i++) expected[i] = r32_halfpath(cs2 + 4 * ((3 + i) & 3));

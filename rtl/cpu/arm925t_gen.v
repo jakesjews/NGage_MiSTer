@@ -7848,7 +7848,7 @@ module arm925t_execute (
 		begin : sv2v_autoblock_8
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				late_value[src * 32+:32] = (((((({32 {a[0 + ((src * 7) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 7)]}} & i_w_result)) | ({32 {a[0 + ((src * 7) + 6)]}} & i_w_word)) | ({32 {a[0 + ((src * 7) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 7) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 7) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 7) + 5)]}} & block_base);
+				late_value[src * 32+:32] = (((((({32 {a[0 + ((src * 7) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 7)]}} & i_w_result)) | ({32 {a[0 + ((src * 7) + 6)]}} & i_w_word)) | ({32 {a[0 + ((src * 7) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 7) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 7) + 3)]}} & i_mw_value[32+:32])) | ({32 {(src == 0) && a[0 + ((src * 7) + 5)]}} & block_base);
 		end
 	end
 	always @(*) begin
