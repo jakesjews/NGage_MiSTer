@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The N-Gage QD's permanent memory (PMM) as a phone has it before its first
-start: the image the core mounts as boot2.vhd.
+"""The phone's permanent memory (PMM) before its first start.
 
-PMM is the top 64 KiB of the CS0 flash (0xFF0000-0xFFFFFF), eight 8 KiB
-sectors, kept by the cellular software (NOS). One record in it decides the
+NOS keeps PMM in the top 64 KiB of CS0. The QD uses eight 8 KiB sectors
+at 0xFF0000. The original N-Gage uses four 16 KiB sectors at 0x7F0000.
+The second catalogue starts two sectors from the end. One record decides the
 first start: group 212, record 3, the "AUX startup reason" (2 bytes). EStart
 asks for it through HelperDrv ("auxstart") at every boot. The release
 uses 100 to keep the preformatted C: from mkphone.py. A blank flash needs
@@ -35,7 +35,7 @@ The layout was read from what RH-29 4.10's NOS wrote to an erased PMM on the
 core (2026-11-26); it is not from Nokia documentation:
 
   a sector in use     F0 F0 F8 FF 02 00 "PMMCAT" 01 00 00 00, a 32-bit word
-                      (0 in the first sector, 0x00020000 in the seventh),
+                      (0 in the first catalogue, 0x00020000 in the second),
                       FF FF FF FF 02 00, then records from offset 0x20
   a free sector       F0 F0 FE, and 01 00 00 00 at offset 0x0C
   a record            F4, group, record (16 bits), 55 FF FF FF, length (16
@@ -48,18 +48,18 @@ core (2026-11-26); it is not from Nokia documentation:
   mkpmm.py --erased OUT   write an erased PMM, for a C: that is to be kept
   mkpmm.py --check FILE   FILE is exactly the image this tool writes
   mkpmm.py --list FILE    the records in use in a PMM image
+  Add --original for 4.03 geometry and a blank C: on first start.
 """
+import argparse
 import struct
 import sys
 from pathlib import Path
 
-USAGE = "mkpmm.py [--erased] OUT | mkpmm.py --check FILE | mkpmm.py --list FILE"
-SECTOR = 0x2000
-SECTORS = 8
+SIZE = 64 * 1024
 RECORDS_AT = 0x20
 AUX_GROUP, AUX_RECORD = 212, 3
 AUX_NORMAL, AUX_FORMAT = 100, 105
-# NOS's own defaults for group 50, as it writes them (RH-29 4.10, 0x516F6A9C)
+# Both models wrote these defaults on first start (RH-29 4.10 table at 0x516F6A9C).
 NET_GROUP, NET_DEFAULTS = 50, (bytes.fromhex("00020000"), bytes.fromhex("04000000"))
 
 
@@ -77,11 +77,17 @@ def record(at, group, number, data):
             + struct.pack("<HH", len(data), at + 12 + len(data)) + data)
 
 
-def image(*, format_c=False):
-    img = bytearray(b"\xFF" * (SECTOR * SECTORS))
-    for s in range(SECTORS):
-        head = catalogue(0) if s == 0 else catalogue(0x00020000) if s == 6 else free_sector()
-        img[s * SECTOR:s * SECTOR + len(head)] = head
+def image(*, format_c=False, nem4=False):
+    size = 0x4000 if nem4 else 0x2000
+    img = bytearray(b"\xFF" * SIZE)
+    for base in range(0, SIZE, size):
+        if base == 0:
+            head = catalogue(0)
+        elif base == SIZE - 2 * size:
+            head = catalogue(0x00020000)
+        else:
+            head = free_sector()
+        img[base:base + len(head)] = head
     at = RECORDS_AT
     reason = AUX_FORMAT if format_c else AUX_NORMAL
     for group, number, data in [(AUX_GROUP, AUX_RECORD, struct.pack("<H", reason))] + [
@@ -92,14 +98,15 @@ def image(*, format_c=False):
     return bytes(img)
 
 
-def records(img):
+def records(img, *, nem4=False):
     """(sector, offset, group, number, data) of every record in use, in flash order."""
-    for s in range(0, len(img), SECTOR):
-        sec = img[s:s + SECTOR]
+    size = 0x4000 if nem4 else 0x2000
+    for s in range(0, len(img), size):
+        sec = img[s:s + size]
         if sec[6:12] != b"PMMCAT":
             continue
         at = RECORDS_AT
-        while at + 12 <= SECTOR and sec[at] != 0xFF:
+        while at + 12 <= len(sec) and sec[at] != 0xFF:
             number, = struct.unpack_from("<H", sec, at + 2)
             length, nxt = struct.unpack_from("<HH", sec, at + 8)
             if sec[at] == 0xF4:
@@ -110,22 +117,28 @@ def records(img):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--list":
-        img = Path(sys.argv[2]).read_bytes()
-        if len(img) != SECTOR * SECTORS:
-            sys.exit(f"mkpmm: a PMM image is {SECTOR * SECTORS} bytes")
-        for s, at, group, number, data in sorted(records(img), key=lambda r: (r[2], r[3], r[0], r[1])):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--original", action="store_true", help="NEM-4 4.03 with an erased C:")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="show records in use")
+    mode.add_argument("--check", action="store_true", help="check a generated PMM")
+    mode.add_argument("--erased", action="store_true", help="write an empty PMM")
+    args = parser.parse_args()
+    if args.list:
+        img = args.path.read_bytes()
+        if len(img) != SIZE:
+            sys.exit(f"mkpmm: a PMM image is {SIZE} bytes")
+        entries = records(img, nem4=args.original)
+        for s, at, group, number, data in sorted(entries, key=lambda r: (r[2], r[3], r[0], r[1])):
             print(f"group {group:3d} record {number:3d}  {len(data):2d} bytes at 0x{s + at:04X}  {data.hex()}")
         return
-    if len(sys.argv) == 3 and sys.argv[1] == "--check":
-        if Path(sys.argv[2]).read_bytes() != image():
-            sys.exit(f"mkpmm: {sys.argv[2]} is not the image this tool writes")
+    img = b"\xFF" * SIZE if args.erased else image(format_c=args.original, nem4=args.original)
+    if args.check:
+        if args.path.read_bytes() != img:
+            sys.exit(f"mkpmm: {args.path} differs from the generated PMM")
         return
-    erased = len(sys.argv) == 3 and sys.argv[1] == "--erased"
-    if len(sys.argv) != 2 + erased or sys.argv[-1].startswith("-"):
-        sys.exit("usage: " + USAGE)
-    with open(sys.argv[-1], "wb") as f:
-        f.write(b"\xFF" * (SECTOR * SECTORS) if erased else image())
+    args.path.write_bytes(img)
 
 
 if __name__ == "__main__":

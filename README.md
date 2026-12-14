@@ -82,8 +82,10 @@ of the firmware zip.
 - Keep `boot0.vhd` and `boot2.vhd` together when moving or backing up
   a phone. The old format-on-start `boot2.vhd` erases C: on the next
   boot, including FixQD. Use a separate pair for each firmware.
-  [Building the startup files](docs/BUILDING.md#startup-files) also covers
-  the original N-Gage and how to start without FixQD.
+- For the original N-Gage, use [the 4.03 startup files](docs/launchers/NGage-403.zip?raw=true)
+  and a build with the 4.03 memory card fix. The December 8 release
+  can report a good card as corrupt. See [the setup instructions](docs/BUILDING.md#startup-files)
+  for the 4.03 launcher or a QD without FixQD.
 - Five minutes after the last key press the phone shows its screen saver,
   over a game too: a bar with the date and time on a black screen. Any key
   brings the picture back.

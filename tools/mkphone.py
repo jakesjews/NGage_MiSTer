@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Make the two writable images of a fresh N-Gage QD.
+"""Make the two writable images of a fresh N-Gage.
 
-boot0.vhd is a minimal Symbian 6.1 Logging Flash File System (LFFS).
+By default the QD's boot0.vhd is a minimal Symbian 6.1 Logging Flash File System (LFFS).
 The only file is C:\\System\\Recogs\\FixQD.mdl. The firmware creates its
 own databases, settings and other files. No phone snapshot is used here.
 boot2.vhd tells EStart to keep that volume on the first boot.
 
 --stock reproduces the erased C: and format-on-start PMM for an unmodified
-phone. A pair is for a new installation only. Never mix files between pairs.
+QD. --original makes c.vhd and pmm.vhd for the 4.03 launcher instead.
+A pair is for a new installation only. Never mix files between pairs.
 """
 import argparse
 import hashlib
@@ -111,19 +112,21 @@ def drive():
     return bytes(image)
 
 
-def bundle(path, images, check):
-    # The website deploys from web/ alone. Keep the pair together and
-    # offer the corresponding source and license in the same download.
-    files = images.copy()
+def sources():
+    # The website deploys from web/ alone. Include the source and license
+    # in the same download as the module.
     for name in ("COPYING", "README.md", "common/inc/CommonEngine.hpp", "common/inc/SharedData.hpp",
                  "common/inc/SysUtilEx.hpp", "fixqd/group/bld.inf", "fixqd/group/fixqd.mmp",
                  "fixqd/group/runme.cmd", "fixqd/inc/FixQD.hpp", "fixqd/src/FixQD.cpp"):
-        files["FixQD-source/" + name] = (MODULE.parent / name).read_bytes()
+        yield "FixQD-source/" + name, (MODULE.parent / name).read_bytes()
+
+
+def bundle(path, files, check):
     with ZipFile(path, "r" if check else "x") as archive:
         if check:
             if (sorted(archive.namelist()) != sorted(files) or
                     any(archive.read(name) != data for name, data in files.items())):
-                sys.exit(f"{path} differs from the release images or FixQD source")
+                sys.exit(f"{path} differs from the generated startup files")
         else:
             for name, data in files.items():
                 item = ZipInfo(name, (2004, 1, 1, 0, 0, 0))
@@ -135,13 +138,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="output directory or, with --zip, archive name")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--stock", action="store_true", help="erased C: and a PMM that requests formatting")
-    mode.add_argument("--zip", action="store_true", help="make the QD download including the FixQD source")
+    mode.add_argument("--stock", action="store_true", help="QD without FixQD, format C: on first boot")
+    mode.add_argument("--original", action="store_true", help="original N-Gage 4.03, format C: on first boot")
+    parser.add_argument("--zip", action="store_true", help="package both images in one download")
     parser.add_argument("--check", action="store_true", help="compare the files without writing")
     args = parser.parse_args()
-    images = {"boot0.vhd": b"\xff" * (SECTORS * SECTOR) if args.stock else drive(),
-              "boot2.vhd": mkpmm.image(format_c=args.stock)}
+    c, pm = ("c.vhd", "pmm.vhd") if args.original else ("boot0.vhd", "boot2.vhd")
+    blank = args.stock or args.original
+    images = {c: b"\xff" * (SECTORS * SECTOR) if blank else drive(),
+              pm: mkpmm.image(format_c=blank, nem4=args.original)}
     if args.zip:
+        if not blank:
+            images.update(sources())
         bundle(args.path, images, args.check)
         return
     if args.check:

@@ -105,7 +105,8 @@ screenshot of it. Every build without the macro is the plain core.
 - Use the reference pair for bring-up. `mkimage.py` requires `--force` to
   try language packs other than `RH2941.021`.
 - `tools/mkphone.py DIR` makes the [startup files](#startup-files).
-  `tools/mkpmm.py --list FILE` prints the records of a PMM image.
+  `tools/mkpmm.py --list FILE` prints the records of a PMM image. Add
+  `--original` for the original N-Gage's 16 KiB sectors.
 - `make -C sim coreboot` boots the firmware on the whole core in Verilator.
   It runs for hours.
 - `model/build.sh` builds the reference model: QEMU 11.1.2 with the `ngage-qd`
@@ -129,12 +130,24 @@ For a new QD, run `python3 -I tools/mkphone.py build/new-qd`. This writes
 `boot0.vhd` and `boot2.vhd` as a pair. The tool refuses to replace either
 file. To start without FixQD, use `--stock` in a separate directory. This
 reproduces the erased C: and format-on-first-start PMM of the December 8
-release. For the original N-Gage, run
-`python3 -I tools/mkphone.py --stock build/new-403`. The 4.03 launcher
-expects these files as `403/c.vhd` and `403/pmm.vhd`, respectively.
-FixQD 0.666 uses offsets specific to the QD.
+release.
 
-The new 4 MiB C: is a minimal Symbian 6.1 LFFS volume containing only
+For an original N-Gage, use a build that includes the 4.03 memory card
+fix. The December 8 release can report a good card as corrupt.
+
+1. Copy the [4.03 launcher](launchers/NGage%204.03.mgl?raw=true) to
+   `_Console/` alongside the core.
+2. In a new `games/NGage/403/` folder, put your 4.03 `boot0.rom`
+   (8 MiB CS0) and `boot1.rom` (16 MiB, CS1 followed by CS2).
+3. Extract [the 4.03 startup files](launchers/NGage-403.zip?raw=true)
+   into that folder. Keep `c.vhd` and `pmm.vhd` writable and separate
+   from the QD pair. You can generate the same files with
+   `python3 -I tools/mkphone.py --original build/403`.
+4. Start **NGage 4.03**. The fresh PMM asks the firmware to format C:
+   once. **Using a fresh PMM with an existing C: erases its saves.**
+   FixQD 0.666 uses offsets specific to the QD and is absent on 4.03.
+
+The new QD's 4 MiB C: is a minimal Symbian 6.1 LFFS volume containing only
 `C:\System\Recogs\FixQD.mdl`. The firmware creates its own system files.
 The recognizer [FixQD by zg](../tools/fixqd/) changes the QD's game
 detection callbacks in RAM each boot. The firmware images and game
@@ -148,7 +161,8 @@ The other factory records are unchanged.
 `python3 -I tools/mkphone.py --zip build/NGage-QD.zip` packages both images
 and FixQD's source and license for the website. The checked-in download
 lives under `web/` because that directory is deployed on its own. After a
-change regenerate both release images and the ZIP, then run `make pmm-check`.
+change regenerate the affected images and run `make pmm-check`. To rebuild
+the 4.03 download use `python3 -I tools/mkphone.py --original --zip build/NGage-403.zip`.
 
 ## On the MiSTer
 
