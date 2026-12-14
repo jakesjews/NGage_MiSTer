@@ -165,10 +165,12 @@ starts once both images are in and their sizes agree.
   takes the place of that part of the image and gets the firmware's writes;
   without one the phone runs on what the image holds and nothing is kept.
   A flash image loaded later leaves a mounted C: and PMM as they are.
-- The date: before every start of the phone, with a PMM file mounted and
-  MiSTer's time in, the core writes today's date into the two date records
-  of the PMM copy (`rtl/mister/pmm_date.sv`; the file is not written for
-  it). The phone's time of day is MiSTer's through the UEMK's clock.
+- With a mounted PMM and a valid MiSTer clock, the core sets both existing
+  date records in the in-memory copy before the CPU starts. The QD has
+  eight 8 KiB PMM sectors and the original N-Gage has four 16 KiB sectors.
+  [The date logic](../rtl/mister/pmm_date.sv) follows each sector's own
+  record chain. It leaves a new PMM alone until the firmware creates those
+  records. The UEMK supplies MiSTer's time of day on both models.
 - A launcher can name every file itself, with no boot files in the folder:
 
 ```xml

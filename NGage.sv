@@ -693,7 +693,7 @@ always @(posedge clk_sys) begin
 end
 
 // The phone's date from MiSTer's clock (rtl/mister/pmm_date.sv): once before
-// every CPU start, when a PMM file is mounted (the QD's) and the time is
+// every CPU start, when a PMM file is mounted and the time is
 // known, today's date goes into the PMM copy. The CPU waits for it. A phone
 // that started without it (no time within RTC_WAIT_CLKS) is not held later.
 // maxfan: Quartus copies this register near its loads (its one copy
@@ -703,7 +703,7 @@ wire        pd_busy;
 wire  [3:0] pd_patched /* verilator public_flat_rd */;
 reg         pd_start = 1'b0, pd_busy_q = 1'b0;
 reg         pd_done /* verilator public_flat_rd */ = 1'b0;
-wire        pd_wanted = pm_present && !nem4 && rtc_valid;
+wire        pd_wanted = pm_present && rtc_valid;
 always @(posedge clk_sys) begin
 	pd_start  <= 1'b0;
 	pd_busy_q <= pd_busy;
@@ -714,7 +714,7 @@ end
 
 pmm_date pmm_date (
 	.clk(clk_sys), .reset(sys_reset),
-	.start(pd_start), .date(rtc_date), .busy(pd_busy), .patched(pd_patched),
+	.start(pd_start), .nem4(nem4), .date(rtc_date), .busy(pd_busy), .patched(pd_patched),
 	.ld_rd(pd_rd), .ld_we(pd_we), .ld_addr(pd_addr), .ld_din(pd_din), .ld_be(pd_be),
 	.ld_busy(ld_busy || ld_own != LD_DATE), .ld_valid(ld_valid), .ld_data(ld_data)
 );

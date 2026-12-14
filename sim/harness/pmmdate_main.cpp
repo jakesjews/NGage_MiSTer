@@ -44,22 +44,23 @@ uint64_t ttime(int y, int m, int d) {
 }
 
 struct Pmm {
+	size_t sector = SECTOR;
 	std::vector<uint8_t> b = std::vector<uint8_t>(SIZE, 0xFF);
 	size_t end[8] = {};
 	void catalogue(int s, uint32_t word = 0) {
 		static const uint8_t head[] = {0xF0, 0xF0, 0xF8, 0xFF, 0x02, 0x00, 'P', 'M', 'M', 'C', 'A', 'T', 1, 0, 0, 0};
-		memcpy(&b[s * SECTOR], head, sizeof head);
-		memcpy(&b[s * SECTOR + 16], &word, 4);
-		b[s * SECTOR + 24] = 2; b[s * SECTOR + 25] = 0;
+		memcpy(&b[s * sector], head, sizeof head);
+		memcpy(&b[s * sector + 16], &word, 4);
+		b[s * sector + 24] = 2; b[s * sector + 25] = 0;
 		end[s] = 0x20;
 	}
 	void spare(int s) {
-		b[s * SECTOR] = 0xF0; b[s * SECTOR + 1] = 0xF0; b[s * SECTOR + 2] = 0xFE;
-		b[s * SECTOR + 12] = 1; b[s * SECTOR + 13] = b[s * SECTOR + 14] = b[s * SECTOR + 15] = 0;
+		b[s * sector] = 0xF0; b[s * sector + 1] = 0xF0; b[s * sector + 2] = 0xFE;
+		b[s * sector + 12] = 1; b[s * sector + 13] = b[s * sector + 14] = b[s * sector + 15] = 0;
 	}
 	// a record at the end of sector s's chain; next = -1 for the usual link
 	size_t record(int s, int group, int number, const std::vector<uint8_t> &data, uint8_t tag = 0xF4, int next = -1) {
-		size_t at = end[s], p = s * SECTOR + at;
+		size_t at = end[s], p = s * sector + at;
 		size_t nx = next >= 0 ? (size_t)next : at + 12 + data.size();
 		uint8_t h[12] = {tag, (uint8_t)group, (uint8_t)number, (uint8_t)(number >> 8), 0x55, 0xFF, 0xFF, 0xFF,
 		                 (uint8_t)data.size(), (uint8_t)(data.size() >> 8), (uint8_t)nx, (uint8_t)(nx >> 8)};
@@ -71,18 +72,18 @@ struct Pmm {
 };
 
 // the walk, as the header of pmm_date.sv gives it
-int model(std::vector<uint8_t> &b, uint64_t t) {
+int model(std::vector<uint8_t> &b, uint64_t t, size_t sector) {
 	int n = 0;
-	for (int s = 0; s < 8; s++) {
-		const uint8_t *sec = &b[s * SECTOR];
+	for (size_t s = 0; s < SIZE / sector; s++) {
+		const uint8_t *sec = &b[s * sector];
 		if (memcmp(sec + 6, "PMMCAT", 6)) continue;
 		size_t p = 0x20;
 		for (;;) {
 			uint8_t tag = sec[p];
 			unsigned number = sec[p + 2] | sec[p + 3] << 8, len = sec[p + 8] | sec[p + 9] << 8, next = sec[p + 10] | sec[p + 11] << 8;
-			bool date = tag == 0xF4 && sec[p + 1] == 212 && number <= 1 && len == 8 && p <= SECTOR - 20;
-			if (date) { memcpy(&b[s * SECTOR + p + 12], &t, 8); n++; }
-			if ((!date && tag == 0xFF) || next <= p || next > SECTOR - 12) break;
+			bool date = tag == 0xF4 && sec[p + 1] == 212 && number <= 1 && len == 8 && p <= sector - 20;
+			if (date) { memcpy(&b[s * sector + p + 12], &t, 8); n++; }
+			if ((!date && tag == 0xFF) || next <= p || next > sector - 12) break;
 			p = next;
 		}
 	}
@@ -100,7 +101,7 @@ struct Bench {
 	int busy_pct = 30;
 
 	explicit Bench(uint32_t seed) : rng(seed) {
-		t->clk = 0; t->reset = 1; t->start = 0; t->date = 0; t->ld_busy = 1; t->ld_valid = 0; t->ld_data = 0;
+		t->clk = 0; t->reset = 1; t->start = 0; t->nem4 = 0; t->date = 0; t->ld_busy = 1; t->ld_valid = 0; t->ld_data = 0;
 		for (int i = 0; i < 4; i++) tick();
 		t->reset = 0;
 		tick();
@@ -142,12 +143,14 @@ struct Bench {
 	}
 
 	// one walk over img on the given date; returns the records written
-	int walk(const std::vector<uint8_t> &img, int y, int m, int d, const char *what) {
+	int walk(const std::vector<uint8_t> &img, int y, int m, int d, const char *what, bool nem4 = false) {
 		mem = img;
 		writes = reads = 0;
 		written.clear();
 		t->date = (uint32_t)y << 16 | m << 8 | d;
+		t->nem4 = nem4;
 		t->start = 1; tick(); t->start = 0;
+		t->nem4 = !nem4;  // the walk keeps the profile sampled at start
 		uint64_t t0 = clocks;
 		while (t->busy && clocks < t0 + 12000000) tick();
 		CHECK(!t->busy, "%s: the walk does not end", what);
@@ -155,7 +158,7 @@ struct Bench {
 		CHECK(answers.empty() && !t->ld_rd && !t->ld_we, "%s: a command after the walk", what);
 
 		std::vector<uint8_t> want = img;
-		int n = model(want, ttime(y, m, d));
+		int n = model(want, ttime(y, m, d), nem4 ? 2 * SECTOR : SECTOR);
 		CHECK_EQ(t->patched, n, what);
 		CHECK_EQ(writes, 8 * n, what);
 		CHECK(mem == want, "%s: the image after the walk is not the model's", what);
@@ -187,6 +190,27 @@ int main(int argc, char **argv) {
 	for (int s : {1, 2, 3, 4, 5, 7}) first.spare(s);
 	first.record(0, 212, 3, {105, 0});
 	CHECK_EQ(b.walk(first.b, 2026, 11, 26, "before the first start"), 0, "before the first start");
+
+	// A link can cross the 8 KiB midpoint on NEM-4. The same bytes on the
+	// QD describe a different chain, with a real catalogue at the midpoint.
+	CHECK_EQ(b.walk(erased.b, 2026, 12, 13, "NEM-4 erased", true), 0, "NEM-4 erased");
+	CHECK_EQ(b.reads, 8, "NEM-4 has four sectors");
+	{
+		Pmm p;
+		p.catalogue(1);
+		p.record(1, 212, 0, t8a);
+		p.sector = 2 * SECTOR;
+		for (int s = 0; s < 4; s++) {
+			p.catalogue(s);
+			const int offset[] = {0x2101, 0x3FED, 0x1FF0, 0x3FEC};
+			p.record(s, 10, 0, {1}, 0xF4, offset[s]);
+			p.end[s] = offset[s];
+			p.record(s, 212, s % 2, s % 2 ? t8b : t8a);
+		}
+		// One record overruns its sector by a byte. The last fits exactly.
+		CHECK_EQ(b.walk(p.b, 2024, 2, 29, "NEM-4 links", true), 3, "NEM-4 links");
+		CHECK_EQ(b.walk(p.b, 2024, 2, 29, "QD links"), 1, "QD links");
+	}
 
 	// as the firmware leaves it: records of other groups of every length up
 	// to 40 (so the date records fall at every offset in a beat), replaced
@@ -255,7 +279,9 @@ int main(int argc, char **argv) {
 		}
 		b.busy_pct = b.rng.range(0, 90);
 		int y = b.rng.range(2000, 2099), m = b.rng.range(1, 12);
-		b.walk(p.b, y, m, b.rng.range(1, month_days(y, m)), "random bytes");
+		int d = b.rng.range(1, month_days(y, m));
+		b.walk(p.b, y, m, d, "QD random bytes");
+		b.walk(p.b, y, m, d, "NEM-4 random bytes", true);
 	}
 	printf("pmm_date: %llu clocks\n", (unsigned long long)b.clocks);
 	return sim::finish("pmm_date");
