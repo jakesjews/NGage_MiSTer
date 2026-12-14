@@ -8,9 +8,9 @@ machine="ngage-qd,flash0=$flash0,flash1=$flash1,probe-log=$out/probe.log,upp-log
 # What the phone writes, in the core's own files: the C: drive (CS1's upper
 # 4 MiB; boot0.vhd on the MiSTer) and PMM (the top 64 KiB of CS0; boot2.vhd).
 # Each is loaded over the image at the start and written back on exit after
-# a flash write to it. A missing file starts as the release's: an erased C:
-# and the PMM of a phone before its first start, with which the firmware
-# formats C: itself. "none" leaves the image's own bytes and saves nothing.
+# a flash write to it. Missing files come from the release pair. Its C:
+# has only the FixQD recognizer. The matching PMM keeps C: at boot.
+# "none" leaves the image's own bytes and saves nothing.
 cdrive=${NGAGE_C:-$out/c.vhd}
 pmm=${NGAGE_PMM:-$out/pmm.vhd}
 if [[ "$cdrive" != none ]]; then

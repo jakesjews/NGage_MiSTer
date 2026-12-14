@@ -18,7 +18,7 @@
 #   NGAGE_PMM     PMM, 64 KiB, the core's boot2.vhd (default $NGAGE_OUT/pmm.vhd,
 #                 made from releases/boot2.vhd when missing): the same for the
 #                 top of CS0. With the two defaults the first run is a phone's
-#                 first start: the firmware formats C: and asks for the time
+#                 first start. It sets up C: and asks for the time and date.
 #   NGAGE_MMC     game-card image (raw); CID/CSD from <image>.cid / <image>.csd
 #   NGAGE_MMC_SAVE file for the card as the phone leaves it (written at exit when
 #                 the phone wrote to the card; the image itself is never changed)

@@ -13282,34 +13282,22 @@ as in `tools/phonebench/report.py`. The median change in calls per
 second was −3.11%.
 The eight game loops from Super Monkey Ball, Sega Rally and Asphalt
 had a median change of −6.94%. The largest drop was `sega-fill`
-at −16.69%. There is no QDBench measurement from the phone.
+at −16.69%. The later measurements below include a physical QD.
 
 ### Games and saves
 
-I replayed a minute of the same inputs per game on the December 8
-release and seed 6. I sampled three two-line bands of the display
-every 4 ms. The rate counts changes in the busiest band each second.
-Gaps of at least 100 ms are counted in the busiest band over the
-minute. Partial redraws count, so internal frame rates can differ.
-I ran Asphalt twice on the release.
+I withdrew the update rates and pause counts from the one-minute
+replays. The capture read only one of three scaler buffers. That
+buffer changed about 20 times per second while all three together
+delivered about 60 frames per second. Polling a single buffer can
+miss complete frames and count partial writes. The app benchmarks
+use their own timers and are independent of this capture.
 
-| Game | Dec 8 changes/s | Seed 6 changes/s | Dec 8 gaps | Seed 6 gaps |
-|---|---:|---:|---:|---:|
-| Tony Hawk’s Pro Skater | 20.40 | 20.47 | 8 | 8 |
-| Sonic N | 19.77 | 19.38 | 26 | 32 |
-| Asphalt Urban GT | 16.45, 16.58 | 16.75 | 32, 15 | 17 |
-| Sega Rally | 13.45 | 13.48 | 173 | 163 |
-
-Tony Hawk reached Free Skate in the Warehouse on both builds. Sonic N
-showed slightly fewer updates on seed 6. Its timer advanced 59.98 s
-against 60.02 s on the release. In the Miami race in Asphalt, the
-corresponding figures were 59.95 s against 59.90 and 59.95 s.
-
-Sega Rally’s Oval time trial used the Peugeot 206 with automatic
-transmission. The race clock advanced 76.70 s on both builds. The
-car spent much of the run near the edge of the course. The drop in
-`sega-fill` throughput did not show up in that scene. These replays
-compare the two MiSTer builds. I have no matching phone replays.
+Both builds reached Free Skate in Tony Hawk’s Warehouse. Sonic N’s
+timer advanced 59.98 s on seed 6 against 60.02 s on the release. In
+Asphalt’s Miami race, the figures were 59.95 s against 59.90 and
+59.95 s. Sega Rally’s Oval clock advanced 76.70 s on both builds.
+These clocks cannot establish how smoothly the games played.
 
 I also booted the original N-Gage firmware, opened the phone's menu
 and returned to the home screen. I tested C: and PMM on both models
@@ -13319,3 +13307,78 @@ closed. All eight files matched byte for byte. The shared save
 controller keeps changes that arrive on the last clock of write-back
 and acknowledges a manual save after it finishes.
 The automatic save intervals and OSD are unchanged.
+
+## 2026-12-13 — The clean QD and the pause during play
+
+### Phone comparison
+
+These results supersede the earlier phone baseline for seed 6.
+I used a freshly reset QD with FixQD 0.666 on a 1 GB MMC, and the same
+three Symbian apps on MiSTer with RH-29 4.10, 104 MHz, 32 KiB per
+cache and Flash Fast. The MiSTer used a small card for each app.
+The table compares the core on its standard test cards to the phone.
+I also ran the MiSTer tests with FixQD on each card. The two devices
+had different card contents and phone databases.
+
+| Workload | Seed 6 at least as fast as the QD | Median throughput vs QD |
+|---|---:|---:|
+| SPMark04 | 8/9 | +23.11% |
+| QDBench | 9/15 | +1.57% |
+| Game loops within QDBench | 4/8 | −2.93% |
+| QDProbe v2 | 320/324 | +96.71% |
+| CPU loops within QDProbe | 54/55 | +101.45% |
+
+SPMark04 3D Game measured 7.92 fps on the QD, 9.75 on seed 6 and
+9.76 with FixQD on seed 6. The core was faster on all six graphics
+tests. Contacts ran 7.07% slower. QDBench checked every result twice.
+Both Super Monkey Ball loops, Sega Rally's span loop and Asphalt's
+double lookup ran 6.8–10.6% slower on the core. FixQD left all eight
+game loop timings unchanged. These are parts of a frame. They cannot
+establish the frame rate of a whole game.
+
+### Why the QD pauses
+
+The game detection engine in `GD1ENG.DLL` walks `E:\System\Apps`
+looking for `.app` and `.exe` files. To separate that scan from the
+game's own loading I used Tony Hawk’s Pro Skater in Warehouse Free
+Skate with 7,895 empty files alongside the game. The folder layout
+matched a populated card. Each run used the same 320 inputs over
+400 seconds on seed 6. The card was in RAM on the MiSTer.
+
+I sampled 13 two-line bands of each completed picture, following all
+three scaler buffers at about 60 Hz. I counted a pause when all
+13 bands stayed unchanged for at least 150 ms. Rates count changes
+at the center of the screen. A read sample can include several card
+accesses.
+
+| QD 4.10 | Card read samples | Changes/s during stock scan | Pauses ≥150 ms | Longest gap |
+|---|---:|---:|---:|---:|
+| Stock | 841 | 6.40 | 52 | 665.9 ms |
+| FixQD on MMC | 0 | 21.16 | 0 | 68.5 ms |
+| FixQD on C: | 0 | 20.73 | 0 | 84.2 ms |
+
+The unmodified QD read the card from 217.44 to 242.91 seconds into
+the replay. Of 841 read samples, 837 ended in directory clusters.
+Center updates fell from 22.18/s to 6.40/s and recovered to 22.10/s.
+The scan overlapped 51 of the 52 long pauses.
+
+For the last row I booted with the [new startup files](BUILDING.md#startup-files)
+and no card, accepted the time and date, and read both saves back.
+The active C: directory still pointed to the original 2,728-byte
+`FixQD.mdl`. PMM group 212, record 3 was 100. After a cold restart
+I used the same unmodified card image as in the first row. No change
+to the RBF, firmware or game was needed.
+
+FixQD by zg runs at boot from `C:\System\Recogs`. It makes the
+game detection engine treat the user as inactive so it skips the
+scan. This behavior is separate from the screen saver. A seven-minute
+control kept resetting the idle timer every two seconds while doing
+work in RAM. On stock 4.10 it completed no work for 187.5 ms
+during a directory scan. With FixQD on the card, there were no empty ticks or
+directory reads during the workload.
+
+I checked the mechanism in the reference model without a card.
+On the first and second boots with FixQD on C:, both game detection
+callbacks pointed to the inactive routine. With a stock drive, the
+active and inactive callbacks differed. I used the model only for
+this check. All rates in the table come from MiSTer.

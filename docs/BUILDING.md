@@ -35,7 +35,8 @@ repository.
   (`tools/nos_scramble.py`, `model/hw/ngage_scramble.h`; the core's copy in
   `rtl/mem/ddram_flash.sv` is checked against the header by the `ddrflash`
   bench).
-- `make pmm-check`: `releases/boot2.vhd` is the image `tools/mkpmm.py` writes.
+- `make pmm-check` compares both startup images in `releases/` and the
+  contents of the web download with the generator and FixQD source.
 
 `make help` lists the single benches.
 
@@ -103,9 +104,8 @@ screenshot of it. Every build without the macro is the plain core.
   for a disassembler.
 - Use the reference pair for bring-up. `mkimage.py` requires `--force` to
   try language packs other than `RH2941.021`.
-- `tools/mkpmm.py OUT` writes the PMM of a phone before its first start
-  (`releases/boot2.vhd`); its header says what is in it and why.
-  `--list FILE` prints the records of a PMM image.
+- `tools/mkphone.py DIR` makes the [startup files](#startup-files).
+  `tools/mkpmm.py --list FILE` prints the records of a PMM image.
 - `make -C sim coreboot` boots the firmware on the whole core in Verilator.
   It runs for hours.
 - `model/build.sh` builds the reference model: QEMU 11.1.2 with the `ngage-qd`
@@ -122,6 +122,33 @@ screenshot of it. Every build without the macro is the plain core.
   archive of it (this needs mtools, and unar for archives). Its header has
   the rest. The [game card page](#the-game-card-page) makes the same cards
   in a browser, and cards with several games.
+
+## Startup files
+
+For a new QD, run `python3 -I tools/mkphone.py build/new-qd`. This writes
+`boot0.vhd` and `boot2.vhd` as a pair. The tool refuses to replace either
+file. To start without FixQD, use `--stock` in a separate directory. This
+reproduces the erased C: and format-on-first-start PMM of the December 8
+release. For the original N-Gage, run
+`python3 -I tools/mkphone.py --stock build/new-403`. The 4.03 launcher
+expects these files as `403/c.vhd` and `403/pmm.vhd`, respectively.
+FixQD 0.666 uses offsets specific to the QD.
+
+The new 4 MiB C: is a minimal Symbian 6.1 LFFS volume containing only
+`C:\System\Recogs\FixQD.mdl`. The firmware creates its own system files.
+The recognizer [FixQD by zg](../tools/fixqd/) changes the QD's game
+detection callbacks in RAM each boot. The firmware images and game
+cards stay byte-for-byte the same.
+
+On the QD, startup reason 100 in PMM group 212, record 3 keeps this
+preformatted volume. Reason 105 requests a format even if C: already
+mounts. Mixing the old factory PMM with the new C: erases the module.
+The other factory records are unchanged.
+
+`python3 -I tools/mkphone.py --zip build/NGage-QD.zip` packages both images
+and FixQD's source and license for the website. The checked-in download
+lives under `web/` because that directory is deployed on its own. After a
+change regenerate both release images and the ZIP, then run `make pmm-check`.
 
 ## On the MiSTer
 
@@ -155,22 +182,19 @@ starts once both images are in and their sizes agree.
 </mistergamedescription>
 ```
 
-- **Keeping a C: from an earlier release** (up to `NGage_20261120`): mount it
-  with an erased PMM, `tools/mkpmm.py --erased boot2.vhd`, and not with
-  `releases/boot2.vhd`, whose first start formats C:. The firmware fills the
-  erased PMM in and asks for the time and date once more.
 - Other firmware versions: the launchers in [docs/launchers](launchers) load
   a version's four files from a folder of its own (`games/NGage/410/`,
   `403/` and so on, as `boot0.rom`, `boot1.rom`, `c.vhd` and `pmm.vhd`). The
   original N-Gage's 4.03 is an 8 MiB `boot0.rom` and a 16 MiB `boot1.rom`
   (CS1 followed by CS2); the core picks the phone from the two sizes.
-  [FIRMWARE-PROFILES.md](FIRMWARE-PROFILES.md) has the state of that work:
-  4.03 has not been run through on a MiSTer.
+  [FIRMWARE-PROFILES.md](FIRMWARE-PROFILES.md) describes the initial
+  bring-up. The [progress log](PROGRESS-LOG.md) covers later MiSTer runs.
 
 ## The firmware unpacker page
 
 [web/](../web) is the page the README links to
-(<https://ngage-mister.vercel.app/>): static files, no build step.
+(<https://ngage-mister.vercel.app/>). Run `npm ci` and `npm run build` in
+`web/` to assemble both pages and the QD startup download in `web/public/`.
 `web/unpack.js` takes `N-GageQD RH-29.zip` (the archive of the phone's data
 packages, read in pieces: the package for 4.10 is picked out of it), that
 package by itself (a Microsoft cabinet that holds an InstallShield cabinet),

@@ -6,10 +6,10 @@ start: the image the core mounts as boot2.vhd.
 PMM is the top 64 KiB of the CS0 flash (0xFF0000-0xFFFFFF), eight 8 KiB
 sectors, kept by the cellular software (NOS). One record in it decides the
 first start: group 212, record 3, the "AUX startup reason" (2 bytes). EStart
-asks for it through HelperDrv ("auxstart") when the C: drive does not mount,
-and formats C: only on 105. NOS answers 100 when the record is missing, C:
-then stays erased and the phone stops at the Nokia logo. With the record at
-105 the firmware formats C: and writes the record again as 100 itself.
+asks for it through HelperDrv ("auxstart") at every boot. The release
+uses 100 to keep the preformatted C: from mkphone.py. A blank flash needs
+105 once to format it, after which the firmware writes 100 itself. Without
+that first format a blank flash leaves the phone at the Nokia logo.
 
 So the image holds the sector marks NOS writes to an erased PMM, that
 record, and the two records of group 50; NOS adds its other records, with
@@ -44,19 +44,21 @@ core (2026-11-26); it is not from Nokia documentation:
                       a record is written again the old one's first byte is
                       programmed down to A4.
 
-  mkpmm.py OUT            write the image (65536 bytes)
+  mkpmm.py OUT            write the PMM for a formatted C: (65536 bytes)
   mkpmm.py --erased OUT   write an erased PMM, for a C: that is to be kept
   mkpmm.py --check FILE   FILE is exactly the image this tool writes
   mkpmm.py --list FILE    the records in use in a PMM image
 """
 import struct
 import sys
+from pathlib import Path
 
 USAGE = "mkpmm.py [--erased] OUT | mkpmm.py --check FILE | mkpmm.py --list FILE"
 SECTOR = 0x2000
 SECTORS = 8
 RECORDS_AT = 0x20
-AUX_GROUP, AUX_RECORD, AUX_FORMAT = 212, 3, 105
+AUX_GROUP, AUX_RECORD = 212, 3
+AUX_NORMAL, AUX_FORMAT = 100, 105
 # NOS's own defaults for group 50, as it writes them (RH-29 4.10, 0x516F6A9C)
 NET_GROUP, NET_DEFAULTS = 50, (bytes.fromhex("00020000"), bytes.fromhex("04000000"))
 
@@ -75,13 +77,14 @@ def record(at, group, number, data):
             + struct.pack("<HH", len(data), at + 12 + len(data)) + data)
 
 
-def image():
+def image(*, format_c=False):
     img = bytearray(b"\xFF" * (SECTOR * SECTORS))
     for s in range(SECTORS):
         head = catalogue(0) if s == 0 else catalogue(0x00020000) if s == 6 else free_sector()
         img[s * SECTOR:s * SECTOR + len(head)] = head
     at = RECORDS_AT
-    for group, number, data in [(AUX_GROUP, AUX_RECORD, struct.pack("<H", AUX_FORMAT))] + [
+    reason = AUX_FORMAT if format_c else AUX_NORMAL
+    for group, number, data in [(AUX_GROUP, AUX_RECORD, struct.pack("<H", reason))] + [
             (NET_GROUP, n, d) for n, d in enumerate(NET_DEFAULTS)]:
         rec = record(at, group, number, data)
         img[at:at + len(rec)] = rec
@@ -108,15 +111,15 @@ def records(img):
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--list":
-        img = open(sys.argv[2], "rb").read()
+        img = Path(sys.argv[2]).read_bytes()
         if len(img) != SECTOR * SECTORS:
-            sys.exit("mkpmm: a PMM image is %d bytes" % (SECTOR * SECTORS))
+            sys.exit(f"mkpmm: a PMM image is {SECTOR * SECTORS} bytes")
         for s, at, group, number, data in sorted(records(img), key=lambda r: (r[2], r[3], r[0], r[1])):
-            print("group %3d record %3d  %2d bytes at 0x%04X  %s" % (group, number, len(data), s + at, data.hex()))
+            print(f"group {group:3d} record {number:3d}  {len(data):2d} bytes at 0x{s + at:04X}  {data.hex()}")
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
-        if open(sys.argv[2], "rb").read() != image():
-            sys.exit("mkpmm: %s is not the image this tool writes" % sys.argv[2])
+        if Path(sys.argv[2]).read_bytes() != image():
+            sys.exit(f"mkpmm: {sys.argv[2]} is not the image this tool writes")
         return
     erased = len(sys.argv) == 3 and sys.argv[1] == "--erased"
     if len(sys.argv) != 2 + erased or sys.argv[-1].startswith("-"):

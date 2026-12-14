@@ -5,7 +5,7 @@
 // vendor/. `npm run build` runs it; Vercel does so at every deployment.
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 
-const site = ['index.html', 'cards.html', 'style.css', 'favicon.svg', 'app.js', 'unpack.js', 'card.js', 'cards.js'];
+const site = ['index.html', 'cards.html', 'style.css', 'favicon.svg', 'app.js', 'unpack.js', 'card.js', 'cards.js', 'NGage-QD.zip'];
 const sevenZip = ['7zz.umd.js', '7zz.wasm', 'License.txt', 'unRarLicense.txt'];
 
 rmSync('public', { recursive: true, force: true });

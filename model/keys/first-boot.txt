@@ -1,6 +1,6 @@
 # A phone's first start (the model's default: releases/boot0.vhd and
-# boot2.vhd): after the format Startup.app asks for the time, then the date,
-# from about 40 guest seconds on. Accept both with the left soft key (OK).
+# boot2.vhd). Startup.app asks for the time, then the date. Accept both
+# with the left soft key (OK).
 45 down lsk
 45.2 up lsk
 50 down lsk

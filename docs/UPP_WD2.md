@@ -297,11 +297,15 @@ which makes Starter take the (0, 210) list. Holding Call + * + 3 at power-on
 (`model/keys/format-c.txt`) makes EStart erase and format C: as LFFS; the
 same happens without keys when HelperDrv request 1 ("auxstart",
 `0x5037F1C8`) answers 105. HelperDrv answers 100 itself unless variant flag
-bit 0 is set; then it asks NOS service 3 (request 12). The NOS stand-in sets
-the flags to 3 and answers 105, so a blank C: formats itself at the first
-boot (the query is only made when C: does not mount). With 0, C: stayed a
-RAM drive, Starter took the (0, 210) list, found no backup server and the
-kernel faulted in Starter's cleanup (`RArrayBase::Count` on NULL).
+bit 0 is set. With that flag it asks NOS service 3 (request 12).
+The old NOS stand-in returned 105 on a blank drive.
+
+With Nokia NOS, PMM group 212, record 3 selects the startup reason.
+EStart checks it even if C: mounts. A value of 105 erases the volume.
+The [QD startup files](BUILDING.md#startup-files) overlay the blank
+area with an LFFS volume containing FixQD and set the reason to 100.
+The `--stock` pair starts blank and requests 105 once. The firmware
+writes 100 after formatting.
 
 ## Trace window (0x0DE00000) — `ngage_sti.c`
 

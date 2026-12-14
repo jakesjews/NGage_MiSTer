@@ -56,12 +56,21 @@
 	<noscript><p class="status is-error">This page unpacks the file with JavaScript, which is switched off in this browser.</p></noscript>
 
 	<section class="notes">
-		<h2>Where the files go</h2>
+		<h2>Set up the N-Gage QD</h2>
 		<ol>
-			<li>Save <span class="file">boot0.rom</span> and <span class="file">boot1.rom</span>.</li>
-			<li>Copy both into <span class="file">games/NGage/</span> on the MiSTer's SD card, next to <span class="file">boot0.vhd</span> and <span class="file">boot2.vhd</span>.</li>
-			<li>Start NGage from the Console menu.</li>
+			<li>Save <span class="file">boot0.rom</span> and <span class="file">boot1.rom</span> above.</li>
+			<li>For a new QD, <a href="NGage-QD.zip" download>download the startup files</a>
+				and unzip <span class="file">boot0.vhd</span> and <span class="file">boot2.vhd</span> together.
+				<b>Replacing these two files resets the phone and its saves.</b></li>
+			<li>Copy the files into <span class="file">games/NGage/</span> on the MiSTer's SD card
+				and start NGage from the Console menu.</li>
 		</ol>
+		<p>
+			The startup files include FixQD by zg. It runs when the QD starts
+			and stops the background scan that can slow games down on large cards.
+			You only need to install it once on the QD. Leave your game cards as they are.
+			The ZIP includes the source and license.
+		</p>
 		<p>
 			Games go in the same folder as card images, which the
 			<a href="cards.html">game card maker</a> makes. The

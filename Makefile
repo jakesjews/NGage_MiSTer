@@ -19,7 +19,7 @@ help:
 	@echo "make cpu-gen-check  Check that rtl/cpu/arm925t_gen.v matches its sources"
 	@echo "make -C sim/cpu     CPU tests (see sim/cpu/Makefile)"
 	@echo "make scramble-check Check the flash scrambler's tables (tools/nos_scramble.py, model/hw/ngage_scramble.h)"
-	@echo "make pmm-check      Check that releases/boot2.vhd is the PMM image tools/mkpmm.py writes"
+	@echo "make pmm-check      Check both factory images against tools/mkphone.py"
 
 # The CPU from its sources (rtl/cpu/arm925t_gen.v, which the shell lints, is
 # the sv2v output and is excluded from style checks): the same files
@@ -61,4 +61,5 @@ scramble-check:
 	python3 -I tools/nos_scramble.py --check-c model/hw/ngage_scramble.h
 
 pmm-check:
-	python3 -I tools/mkpmm.py --check releases/boot2.vhd
+	python3 -I tools/mkphone.py --check releases
+	python3 -I tools/mkphone.py --check --zip web/NGage-QD.zip
