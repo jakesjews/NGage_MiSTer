@@ -39,7 +39,8 @@
 //   other offsets: storage (the generic store in upp_periph).
 // Interrupt levels from the status, as in the model (bound by name in epbus
 // 0x503F6180-0x503F62E8): MMCDataIdle 21 = !data busy, MMCDataRdy 22 = data
-// busy, MMCCmdIdle 23 = !command busy, MMCCmdRdy 24 = response available.
+// busy, MMCCmdIdle 23 = command complete (see R2 below), MMCCmdRdy 24 =
+// response available.
 //
 // Where the model is instant this is real time. Command busy lasts until the
 // response and NRC (8 clocks) after it, or the busy signal on DAT0 after it
@@ -605,7 +606,13 @@ module upp_mmc #(
 		end
 	end
 
-	assign irq = {status[B_RESP], !status[B_CMD_BUSY], status[B_DATA_BUSY], !status[B_DATA_BUSY]};
+	// EPBUS reads three R2 words on CmdRdy, then the last on CmdIdle
+	// (4.03 0x503F49B0, QD 4.10 0x503F51CC). If both are pending when
+	// the CPU services the first word, source 23 wins and 4.03 rejects
+	// the card. Order the interrupts without stretching the wire transfer
+	// or blocking clients that poll the busy bit before reading the FIFO.
+	wire r2_prefix = status[B_RESP] && resp_long && !status[B_RESP_CRC] && resp_pos < 3'd3;
+	assign irq = {status[B_RESP], !status[B_CMD_BUSY] && !r2_prefix, status[B_DATA_BUSY], !status[B_DATA_BUSY]};
 
 
 endmodule

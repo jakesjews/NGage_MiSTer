@@ -142,6 +142,16 @@ levels from the status bits. The card model does MMC 3.x identification
 CID/CSD come from `<image>.cid`/`.csd` sidecars (16 bytes binary, or hex);
 without them it uses a generic CID and a CSD sized to the image.
 
+For a long reply (R2, the CID or CSD), EPBUS reads three words on
+MMCCmdRdy and the fourth on MMCCmdIdle. The loop starts at 0x503F49B0
+in 4.03, 0x503F51CC in QD 4.10 and 0x503F550C in QD 4.60. If the CPU
+services the first word after the transfer ends, source 23 can win over
+24 and 4.03 rejects a valid card before reading sector zero. See the
+[ngage-v5 trace](https://github.com/asturur/test_template_1/blob/70b8ef3ea2855699bbadbebbaabac3c796504cef/docs/mmc-r2-order.md).
+The RTL holds off just the idle interrupt while more than one valid R2
+word remains. Bit 3 still reports wire activity for polling. A missing
+reply or a CRC error can signal idle without any FIFO reads.
+
 ## LCD bus interface (0x0C121200) — `ngage_lcd.c`
 
 | Offset | Name / guess | Behaviour | Evidence | Conf. |
