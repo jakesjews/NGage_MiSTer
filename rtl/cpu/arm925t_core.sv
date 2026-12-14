@@ -1475,7 +1475,7 @@ output logic o_instr_walk_ok     // WALK_GATE: the I-TLB may walk for the fetch
         .i_rd_index_2(rf_tag[2]),.i_rd_index_3(rf_tag[3]),
         .i_mem_load_ff(wb_pair),.i_wr_index(wb_tag0),.i_wr_data(wb_data0),
         .i_flags(wb_flags),.i_wr_index_1(wb_tag1),.i_wr_data_1(wb_data1),
-        .i_wr_tag_2({i_dc_returning,i_dc_lock_tag}),.i_wr_data_2(i_dc_reg_dat),
+        .i_wr_index_2(i_dc_reg_idx[39:0]),.i_wr_data_2(i_dc_reg_dat),
         .i_irq(wb_irq),.i_fiq(wb_fiq),.i_instr_abt(wb_pabt),
         .i_data_abt({1'b0,wb_dabt}),.i_swi(wb_swi),.i_und(wb_und),
         .i_pc_plus_8_buf_ff(o_dbg_wb_pc),.i_copro_reg_en(copro_reg_en),

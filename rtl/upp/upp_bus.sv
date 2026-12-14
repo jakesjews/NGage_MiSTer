@@ -541,10 +541,6 @@ module upp_bus #(
 		if (state == S_IDLE && fl_lfree) begin
 			fl_chip       <= wb_adr[26:25];
 			fl_addr       <= wb_adr[FL_AW:2];
-			// The original phone uses the top half of the CS0 NOR map.
-			// Capture that bit once for scalar and line reads so the
-			// model select stays out of the sector RAM address path.
-			if (nem4 && wb_adr[26:25] == 2'd0) fl_addr[CS0_AW] <= 1'b1;
 			fl_data       <= wb_dat_i;
 			fl_hi         <= !fl_halves[0];
 			fl_both       <= &fl_halves;

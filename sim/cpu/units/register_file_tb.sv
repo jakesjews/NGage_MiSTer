@@ -5,7 +5,6 @@ module register_file_tb;
     bit clk, rst, wen;
     logic [5:0] wa,wb,wc,prev;
     logic [39:0] wm;
-    logic [6:0] tag_c;
     logic [31:0] a,b,c;
     logic [5:0] rd[0:3];
     logic [3:0][5:0] row;
@@ -23,7 +22,7 @@ module register_file_tb;
     end
     arm925t_register_file dut (
         .i_clk(clk),.i_reset(rst),.i_wen(wen),
-        .i_wr_tag_c(tag_c),.i_wr_index_a(wa),.i_wr_index_b(wb),
+        .i_wr_addr_c(wm),.i_wr_index_a(wa),.i_wr_index_b(wb),
         .i_wr_data_a(a),.i_wr_data_b(b),.i_wr_data_c(c),
         .i_rd_row(row),.i_rd_addr_a(tag[0]),.i_rd_addr_b(tag[1]),.i_rd_addr_c(tag[2]),.i_rd_addr_d(tag[3]),
         .o_rd_data_a(q[0]),.o_rd_data_b(q[1]),.o_rd_data_c(q[2]),.o_rd_data_d(q[3]));
@@ -35,9 +34,7 @@ module register_file_tb;
             wa=i%5==0 ? prev : 6'($urandom%64);
             wb=i%4==0 ? wa : 6'($urandom%64);
             wc=(i%3==0 && wb<40) ? wb : 6'($urandom%40);
-            tag_c={i%3!=1,wc};
-            if(i%31==5)tag_c={1'b1,6'(40+i%24)};
-            wm=tag_c[6] ? 40'd1<<tag_c[5:0] : 40'd0;
+            wm=i%3==1 ? 0 : (40'd1<<wc);
             a=$urandom;b=$urandom;c=$urandom;
             if(i%5!=2)begin
                 rd[0]=i%2==0 && wa<40 ? wa : 6'($urandom%40);

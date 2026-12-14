@@ -1112,16 +1112,16 @@ module arm925t_cache_tag_ram (
 				(* dont_retime *) reg [(LINES / 16) - 1:0] dirty_initialized;
 				reg dirty_held;
 				reg saved_dirty;
+				wire dirty_walk = tag_ram_clean || line_clear;
 				wire pend_here = pend_en && pend_sel[w];
 				wire walk_here = rd_way == sv2v_cast_4BDF2_signed(w);
 				wire pend_initialized = dirty_initialized[pend_addr[SET_W - 1:4]];
 				wire walk_initialized = dirty_initialized[rd_flat_ff[SET_W - 1:4]];
 				wire writing_back = state_ff == 13'b0000000100000;
-				(* keep *) wire walk_ack = line_clear || (writing_back && !(o_wb_stb_ff ? beat_inc_ok : beat_cur_ok));
-				(* keep *) wire walk_wait = line_clear || (writing_back && !beat_cur_ok);
-				wire dirty_walk = (i_wb_ack ? walk_ack : walk_wait);
-				(* keep *) wire write_ack = (walk_ack ? walk_here : pend_here);
-				(* keep *) wire write_wait = (walk_wait ? walk_here : pend_here);
+				wire clear_ack = writing_back && !(o_wb_stb_ff ? beat_inc_ok : beat_cur_ok);
+				wire clear_wait = writing_back && !beat_cur_ok;
+				(* keep *) wire write_ack = (line_clear || clear_ack ? walk_here : pend_here);
+				(* keep *) wire write_wait = (line_clear || clear_wait ? walk_here : pend_here);
 				wire dirty_write_here = (i_wb_ack ? write_ack : write_wait);
 				always @(posedge i_clk)
 					if (!i_reset)
@@ -2981,7 +2981,7 @@ module arm925t_core (
 		.i_flags(wb_flags),
 		.i_wr_index_1(wb_tag1),
 		.i_wr_data_1(wb_data1),
-		.i_wr_tag_2({i_dc_returning, i_dc_lock_tag}),
+		.i_wr_index_2(i_dc_reg_idx[39:0]),
 		.i_wr_data_2(i_dc_reg_dat),
 		.i_irq(wb_irq),
 		.i_fiq(wb_fiq),
@@ -7848,7 +7848,7 @@ module arm925t_execute (
 		begin : sv2v_autoblock_8
 			reg signed [31:0] src;
 			for (src = 0; src < 4; src = src + 1)
-				late_value[src * 32+:32] = (((((({32 {a[0 + ((src * 7) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 7)]}} & i_w_result)) | ({32 {a[0 + ((src * 7) + 6)]}} & i_w_word)) | ({32 {a[0 + ((src * 7) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 7) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 7) + 3)]}} & i_mw_value[32+:32])) | ({32 {(src == 0) && a[0 + ((src * 7) + 5)]}} & block_base);
+				late_value[src * 32+:32] = (((((({32 {a[0 + ((src * 7) + 4)]}} & late_own[src * 32+:32]) | ({32 {a[0 + (src * 7)]}} & i_w_result)) | ({32 {a[0 + ((src * 7) + 6)]}} & i_w_word)) | ({32 {a[0 + ((src * 7) + 1)]}} & i_mw_value[96+:32])) | ({32 {a[0 + ((src * 7) + 2)]}} & i_mw_value[0+:32])) | ({32 {a[0 + ((src * 7) + 3)]}} & i_mw_value[32+:32])) | ({32 {a[0 + ((src * 7) + 5)]}} & block_base);
 		end
 	end
 	always @(*) begin
@@ -11672,7 +11672,7 @@ module arm925t_register_file (
 	i_clk,
 	i_reset,
 	i_wen,
-	i_wr_tag_c,
+	i_wr_addr_c,
 	i_wr_index_a,
 	i_wr_index_b,
 	i_wr_data_a,
@@ -11692,7 +11692,7 @@ module arm925t_register_file (
 	input wire i_clk;
 	input wire i_reset;
 	input wire i_wen;
-	input wire [6:0] i_wr_tag_c;
+	input wire [39:0] i_wr_addr_c;
 	input wire [5:0] i_wr_index_a;
 	input wire [5:0] i_wr_index_b;
 	input wire [31:0] i_wr_data_a;
@@ -11779,7 +11779,18 @@ module arm925t_register_file (
 						end
 				end
 			end
-			wire fill_write = i_wr_tag_c[6] && (i_wr_tag_c[5:0] < 6'd40);
+			function automatic [5:0] onehot_index;
+				input reg [39:0] m;
+				begin
+					onehot_index = 6'd0;
+					begin : sv2v_autoblock_4
+						reg signed [31:0] r;
+						for (r = 0; r < 40; r = r + 1)
+							if (m[r])
+								onehot_index = onehot_index | sv2v_cast_6_signed(r);
+					end
+				end
+			endfunction
 			always @(posedge i_clk)
 				if (i_reset) begin
 					latest <= 1'sb1;
@@ -11799,11 +11810,11 @@ module arm925t_register_file (
 					held_data_c <= i_wr_data_c;
 					held_any_a <= i_wen && (i_wr_index_a < 40);
 					held_any_b <= i_wen && (i_wr_index_b < 40);
-					held_any_c <= fill_write;
+					held_any_c <= |i_wr_addr_c;
 					held_index_a <= i_wr_index_a;
 					held_index_b <= i_wr_index_b;
-					held_index_c <= (fill_write ? i_wr_tag_c[5:0] : 6'd0);
-					begin : sv2v_autoblock_4
+					held_index_c <= onehot_index(i_wr_addr_c);
+					begin : sv2v_autoblock_5
 						reg signed [31:0] r;
 						for (r = 0; r < 40; r = r + 1)
 							if ((held_a[r] || held_b[r]) || held_c[r])
@@ -11868,7 +11879,7 @@ module arm925t_register_file (
 						2: read_value[port * 32+:32] = bank_c_q;
 						default: read_value[port * 32+:32] = 0;
 					endcase
-					begin : sv2v_autoblock_5
+					begin : sv2v_autoblock_6
 						reg signed [31:0] writer;
 						for (writer = 0; writer < 3; writer = writer + 1)
 							if (collision[(port * 3) + writer])
@@ -14944,7 +14955,7 @@ module arm925t_writeback (
 	i_flags,
 	i_wr_index_1,
 	i_wr_data_1,
-	i_wr_tag_2,
+	i_wr_index_2,
 	i_wr_data_2,
 	i_irq,
 	i_fiq,
@@ -14984,7 +14995,7 @@ module arm925t_writeback (
 	input wire [FLAG_WDT - 1:0] i_flags;
 	input wire [$clog2(PHY_REGS) - 1:0] i_wr_index_1;
 	input wire [31:0] i_wr_data_1;
-	input wire [6:0] i_wr_tag_2;
+	input wire [PHY_REGS - 1:0] i_wr_index_2;
 	input wire [31:0] i_wr_data_2;
 	input wire i_irq;
 	input wire i_fiq;
@@ -15245,7 +15256,7 @@ module arm925t_writeback (
 		.i_reset(i_reset),
 		.i_wr_index_a(rf_index1),
 		.i_wr_index_b(rf_index2),
-		.i_wr_tag_c(i_wr_tag_2),
+		.i_wr_addr_c(i_wr_index_2),
 		.i_wr_data_a(rf_data1),
 		.i_wr_data_b(rf_data2),
 		.i_wr_data_c(i_wr_data_2),

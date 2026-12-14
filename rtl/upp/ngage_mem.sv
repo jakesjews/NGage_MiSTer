@@ -288,13 +288,6 @@ module ngage_mem #(
 		.idle(b_idle)
 	);
 
-	// synthesis translate_off
-	always @(posedge clk) if (!reset && nem4) begin
-		if (fl0_req) assert (fl0_addr[22]) else $fatal(1, "NEM-4 CS0 command in lower half");
-		if (fl0_lreq) assert (fl0_laddr[22]) else $fatal(1, "NEM-4 CS0 line in lower half");
-	end
-	// synthesis translate_on
-
 	nor_flash #(.AW(23), .DEVICE_ID(16'h22F8), .CLK_HZ(CLK_HZ),
 		.PROGRAM_CLKS(FLASH_PROGRAM_CLKS), .SECTOR_ERASE_CLKS(FLASH_SECTOR_ERASE_CLKS),
 		.ERASE_WINDOW_CLKS(FLASH_ERASE_WINDOW_CLKS)) flash_cs0 (
@@ -306,13 +299,13 @@ module ngage_mem #(
 		.rst_n(flash_rst_n),
 		.bus_req(fl0_req),
 		.bus_we(fl0_we),
-		.bus_addr(fl0_addr),
+		.bus_addr({nem4 || fl0_addr[22], fl0_addr[21:0]}),
 		.bus_wdata(fl0_wdata),
 		.bus_rdata(fl0_rdata),
 		.bus_ack(fl0_ack),
 		.bus_array(fl0_array),
 		.bus_lreq(fl0_lreq),
-		.bus_laddr(fl0_laddr),
+		.bus_laddr({nem4 || fl0_laddr[22], fl0_laddr[21:2]}),
 		.bus_ltaken(fl0_ltaken),
 		.bus_lrvalid(fl0_lrvalid),
 		.bus_lrbeat(fl0_lrbeat),

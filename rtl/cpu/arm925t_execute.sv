@@ -337,9 +337,6 @@ module arm925t_execute #(
         else if(late[1][0])take_of[0]=1;   // W lane 0
         else take_of[4]=1;                 // the record's own operand
     endfunction
-    // Only the first operand can select the saved LDM/STM base.
-    // Quartus can keep the constant select bits on the other three
-    // operands through the preserved hold and entry choices.
     logic [3:0][31:0] late_own,late_value;
     always_comb begin
         late_own={a.store_data,a.special,a.right,a.left};
@@ -347,7 +344,7 @@ module arm925t_execute #(
             late_value[src]=({32{a.take[src][4]}}&late_own[src])|({32{a.take[src][0]}}&i_w_result)|
                 ({32{a.take[src][6]}}&i_w_word)|
                 ({32{a.take[src][1]}}&i_mw_value[1][1])|({32{a.take[src][2]}}&i_mw_value[0][0])|
-                ({32{a.take[src][3]}}&i_mw_value[0][1])|({32{src==0&&a.take[src][5]}}&block_base);
+                ({32{a.take[src][3]}}&i_mw_value[0][1])|({32{a.take[src][5]}}&block_base);
     end
     always_comb begin
         left_a=late_value[0];right_a=late_value[1];special_a=late_value[2];store_a=late_value[3];
@@ -618,7 +615,6 @@ module arm925t_execute #(
     // synthesis translate_off
     always @(posedge i_clk) if(!DIRECT_PORTS&&!i_reset&&!i_flush&&!o_redirect) begin
         if(a_valid)for(int src=0;src<4;src++)begin
-            assert (src==0||!a.take[src][5]) else $fatal(1,"Block base on a non-base operand");
             assert ($onehot(a.take[src])) else $fatal(1,"A lost its bypass owner");
             if(a.take[src][6]||a.take[src][0])
                 assert(a.take[src][6]==i_load_owner[1]&&late_value[src]==i_mw_value[1][0])
