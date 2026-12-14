@@ -57,7 +57,7 @@ module arm925t_writeback #(
         input   logic [FLAG_WDT-1:0]         i_flags,
         input   logic [$clog2(PHY_REGS)-1:0] i_wr_index_1,
         input   logic [31:0]                 i_wr_data_1,
-        input   logic [PHY_REGS-1:0]         i_wr_index_2,
+        input   logic [6:0]                  i_wr_tag_2,
         input   logic [31:0]                 i_wr_data_2,
 
         // Interrupt indicators.
@@ -164,7 +164,7 @@ arm925t_register_file u_register_file
  .i_reset        (       i_reset         ),
 
  .i_wr_index_a(rf_index1), .i_wr_index_b(rf_index2),
- .i_wr_addr_c    (     i_wr_index_2      ),
+ .i_wr_tag_c     (     i_wr_tag_2        ),
 
  .i_wr_data_a    (       rf_data1        ),
  .i_wr_data_b    (       rf_data2        ),

@@ -767,23 +767,24 @@ for (genvar w=0; w<WAYS; w++) begin : g_metadata
         // was the select in front of the flag's read multiplexer. The RAM's
         // write enable is the same choice (dirty_write_here), not the
         // sixteen chosen lanes ORed again.
-        wire dirty_walk = tag_ram_clean || line_clear;   // a clear by the walk or a line operation
         wire pend_here = pend_en && pend_sel[w];
         wire walk_here = rd_way == WAY_W'(w);
         wire pend_initialized = dirty_initialized[pend_addr[SET_W-1:4]];
         wire walk_initialized = dirty_initialized[rd_flat_ff[SET_W-1:4]];
-        // Prepare the RAM write enable for either bus response. Only
-        // the accepted final beat clears a dirty line. A wait must
-        // preserve any pending write, even on the last word.
+        // Select the dirty byte mask and the write enable from the same
+        // two decisions. On a wait the pending store must survive even
+        // when the presented word is the last word of a write-back.
         wire writing_back = state_ff == CACHE_CLEAN_WRITE;
-        wire clear_ack = writing_back && !(o_wb_stb_ff ? beat_inc_ok : beat_cur_ok);
-        wire clear_wait = writing_back && !beat_cur_ok;
-        (* keep *) wire write_ack = (line_clear || clear_ack) ? walk_here : pend_here;
-        (* keep *) wire write_wait = (line_clear || clear_wait) ? walk_here : pend_here;
+        (* keep *) wire walk_ack = line_clear || (writing_back && !(o_wb_stb_ff ? beat_inc_ok : beat_cur_ok));
+        (* keep *) wire walk_wait = line_clear || (writing_back && !beat_cur_ok);
+        wire dirty_walk = i_wb_ack ? walk_ack : walk_wait;
+        (* keep *) wire write_ack = walk_ack ? walk_here : pend_here;
+        (* keep *) wire write_wait = walk_wait ? walk_here : pend_here;
         wire dirty_write_here = i_wb_ack ? write_ack : write_wait;
         // synthesis translate_off
         always @(posedge i_clk) if (!i_reset)
-                assert (dirty_write_here == (dirty_walk ? walk_here : pend_here))
+                assert (dirty_walk == (tag_ram_clean || line_clear) &&
+                        dirty_write_here == (dirty_walk ? walk_here : pend_here))
                         else $fatal(1,"Dirty write lost its way or beat");
         // synthesis translate_on
         always_ff @(posedge i_clk) begin

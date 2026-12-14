@@ -10,7 +10,6 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     logic o_ready;
     logic [4:0] i_mode;
     logic i_wen;
-    logic [39:0] i_wr_addr_c;
     logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
@@ -71,7 +70,6 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     assign i_mode=stimulus[6:2];
     assign i_wen=stimulus[7:7];
     wire [6:0] i_wr_tag_c=stimulus[94:88];
-    assign i_wr_addr_c=i_wr_tag_c[6] ? 40'd1<<i_wr_tag_c[5:0] : 40'd0;
     assign i_locked=stimulus[134:128];
     assign i_wr_data_a=stimulus[199:168];
     assign i_wr_data_b=stimulus[231:200];
@@ -166,7 +164,7 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
             32'(rf_tag);
     end
     arm925t_register_file u_rf (.i_clk(i_clk),.i_reset(i_reset),.i_wen(i_wen),
-        .i_wr_index_a(6'd0),.i_wr_index_b(6'd0),.i_wr_addr_c(i_wr_addr_c),
+        .i_wr_index_a(6'd0),.i_wr_index_b(6'd0),.i_wr_tag_c(i_wr_tag_c),
         .i_wr_data_a(i_wr_data_a),.i_wr_data_b(i_wr_data_b),.i_wr_data_c(i_wr_data_c),
         .i_rd_row(rf_row),.i_rd_addr_a(rf_tag[0]),.i_rd_addr_b(rf_tag[1]),.i_rd_addr_c(rf_tag[2]),.i_rd_addr_d(rf_tag[3]),
         .o_rd_data_a(rf_value[0]),.o_rd_data_b(rf_value[1]),.o_rd_data_c(rf_value[2]),.o_rd_data_d(rf_value[3]));

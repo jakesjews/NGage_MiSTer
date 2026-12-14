@@ -37,8 +37,8 @@ module arm925t_register_file
         // Write enable.
         input logic              i_wen,
 
-        // Write address. Note that _c does not need write enable.
-        input logic  [39:0]      i_wr_addr_c,   // 1-Hot address.
+        // Port C returns a background load, independently of i_wen.
+        input logic [6:0] i_wr_tag_c,   // {returning, physical register}
 
         input logic [5:0] i_wr_index_a, i_wr_index_b,
 
@@ -88,7 +88,7 @@ end
 (* dont_retime *) logic [31:0] held_data_a, held_data_b, held_data_c;
 // The read bypass compares the read address with each held write's binary
 // index (a 6-bit compare beside the storage read) instead of selecting the
-// held one-hot mask's bit with a 40-way mux. Port C arrives one-hot.
+// held one-hot mask's bit with a 40-way mux.
 (* dont_retime *) logic [5:0] held_index_a, held_index_b, held_index_c;
 (* dont_retime *) logic held_any_a, held_any_b, held_any_c;
 // Which register each held write names, from its index and its flag. Until
@@ -128,10 +128,10 @@ always_ff @(posedge i_clk)begin
         end
 end
 
-function automatic [5:0] onehot_index (input logic [39:0] m);
-        onehot_index = 6'd0;
-        for (int r = 0; r < 40; r++) if (m[r]) onehot_index = onehot_index | 6'(r);
-endfunction
+// The fill already carries the same registered tag used by the
+// bypass paths. Keep it binary instead of decoding it on the response
+// edge and encoding it again here. Only registers 0 through 39 exist.
+wire fill_write = i_wr_tag_c[6] && i_wr_tag_c[5:0] < 6'd40;
 
 always_ff @ ( posedge i_clk )
 begin
@@ -146,9 +146,9 @@ begin
         else
         begin
                 held_data_a <= i_wr_data_a; held_data_b <= i_wr_data_b; held_data_c <= i_wr_data_c;
-                held_any_a <= i_wen && (i_wr_index_a < 40); held_any_b <= i_wen && (i_wr_index_b < 40); held_any_c <= |i_wr_addr_c;
+                held_any_a <= i_wen && (i_wr_index_a < 40); held_any_b <= i_wen && (i_wr_index_b < 40); held_any_c <= fill_write;
                 held_index_a <= i_wr_index_a; held_index_b <= i_wr_index_b;
-                held_index_c <= onehot_index(i_wr_addr_c);
+                held_index_c <= fill_write ? i_wr_tag_c[5:0] : 6'd0;
                 for (int r = 0; r < 40; r++)
                         if (held_a[r] || held_b[r] || held_c[r]) begin
                                 latest[r] <= held_c[r] ? 2'd2 : held_b[r] ? 2'd1 : 2'd0;
