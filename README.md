@@ -16,19 +16,19 @@ The Nokia N-Gage QD as a MiSTer core.
 ## Setup
 
 1. Copy the `.rbf` from [releases/](releases/) to `/media/fat/_Console/`.
-2. For a new QD, unzip the [startup files](web/NGage-QD.zip?raw=true) and copy
-   [boot0.vhd](releases/boot0.vhd) and [boot2.vhd](releases/boot2.vhd)
-   together into `/media/fat/games/NGage/`. Keep them writable.
-   **Replacing the pair erases settings and saves on the phone.**
-3. Drop the firmware zip on the [firmware unpacker](https://ngage-mister.vercel.app/)
-   and save `boot0.rom` and `boot1.rom` into the folder.
-4. Copy your `.mmc` images into the folder.
-5. Start **NGage** from the Console menu. On the first start the phone
-   creates its system files on C: and asks for the time and date.
-   Press Enter for each.
-6. Open the OSD, choose **Mount MMC card** and pick a game.
+2. Drop the firmware zip on the [firmware unpacker](https://ngage-mister.vercel.app/).
+   Save `boot0.rom` and `boot1.rom` in `/media/fat/games/NGage/`.
+3. **First install only** — click [Create C: and settings](https://ngage-mister.vercel.app/#drives).
+   Extract `boot0.vhd` and `boot2.vhd` from `NGage-drives.zip` into the same
+   folder. Leave both files writable.
+4. Copy your `.mmc` images into that folder. Start **NGage** from the
+   Console menu. Allow about two minutes for the phone to format C: on
+   first boot. Press Enter at the time and date prompts.
+5. Open the OSD, choose **Mount MMC card** and pick a game.
 
-
+**Updating the core?** Replace only the `.rbf`. Keep both `.vhd` files.
+They hold your saves and settings. Replacing either with a fresh file
+can erase saves.
 
 ## Controls
 
@@ -76,16 +76,14 @@ of the firmware zip.
   OSD and wait for confirmation.
 - The phone takes its date and time from the MiSTer at every start. What
   you enter at the first start lasts until the next one.
-- [FixQD 0.666 by zg](tools/fixqd/) runs silently from C: at startup.
-  It stops a background scan that can slow games down on large cards.
-  There is no icon to launch and nothing to install on each card.
-- Keep `boot0.vhd` and `boot2.vhd` together when moving or backing up
-  a phone. The old format-on-start `boot2.vhd` erases C: on the next
-  boot, including FixQD. Use a separate pair for each firmware.
-- For the original N-Gage, use [the 4.03 startup files](docs/launchers/NGage-403.zip?raw=true)
-  and a build with the 4.03 memory card fix. The December 8 release
-  can report a good card as corrupt. See [the setup instructions](docs/BUILDING.md#startup-files)
-  for the 4.03 launcher or a QD without FixQD.
+- **Optional for the QD** — if games pause on a card with many files,
+  [Add FixQD](https://ngage-mister.vercel.app/cards#about-fixqd) in the
+  card maker and start with that card as `boot1.vhd`. [FixQD by zg](web/fixqd/)
+  stops the background game scan until power off. The option is off by
+  default. Start with an unpatched card to play without it.
+- The original N-Gage (4.03) uses the same blank files. Each firmware needs
+  its own pair once initialized. See [using 4.03](docs/BUILDING.md#startup-files)
+  for the ROMs and optional launcher. Leave FixQD off for 4.03.
 - Five minutes after the last key press the phone shows its screen saver,
   over a game too: a bar with the date and time on a black screen. Any key
   brings the picture back.
@@ -105,8 +103,8 @@ of the firmware zip.
 - Black screen: the phone starts only when `boot0.rom` and `boot1.rom` are in
   `games/NGage/` under exactly those names.
 - **Firmware files not valid: see the README**: `boot0.rom` and `boot1.rom`
-  must be the 16 MiB and 8 MiB files the QD unpacker makes. Run the
-  unpacker again if needed.
+  for the QD must be the 16 MiB and 8 MiB files the unpacker makes.
+  Run the unpacker again if needed.
 - The Nokia logo stays for more than five minutes on the first start:
   check for both writable `.vhd` files from the same setup. Back up both
   before starting over.

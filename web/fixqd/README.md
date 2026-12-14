@@ -3,12 +3,19 @@
 FixQD by zg (2006) is licensed under the [GNU GPL version 2 or later](COPYING).
 The accompanying headers are by zg (2005) under the same license.
 
+FixQD is optional. The QD can pause during play while its game detection
+engine scans a crowded card. This Symbian recognizer stops that scan
+in memory until power off. It leaves the ROMs, game files and CPU clock
+alone. It is specific to the QD. Leave it off for the original N-Gage.
+
+In the card maker, check **Add FixQD** when building a new card. Or copy
+`System/Recogs/FixQD.mdl` from the optional download to the same path on
+the card. Start the QD with the card inserted. On MiSTer, put a copy of
+the card image at `games/NGage/boot1.vhd` before starting the core.
+To play without the patch, boot with an unpatched card.
+
 The [original package](https://sourceforge.net/projects/almalert/files/fixqd/0.666/)
-installs a Symbian startup recognizer. The N-Gage QD startup image contains
-the original 2,728-byte `FixQD.mdl` at `C:\System\Recogs\FixQD.mdl`.
-It runs silently at boot. It keeps the firmware's game detection engine
-from walking the applications on the card during play. The change lasts
-until power off. It leaves the ROMs, game files and CPU clock alone.
+contains the same 2,728-byte recognizer.
 
 The installer and the file it installs have these SHA-256 digests.
 

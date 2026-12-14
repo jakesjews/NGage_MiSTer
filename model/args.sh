@@ -8,17 +8,18 @@ machine="ngage-qd,flash0=$flash0,flash1=$flash1,probe-log=$out/probe.log,upp-log
 # What the phone writes, in the core's own files: the C: drive (CS1's upper
 # 4 MiB; boot0.vhd on the MiSTer) and PMM (the top 64 KiB of CS0; boot2.vhd).
 # Each is loaded over the image at the start and written back on exit after
-# a flash write to it. Missing files come from the release pair. Its C:
-# has only the FixQD recognizer. The matching PMM keeps C: at boot.
+# a flash write to it. Create a new pair together. Generating a fresh
+# PMM next to an existing C: would make the firmware erase its saves.
 # "none" leaves the image's own bytes and saves nothing.
 cdrive=${NGAGE_C:-$out/c.vhd}
 pmm=${NGAGE_PMM:-$out/pmm.vhd}
+if [[ "$cdrive" != none && ! -f "$cdrive" || "$pmm" != none && ! -f "$pmm" ]]; then
+    python3 -I tools/mkphone.py "$cdrive" "$pmm" || return 1
+fi
 if [[ "$cdrive" != none ]]; then
-    [[ -f "$cdrive" ]] || cp releases/boot0.vhd "$cdrive"
     machine+=",c-drive=$cdrive"
 fi
 if [[ "$pmm" != none ]]; then
-    [[ -f "$pmm" ]] || cp releases/boot2.vhd "$pmm"
     machine+=",pmm=$pmm"
 fi
 machine+=",quirks=model/upp-quirks.txt,cbus-regs=model/cbus-regs.txt,cbus-log=$out/cbus.log"

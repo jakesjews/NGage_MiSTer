@@ -154,7 +154,7 @@ Found by QDProbe on 2026-11-30. The aim is never below the phone.
   build server no longer has the glib and pixman development files that
   `sim/cpu/model/build_linux.sh` takes as its DEPS_ROOT.
 - [ ] The model's first start depends on the two group 50 records in
-  `releases/boot2.vhd`: without them Startup.app asks NOS for one before
+  the initial PMM. Without them Startup.app asks NOS for one before
   NOS has written them and waits for ever, where the core has them written
   in time (`tools/mkpmm.py` has the story). Which of the model's timings
   makes the order differ is not known (low).

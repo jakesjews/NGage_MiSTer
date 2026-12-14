@@ -13362,8 +13362,9 @@ the replay. Of 841 read samples, 837 ended in directory clusters.
 Center updates fell from 22.18/s to 6.40/s and recovered to 22.10/s.
 The scan overlapped 51 of the 52 long pauses.
 
-For the last row I booted with the [new startup files](BUILDING.md#startup-files)
-and no card, accepted the time and date, and read both saves back.
+For the last row I booted with a test C: containing FixQD and no card,
+accepted the time and date, and read both saves back. The
+[released setup](BUILDING.md#startup-files) starts with a blank C:.
 The active C: directory still pointed to the original 2,728-byte
 `FixQD.mdl`. PMM group 212, record 3 was 100. After a cold restart
 I used the same unmodified card image as in the first row. No change

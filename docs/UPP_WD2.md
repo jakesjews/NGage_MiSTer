@@ -312,10 +312,11 @@ The old NOS stand-in returned 105 on a blank drive.
 
 With Nokia NOS, PMM group 212, record 3 selects the startup reason.
 EStart checks it even if C: mounts. A value of 105 erases the volume.
-The [QD startup files](BUILDING.md#startup-files) overlay the blank
-area with an LFFS volume containing FixQD and set the reason to 100.
-The `--stock` pair starts blank and requests 105 once. The firmware
-writes 100 after formatting.
+The [new phone generator](BUILDING.md#startup-files) leaves C: blank
+and sets 105 in just the first PMM catalogue. Nokia NOS initializes
+the remaining sectors for the running firmware (eight 8 KiB sectors
+for QD, four 16 KiB sectors for 4.03). The firmware writes 100 after
+formatting. Both files must persist together.
 
 ## Trace window (0x0DE00000) — `ngage_sti.c`
 

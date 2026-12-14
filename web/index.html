@@ -55,21 +55,31 @@
 
 	<noscript><p class="status is-error">This page unpacks the file with JavaScript, which is switched off in this browser.</p></noscript>
 
+	<section class="notes" id="drives">
+		<h2>Create a new phone</h2>
+		<p>
+			For a first install, make a blank C: drive and settings file here in your
+			browser. The same files work with the QD and the original N-Gage.
+			On first boot, allow about two minutes for the phone to format C:.
+		</p>
+		<p><b>Already have saves?</b> Skip this step. Replacing either file can erase your saves.</p>
+		<button type="button" class="button" id="new-phone">Create C: and settings (.zip)</button>
+	</section>
+
 	<section class="notes">
 		<h2>Set up the N-Gage QD</h2>
 		<ol>
 			<li>Save <span class="file">boot0.rom</span> and <span class="file">boot1.rom</span> above.</li>
-			<li>For a new QD, <a href="NGage-QD.zip" download>download the startup files</a>
-				and unzip <span class="file">boot0.vhd</span> and <span class="file">boot2.vhd</span> together.
-				<b>Replacing these two files resets the phone and its saves.</b></li>
+			<li>For a new phone, unzip <span class="file">NGage-drives.zip</span> to get
+				<span class="file">boot0.vhd</span> and <span class="file">boot2.vhd</span>.</li>
 			<li>Copy the files into <span class="file">games/NGage/</span> on the MiSTer's SD card
 				and start NGage from the Console menu.</li>
 		</ol>
 		<p>
-			The startup files include FixQD by zg. It runs when the QD starts
-			and stops the background scan that can slow games down on large cards.
-			You only need to install it once on the QD. Leave your game cards as they are.
-			The ZIP includes the source and license.
+			Keep both files writable and reuse them when you update the core.
+			They hold your settings and saves.
+			If games pause on a crowded card, the card maker offers
+			<a href="cards.html#about-fixqd">optional FixQD</a>.
 		</p>
 		<p>
 			Games go in the same folder as card images, which the
@@ -88,8 +98,7 @@
 			To find it, search the Internet Archive for
 			<span class="file">Nokia DCT4 firmwares</span>. From that collection's file
 			list, download <span class="file">N-GageQD RH-29.zip</span> (811,528,203
-			bytes) and drop it here as it is. The page takes the package for firmware
-			4.10, the version the core runs, out of it.
+			bytes) and drop it here as it is. The page extracts QD firmware 4.10.
 		</p>
 	</section>
 
@@ -118,6 +127,7 @@
 		</p>
 	</section>
 </main>
+<script src="vendor/fflate.js"></script>
 <script src="unpack.js"></script>
 <script src="app.js"></script>
 </body>

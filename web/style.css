@@ -160,6 +160,7 @@ a { color: inherit; text-underline-offset: 0.18em; }
 }
 
 .button {
+	border: 0;
 	background: var(--ink);
 	color: var(--shell);
 }

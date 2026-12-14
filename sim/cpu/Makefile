@@ -262,13 +262,17 @@ remote: bins
 # devices the unmodified firmware needs.
 BOOT_CS0    ?= $(ROOT)/research/firmware/images/nor/rh29-4.10-cs0.bin
 BOOT_CS1    ?= $(ROOT)/research/firmware/images/nor/rh29-4.10-cs1.bin
-BOOT_C      ?= $(ROOT)/releases/boot0.vhd
-BOOT_PMM    ?= $(ROOT)/releases/boot2.vhd
 BOOT        := $(BUILD)/boot
+BOOT_C      ?= $(BOOT)/new/boot0.vhd
+BOOT_PMM    ?= $(BOOT)/new/boot2.vhd
 MDIR        ?= dev/mister/ngage-model
 MODEL_SECS  ?= 120
 MODEL_TRACE ?= start=0,count=100000000000,insns=0
-boot-model:
+$(BOOT)/new/boot0.vhd:
+	python3 -I $(ROOT)/tools/mkphone.py $(BOOT)/new
+$(BOOT)/new/boot2.vhd: $(BOOT)/new/boot0.vhd
+	@test -s $@
+boot-model: $(BOOT_C) $(BOOT_PMM)
 	@mkdir -p $(BOOT)/model
 	ssh $(REMOTE) 'mkdir -p $(MDIR)/src $(MDIR)/run'
 	git -C $(ROOT) archive HEAD model | ssh $(REMOTE) 'rm -rf $(MDIR)/src/model && tar -x -C $(MDIR)/src'

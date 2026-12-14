@@ -35,8 +35,9 @@ repository.
   (`tools/nos_scramble.py`, `model/hw/ngage_scramble.h`; the core's copy in
   `rtl/mem/ddram_flash.sv` is checked against the header by the `ddrflash`
   bench).
-- `make pmm-check` compares both startup images in `releases/` and the
-  contents of the web download with the generator and FixQD source.
+- `make pmm-check` compares the browser and Python generators byte for
+  byte and checks that existing files are preserved. It needs Node.js
+  and Python 3. No firmware or npm installation is required.
 
 `make help` lists the single benches.
 
@@ -114,8 +115,8 @@ screenshot of it. Every build without the macro is the plain core.
   `model/run.sh` runs the same flash images as the core, with the phone's
   C: and PMM in the core's own files (`NGAGE_C`, `NGAGE_PMM`: a `boot0.vhd`
   and a `boot2.vhd`, so a phone's state can be taken from the MiSTer and
-  back); without them it starts from the two files in releases/, a phone's
-  first start. Its header lists the logs it writes and what else it takes
+  back). By default the model creates both files in `model/.out/` on first
+  use and reuses them. Its header lists the logs and what else it takes
   (a card, a key script, the clock).
 - `tools/mkcard.py` makes card images, for the core (`.mmc`) and for the
   model: `tools/mkcard.py SonicN.aaruf sonicn` from an Aaru dump of a card,
@@ -126,43 +127,50 @@ screenshot of it. Every build without the macro is the plain core.
 
 ## Startup files
 
-For a new QD, run `python3 -I tools/mkphone.py build/new-qd`. This writes
-`boot0.vhd` and `boot2.vhd` as a pair. The tool refuses to replace either
-file. To start without FixQD, use `--stock` in a separate directory. This
-reproduces the erased C: and format-on-first-start PMM of the December 8
-release.
+For either phone, [create C: and settings](https://ngage-mister.vercel.app/#drives)
+and extract the two files into a new `games/NGage/` folder. The command
+`python3 -I tools/mkphone.py build/new-phone` creates identical files
+locally and refuses to overwrite either one. Neither the release nor the
+website ships a prebuilt drive.
 
-For an original N-Gage, use a build that includes the 4.03 memory card
-fix. The December 8 release can report a good card as corrupt.
+- `boot0.vhd` is 4 MiB of erased flash (all `FF`).
+- `boot2.vhd` is 64 KiB of settings (PMM). The first catalogue holds the
+  two network defaults and a request to format C: (group 212, record 3,
+  value 105). The firmware lays out the other sectors for its own model
+  and changes 105 to 100. Subsequent starts reuse C:.
+
+**Keep both files writable and together.** Pairing fresh settings with
+a used C: tells the phone to erase it. Create a separate pair before
+switching between QD and original firmware.
+
+### Original N-Gage 4.03
+
+Use a build with the 4.03 memory card fix. The December 8 release can
+report a good card as corrupt. Supply your own 4.03 `boot0.rom` (8 MiB
+CS0) and `boot1.rom` (16 MiB, CS1 followed by CS2). The web unpacker
+extracts QD 4.10 only. For a standalone installation put the two 4.03
+ROMs beside a new pair of drives and follow the regular first boot steps.
+
+To keep the QD as the default and launch 4.03 separately, follow these steps.
 
 1. Copy the [4.03 launcher](launchers/NGage%204.03.mgl?raw=true) to
    `_Console/` alongside the core.
-2. In a new `games/NGage/403/` folder, put your 4.03 `boot0.rom`
-   (8 MiB CS0) and `boot1.rom` (16 MiB, CS1 followed by CS2).
-3. Extract [the 4.03 startup files](launchers/NGage-403.zip?raw=true)
-   into that folder. Keep `c.vhd` and `pmm.vhd` writable and separate
-   from the QD pair. You can generate the same files with
-   `python3 -I tools/mkphone.py --original build/403`.
-4. Start **NGage 4.03**. The fresh PMM asks the firmware to format C:
-   once. **Using a fresh PMM with an existing C: erases its saves.**
-   FixQD 0.666 uses offsets specific to the QD and is absent on 4.03.
+2. Put your 4.03 ROMs in a new `games/NGage/403/` folder.
+3. Extract a fresh pair into that folder. Rename `boot0.vhd` to `c.vhd`
+   and `boot2.vhd` to `pmm.vhd` for this launcher.
+4. Start **NGage 4.03** and complete setup. Use **Mount MMC card** to
+   choose a game.
 
-The new QD's 4 MiB C: is a minimal Symbian 6.1 LFFS volume containing only
-`C:\System\Recogs\FixQD.mdl`. The firmware creates its own system files.
-The recognizer [FixQD by zg](../tools/fixqd/) changes the QD's game
-detection callbacks in RAM each boot. The firmware images and game
-cards stay byte-for-byte the same.
+### Optional FixQD
 
-On the QD, startup reason 100 in PMM group 212, record 3 keeps this
-preformatted volume. Reason 105 requests a format even if C: already
-mounts. Mixing the old factory PMM with the new C: erases the module.
-The other factory records are unchanged.
-
-`python3 -I tools/mkphone.py --zip build/NGage-QD.zip` packages both images
-and FixQD's source and license for the website. The checked-in download
-lives under `web/` because that directory is deployed on its own. After a
-change regenerate the affected images and run `make pmm-check`. To rebuild
-the 4.03 download use `python3 -I tools/mkphone.py --original --zip build/NGage-403.zip`.
+Both models start with stock firmware and an empty C:. On QD 4.10,
+[FixQD 0.666 by zg](../web/fixqd/) can reduce pauses from scanning a
+card with many files. The [card maker](https://ngage-mister.vercel.app/cards#about-fixqd)
+can add `System/Recogs/FixQD.mdl` when building a card from game files.
+A single card dump keeps its original sectors. To load the recognizer,
+start the QD with the new card as `games/NGage/boot1.vhd`. It changes
+callbacks in memory until power off. Start with an unpatched card to
+disable it. Its offsets are QD-specific. Leave it off for 4.03.
 
 ## On the MiSTer
 
@@ -210,7 +218,9 @@ starts once both images are in and their sizes agree.
 
 [web/](../web) is the page the README links to
 (<https://ngage-mister.vercel.app/>). Run `npm ci` and `npm run build` in
-`web/` to assemble both pages and the QD startup download in `web/public/`.
+`web/` to assemble both pages in `web/public/`. The browser creates the
+drive images on demand and uses [fflate](https://www.npmjs.com/package/fflate)
+to package them as `NGage-drives.zip`. This works without a firmware archive.
 `web/unpack.js` takes `N-GageQD RH-29.zip` (the archive of the phone's data
 packages, read in pieces: the package for 4.10 is picked out of it), that
 package by itself (a Microsoft cabinet that holds an InstallShield cabinet),
@@ -229,9 +239,7 @@ with `RH2941.021`, they are held to the hashes of that tool's output.
   must give the two files and the reference images, everything else must be
   refused.
 - `vercel deploy --prod` in `web/` publishes it (project `ngage-mister`).
-  The page and the released core change together: it makes the files the
-  `.rbf` in releases/ takes. `python3 -m http.server -d web` serves it on
-  localhost (the game card page needs the built site, see below).
+  Use the built site to test locally (see below).
 - `web/vercel.json` sends a content security policy that allows no
   connections: the page cannot send a file anywhere.
 
@@ -259,13 +267,12 @@ it.
   name elsewhere, are refused.
 - Archives (zip, RAR, 7z) are read by 7-Zip itself: the npm package
   [7z-wasm](https://www.npmjs.com/package/7z-wasm) (7-Zip 24.09 compiled to
-  WebAssembly, under 7-Zip's licence: LGPL with the unRAR restriction), the
-  site's one dependency (`web/package.json`). `npm install` in `web/`
-  fetches it, and `npm run build` (`web/build.mjs`) puts the site together
-  in `web/public/`: the pages' files, and the package's two files as
-  `vendor/`. Vercel runs both at every deployment and serves that folder;
-  neither it nor `node_modules` is in the repository. An archive is
-  unpacked in memory, so one larger than 512 MB is refused.
+  WebAssembly, LGPL with the unRAR restriction). An archive is unpacked
+  in memory, so one larger than 512 MB is refused.
+- The build packages FixQD with its source and license. The card maker
+  fetches the archive only on request and verifies the module's SHA-256
+  before adding it to the card. `npm test` checks both the drive generator
+  and the game card maker.
 - `node web/test-cards.mjs [GAME...]` (after `npm install` in `web/`) checks
   the library: cards made from files of its own are read back file by file,
   checked with `fsck.fat` and listed with mtools where those are installed,

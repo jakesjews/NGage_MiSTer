@@ -19,7 +19,7 @@ help:
 	@echo "make cpu-gen-check  Check that rtl/cpu/arm925t_gen.v matches its sources"
 	@echo "make -C sim/cpu     CPU tests (see sim/cpu/Makefile)"
 	@echo "make scramble-check Check the flash scrambler's tables (tools/nos_scramble.py, model/hw/ngage_scramble.h)"
-	@echo "make pmm-check      Check the QD and original N-Gage startup files"
+	@echo "make pmm-check      Compare the browser and command-line drive generators"
 
 # The CPU from its sources (rtl/cpu/arm925t_gen.v, which the shell lints, is
 # the sv2v output and is excluded from style checks): the same files
@@ -61,6 +61,4 @@ scramble-check:
 	python3 -I tools/nos_scramble.py --check-c model/hw/ngage_scramble.h
 
 pmm-check:
-	python3 -I tools/mkphone.py --check releases
-	python3 -I tools/mkphone.py --check --zip web/NGage-QD.zip
-	python3 -I tools/mkphone.py --check --original --zip docs/launchers/NGage-403.zip
+	node web/test-drives.mjs
