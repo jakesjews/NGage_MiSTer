@@ -729,7 +729,7 @@
 		record(212, 3, [105, 0]); // format C: once
 		record(50, 0, [0, 2, 0, 0]);
 		record(50, 1, [4, 0, 0, 0]);
-		return { 'boot0.vhd': new Uint8Array(4 * 1024 * 1024).fill(0xff), 'boot2.vhd': pmm };
+		return { 'boot0.vhd': new Uint8Array(4 * 1024 * 1024).fill(0xff), 'boot1.vhd': pmm };
 	}
 
 	const api = { unpack, images, newPhone, contents, sha256, UnpackError, PACKAGE, ARCHIVE, FIRMWARE, PACK, CHIPS };

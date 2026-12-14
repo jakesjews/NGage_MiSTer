@@ -71,13 +71,15 @@
 		<ol>
 			<li>Save <span class="file">boot0.rom</span> and <span class="file">boot1.rom</span> above.</li>
 			<li>For a new phone, unzip <span class="file">NGage-drives.zip</span> to get
-				<span class="file">boot0.vhd</span> and <span class="file">boot2.vhd</span>.</li>
+				<span class="file">boot0.vhd</span> and <span class="file">boot1.vhd</span>.</li>
 			<li>Copy the files into <span class="file">games/NGage/</span> on the MiSTer's SD card
 				and start NGage from the Console menu.</li>
 		</ol>
 		<p>
-			Keep both files writable and reuse them when you update the core.
-			They hold your settings and saves.
+			Keep both files writable. For the December 14 build and earlier, use
+			<span class="file">boot2.vhd</span> for the 64 KiB settings file.
+			When upgrading, move any card named <span class="file">boot1.vhd</span>
+			to a free .mmc name before renaming your settings file to <span class="file">boot1.vhd</span>.
 			If games pause on a crowded card, the card maker offers
 			<a href="cards.html#about-fixqd">optional FixQD</a>.
 		</p>

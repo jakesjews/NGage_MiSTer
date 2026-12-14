@@ -49,7 +49,7 @@
  * writes: CS1 0x400000-0x7FFFFF is the C: drive (medint.pdd maps it at
  * 0x59200000/0x59600000; the core's boot0.vhd) and the top 64 KiB of CS0 is
  * PMM, the cellular side's permanent memory (eight 8 KiB sectors that NOS
- * erases and programs itself; the core's boot2.vhd). The files are the
+ * erases and programs itself; the core's boot1.vhd). The files are the
  * core's, byte for byte, so a phone's state can go from one to the other.
  *
  * PMM holds the date: ngage_pmm_set_date writes today's into its two clock

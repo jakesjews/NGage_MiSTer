@@ -490,7 +490,7 @@ static void ngage_machine_class_init(ObjectClass *oc, const void *data)
                                           "the C: drive, CS1's upper 4 MiB (the core's boot0.vhd): loaded if present, written on exit after changes");
     object_class_property_add_str(oc, "pmm", get_pmm, set_pmm);
     object_class_property_set_description(oc, "pmm",
-                                          "PMM, the top 64 KiB of CS0 (the core's boot2.vhd): loaded if present, written on exit after changes");
+                                          "PMM, the top 64 KiB of CS0 (the core's boot1.vhd): loaded if present, written on exit after changes");
     object_class_property_add_str(oc, "mdi-log", get_mdilog, set_mdilog);
     object_class_property_set_description(oc, "mdi-log", "file that receives what the DSP's side of the MDI link does");
     object_class_property_add_str(oc, "sim-log", get_simlog, set_simlog);

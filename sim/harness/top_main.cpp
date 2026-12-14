@@ -441,6 +441,12 @@ int main(int argc, char **argv) {
 	b.img.assign(4096 * 512 + 512, 0x11);
 	memcpy(&b.img[4096 * 512], "NGAGEMMC", 8);
 	R.emu__DOT__hps_io__DOT__sim_size = b.img.size();
+	// Main can still announce boot2.vhd and boot3.vhd. Neither is a device.
+	for (int slot : {2, 3}) {
+		R.emu__DOT__hps_io__DOT__sim_mounted = 1u << (slot + 1);
+		b.ticks(20000);
+		CHECK(b.sd_lbas.empty() && b.infos.empty(), "unused image slot ignored");
+	}
 	R.emu__DOT__hps_io__DOT__sim_mounted = 1;
 	b.ticks(20000);
 	CHECK_EQ(b.sd_lbas.size(), 1, "SD reads after mounting");

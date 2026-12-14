@@ -11,13 +11,13 @@ import { fileURLToPath } from 'node:url';
 
 const { newPhone } = createRequire(import.meta.url)('./unpack.js');
 const pair = newPhone();
-const names = ['boot0.vhd', 'boot2.vhd'];
+const names = ['boot0.vhd', 'boot1.vhd'];
 assert.deepEqual(Object.keys(pair).sort(), names);
 assert.ok(Buffer.alloc(4 << 20, 0xff).equals(pair['boot0.vhd']));
-assert.equal(pair['boot2.vhd'].length, 64 << 10);
+assert.equal(pair['boot1.vhd'].length, 64 << 10);
 // First catalogue only, with group 212/3 set to 105 and the two network defaults.
 // The firmware chooses the rest of the layout on the first boot.
-assert.equal(createHash('sha256').update(pair['boot2.vhd']).digest('hex'),
+assert.equal(createHash('sha256').update(pair['boot1.vhd']).digest('hex'),
 	'714f1c62dea5e962b0017c1643cab6ef7ad753b50ac27ec1fda3a3fd1cbd8f6b');
 
 const dir = mkdtempSync(join(tmpdir(), 'ngage-drives-'));
@@ -32,7 +32,7 @@ try {
 	assert.equal(create.status, 0, create.stderr);
 	assert.deepEqual(readdirSync(dir).sort(), names);
 	for (const name of names) assert.ok(readFileSync(join(dir, name)).equals(pair[name]), name);
-	const check = run('mkpmm', '--check', join(dir, 'boot2.vhd'));
+	const check = run('mkpmm', '--check', join(dir, 'boot1.vhd'));
 	assert.equal(check.status, 0, check.stderr);
 
 	// Supplying just one fresh file can erase the other drive on the next boot.

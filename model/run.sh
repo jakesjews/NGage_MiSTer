@@ -15,7 +15,7 @@
 #                 $NGAGE_OUT/c.vhd):
 #                 loaded over CS1's upper half, written back on exit after
 #                 flash writes; "none" disables it
-#   NGAGE_PMM     PMM, 64 KiB, the core's boot2.vhd (default $NGAGE_OUT/pmm.vhd):
+#   NGAGE_PMM     PMM, 64 KiB, the core's boot1.vhd (default $NGAGE_OUT/pmm.vhd):
 #                 the same for the top of CS0. If both are missing the model
 #                 creates a new pair. With the two defaults the first run is a phone's
 #                 first start. It sets up C: and asks for the time and date.

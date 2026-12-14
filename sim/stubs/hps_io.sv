@@ -83,10 +83,9 @@ module hps_io #(
 	reg  [15:0] sim_dout /* verilator public_flat_rw */ = 0;
 	wire        sim_wait /* verilator public_flat_rd */ = ioctl_wait;
 
-	// The benches number the slots by device: slot 0 is the MMC card and slot 1
-	// the C: save file. On the MiSTer the save is image 0 (boot.vhd) and the
-	// card image 1, so the two are crossed here (CARD and SAVE, the port index).
-	localparam int CARD = VDNUM > 1 ? 1 : 0;
+	// The benches use MMC, C:, PMM in that order. On MiSTer those are
+	// slots 4, 0, 1. Rotate the mount and ACK masks to match below.
+	localparam int CARD = VDNUM - 1;
 	localparam int SAVE = 0;
 	// sim_mounted and sim_sd_ack: a bit a slot (slot 0, the MMC card, is bit 0)
 	reg [VDNUM-1:0] sim_mounted /* verilator public_flat_rw */ = 0;
@@ -102,7 +101,7 @@ module hps_io #(
 	wire  [5:0] sim_sd_blk_cnt1 /* verilator public_flat_rd */ = sd_blk_cnt[SAVE];
 	wire        sim_sd_rd1 /* verilator public_flat_rd */ = VDNUM > 1 && sd_rd[SAVE];
 	wire        sim_sd_wr1 /* verilator public_flat_rd */ = VDNUM > 1 && sd_wr[SAVE];
-	localparam int PMM = VDNUM > 2 ? 2 : 0;
+	localparam int PMM = VDNUM > 2 ? 1 : 0;
 	wire [31:0] sim_sd_lba2 /* verilator public_flat_rd */ = sd_lba[PMM];
 	wire  [5:0] sim_sd_blk_cnt2 /* verilator public_flat_rd */ = sd_blk_cnt[PMM];
 	wire        sim_sd_rd2 /* verilator public_flat_rd */ = VDNUM > 2 && sd_rd[PMM];
@@ -128,7 +127,7 @@ module hps_io #(
 	assign ioctl_addr   = sim_addr;
 	assign ioctl_dout   = sim_dout;
 	for (genvar slot = 0; slot < VDNUM; slot++) begin : g_slots
-		localparam int SIM_SLOT = slot < 2 && VDNUM > 1 ? 1 - slot : slot;
+		localparam int SIM_SLOT = slot == CARD ? 0 : slot + 1;
 		assign img_mounted[slot] = sim_mounted[SIM_SLOT];
 		assign sd_ack[slot] = sim_sd_ack[SIM_SLOT];
 	end
