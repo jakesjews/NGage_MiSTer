@@ -24,7 +24,8 @@
 // runs. A PMM without the records (a phone before its first start) is left
 // alone: NOS writes them, unequal, and the next start finds them.
 //
-// PMM here is the QD's: 64 KiB in eight 8 KiB sectors. A sector in use has
+// The QD has eight 8 KiB PMM sectors. NEM-4 has four 16 KiB sectors.
+// Both use sector-relative links in the same 64 KiB. A sector in use has
 // "PMMCAT" at offset 6 and records from 0x20: F4 (A4 once replaced), group,
 // record (16 bits), four bytes, length (16 bits), the offset of the next
 // record in the sector (16 bits), data; little-endian (tools/mkpmm.py).
@@ -45,6 +46,7 @@ module pmm_date #(
 	input  logic        clk,
 	input  logic        reset,
 	input  logic        start,          // one clock: walk PMM and write the date
+	input  logic        nem4,           // selects the sector geometry at start
 	input  logic [31:0] date,           // year << 16 | month << 8 | day, 2000-2099 (rtc_wall)
 	output logic        busy,
 	output logic [3:0]  patched,        // records written in the last walk
@@ -60,9 +62,7 @@ module pmm_date #(
 );
 
 	localparam logic [24:0] DAY_US_4K = 25'd21_093_750;   // microseconds a day / 4096
-	localparam logic [12:0] FIRST_RECORD = 13'h0020;
-	localparam logic [12:0] LAST_HEADER = 13'h2000 - 13'd12;
-	localparam logic [12:0] LAST_TIME = 13'h2000 - 13'd20;
+	localparam logic [13:0] FIRST_RECORD = 14'h0020;
 
 	typedef enum logic [3:0] {S_IDLE, S_DAY, S_DAYNO, S_MUL, S_FETCH, S_READ, S_EVAL, S_WRITE, S_WAIT} st_t;
 	st_t st = S_IDLE;
@@ -97,8 +97,9 @@ module pmm_date #(
 	// ------------------------------------------------------------------
 	// The walk
 	// ------------------------------------------------------------------
+	logic        nem4_q;
 	logic [2:0]  sect;
-	logic [12:0] p;                     // the record, as an offset in its sector
+	logic [13:0] p;                     // the record, as an offset in its sector
 	logic        head;                  // the twelve bytes are a sector's start, not a record's
 	logic [3:0]  idx;                   // the byte being fetched, then written
 	logic [95:0] hdr;
@@ -106,9 +107,12 @@ module pmm_date #(
 	logic [12:0] have_beat;
 	logic [63:0] beat_q;
 
-	wire [12:0] at = head ? 13'd0 : p;
-	wire [15:0] fetch_pos = {sect, at} + 16'(idx);
-	wire [15:0] write_pos = {sect, p} + 16'd12 + 16'(idx);
+	wire        last_sect = sect == (nem4_q ? 3'd3 : 3'd7);
+	wire [15:0] sector_size = nem4_q ? 16'h4000 : 16'h2000;
+	wire [13:0] at = head ? 14'd0 : p;
+	wire [15:0] pos = nem4_q ? {sect[1:0], at} : {sect, at[12:0]};
+	wire [15:0] fetch_pos = pos + 16'(idx);
+	wire [15:0] write_pos = pos + 16'd12 + 16'(idx);
 
 	wire [7:0]  r_tag = hdr[7:0];
 	wire [7:0]  r_group = hdr[15:8];
@@ -116,8 +120,9 @@ module pmm_date #(
 	wire [15:0] r_len = hdr[79:64];
 	wire [15:0] r_next = hdr[95:80];
 	wire        is_cat = hdr[95:48] == {"T", "A", "C", "M", "M", "P"};
-	wire        is_date = r_tag == 8'hF4 && r_group == 8'd212 && r_record <= 16'd1 && r_len == 16'd8 && p <= LAST_TIME;
-	wire        goes_on = r_next[15:13] == 3'd0 && r_next[12:0] > p && r_next[12:0] <= LAST_HEADER;
+	wire        is_date = r_tag == 8'hF4 && r_group == 8'd212 && r_record <= 16'd1 && r_len == 16'd8 &&
+	                      16'(p) <= sector_size - 16'd20;
+	wire        goes_on = r_next > 16'(p) && r_next <= sector_size - 16'd12;
 
 	assign busy = st != S_IDLE;
 	wire unused = &{1'b0, hdr[47:32]};
@@ -128,6 +133,7 @@ module pmm_date #(
 		case (st)
 			S_IDLE: if (start) begin
 				date_q  <= date;
+				nem4_q  <= nem4;
 				patched <= '0;
 				st      <= S_DAY;
 			end
@@ -186,15 +192,15 @@ module pmm_date #(
 					if (is_cat) begin
 						head <= 1'b0;
 						p    <= FIRST_RECORD;
-					end else if (sect == 3'd7) st <= S_IDLE;
+					end else if (last_sect) st <= S_IDLE;
 					else sect <= sect + 3'd1;
 				end else if (is_date) begin
 					st <= S_WRITE;
 				end else if (r_tag != 8'hFF && goes_on) begin
-					p <= r_next[12:0];
+					p <= r_next[13:0];
 				end else begin
 					head <= 1'b1;
-					if (sect == 3'd7) st <= S_IDLE;
+					if (last_sect) st <= S_IDLE;
 					else sect <= sect + 3'd1;
 				end
 			end
@@ -214,10 +220,10 @@ module pmm_date #(
 					patched <= patched + 4'd1;
 					idx     <= '0;
 					st      <= S_FETCH;
-					if (goes_on) p <= r_next[12:0];
+					if (goes_on) p <= r_next[13:0];
 					else begin
 						head <= 1'b1;
-						if (sect == 3'd7) st <= S_IDLE;
+						if (last_sect) st <= S_IDLE;
 						else sect <= sect + 3'd1;
 					end
 				end else begin

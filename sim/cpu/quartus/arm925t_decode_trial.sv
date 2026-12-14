@@ -10,7 +10,8 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     logic o_ready;
     logic [4:0] i_mode;
     logic i_wen;
-    logic [39:0] i_wr_addr_c, i_locked;
+    logic [39:0] i_wr_addr_c;
+    logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
     logic [31:0] i_wr_data_a, i_wr_data_b, i_wr_data_c;
@@ -60,7 +61,7 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     logic o_self_dep;
     logic [18:0] o_shift_pre;
     logic [3:0][1:0] o_tag_class;
-    logic [3:0][5:0] rf_tag;
+    logic [3:0][5:0] rf_tag,rf_row;
     logic [3:0][31:0] rf_value;
     assign i_early_tag=0;
     assign i_early_valid=0;
@@ -69,8 +70,9 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     assign i_flush=stimulus[1:1];
     assign i_mode=stimulus[6:2];
     assign i_wen=stimulus[7:7];
-    assign i_wr_addr_c=stimulus[127:88];
-    assign i_locked=stimulus[167:128];
+    wire [6:0] i_wr_tag_c=stimulus[94:88];
+    assign i_wr_addr_c=i_wr_tag_c[6] ? 40'd1<<i_wr_tag_c[5:0] : 40'd0;
+    assign i_locked=stimulus[134:128];
     assign i_wr_data_a=stimulus[199:168];
     assign i_wr_data_b=stimulus[231:200];
     assign i_wr_data_c=stimulus[263:232];
@@ -166,8 +168,8 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     arm925t_register_file u_rf (.i_clk(i_clk),.i_reset(i_reset),.i_wen(i_wen),
         .i_wr_index_a(6'd0),.i_wr_index_b(6'd0),.i_wr_addr_c(i_wr_addr_c),
         .i_wr_data_a(i_wr_data_a),.i_wr_data_b(i_wr_data_b),.i_wr_data_c(i_wr_data_c),
-        .i_rd_addr_a(rf_tag[0]),.i_rd_addr_b(rf_tag[1]),.i_rd_addr_c(rf_tag[2]),.i_rd_addr_d(rf_tag[3]),.i_rd_addr_e(6'd0),
-        .o_rd_data_a(rf_value[0]),.o_rd_data_b(rf_value[1]),.o_rd_data_c(rf_value[2]),.o_rd_data_d(rf_value[3]),.o_rd_data_e());
-    arm925t_front_decode u_front_decode (.i_serial_continue(serial_continue),.o_dbg_fetch(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),.i_load_valid('0),.i_load_speculate('0),
-        .i_next_load_tag('0),.i_next_load_valid('0),.o_load_wait(),.i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_writes(),.o_early(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.*);
+        .i_rd_row(rf_row),.i_rd_addr_a(rf_tag[0]),.i_rd_addr_b(rf_tag[1]),.i_rd_addr_c(rf_tag[2]),.i_rd_addr_d(rf_tag[3]),
+        .o_rd_data_a(rf_value[0]),.o_rd_data_b(rf_value[1]),.o_rd_data_c(rf_value[2]),.o_rd_data_d(rf_value[3]));
+    arm925t_front_decode u_front_decode (.i_serial_continue(serial_continue),.o_dbg_fetch(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_return_next_tag(6'd0),.o_return_match(),.i_load_valid('0),.i_load_speculate('0),
+        .i_a_finish(1'b0),.o_load_wait(),.o_writer_check(),.i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(rf_row),.o_writes(),.o_early(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.*);
 endmodule

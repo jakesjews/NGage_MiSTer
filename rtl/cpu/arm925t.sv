@@ -6,9 +6,8 @@
 // (arm925t_core and the stage files beside it) with caches, MMU, CP15,
 // register file and writeback that are derived from the ZAP processor
 // (Revanth Kamaraj, GPL-3.0-or-later; rtl/cpu/NOTICE says which files).
-// Every module is arm925t_*; this file is the top and holds the core's
-// configuration (the two cache sizes are its only parameters). docs/CPU.md describes the design, the deviations from a
-// real ARM925T and the tests.
+// This is the top. See docs/CPU.md for the design, differences from
+// the phone and tests.
 //
 // Quartus compiles rtl/cpu/arm925t_gen.v, which tools/gen_cpu.sh makes from
 // this file and rtl/cpu/arm925t_*.sv with sv2v.
@@ -22,31 +21,21 @@
 //     (bus_be[0] = bits 7:0). Reads always return the whole word.
 //   * bus_burst = 1: this beat is part of a cache-line burst and another beat
 //     follows in bus_bte order (00: linear, 01: wrap four words). D-cache
-//     16-byte fills start at the requested word; other fills and write-backs
+//     16-byte fills and I-cache critical-word-first fills can wrap. Write-backs
 //     start at word zero. bus_burst is high on all but the last beat.
 //     Everything else (uncached data, MMU table walks, cache-off fetches)
 //     is a single beat with bus_burst = 0.
 //   * bus_err completes the beat. Uncached data/table walks can data-abort
 //     and fetches can prefetch-abort. Cacheable D-cache fills consume the
 //     returned data without a data abort.
-//   * The bus outputs come straight from flip-flops in arm925t_wb_merger.
+//   * Control and address are registered. The grant selects registered write data.
 // Interrupts are level-sensitive and active high (the inverse of the
 // ARM925T's nIRQ/nFIQ); they pass a two-flop synchroniser (arm925t_sync2).
 // reset is synchronous and active high; drive it from a flip-flop.
-module arm925t #(
-	// The caches' sizes in bytes: 32 KB each, two ways of 1024 sets, where
-	// the phone's ARM925T has 16 KB for instructions and 8 KB for data.
-	// The core is built for speed, not for the phone's pace: more of a
-	// game's code and data stays cached. (The releases up to
-	// NGage_20261114 had these sizes too, those from 2026-11-16 to
-	// 2026-12-02 the phone's, by a menu option at the end.) CP15's cache
-	// type register reports the phone's sizes all the same, and a line
-	// operation by index visits the sets the firmware does not know of
-	// (arm925t_cache_tag_ram, INDEX_SIZE). They are parameters for tests
-	// with other sizes.
-	parameter int ICACHE_SIZE = 32768,
-	parameter int DCACHE_SIZE = 32768
-) (
+// Both caches are 32 KiB with two ways and 16-byte lines. CP15 reports
+// the phone's cache type. An indexed D-cache operation visits every set
+// that shares the firmware's index (arm925t_cache_tag_ram).
+module arm925t (
 	input  logic        clk,
 	input  logic        reset,
 
@@ -102,11 +91,6 @@ module arm925t #(
 	output logic [31:0] dbg_d_rdata
 );
 
-	// Apart from the two cache sizes above, the configuration is the
-	// core's one configuration: constants, not parameters, so that no
-	// build and no test runs with another.
-	// Cache geometry: 2-way with LRU replacement, 16-byte lines
-	// (docs/CPU.md); the sizes are below.
 	localparam int ICACHE_WAYS = 2;
 	localparam int DCACHE_WAYS = 2;
 	localparam int CACHE_LINE  = 16;
@@ -134,12 +118,9 @@ module arm925t #(
 
 	arm925t_top #(
 		.CP15_ID         (32'h54029252),
-		.CP15_CTYPE      (32'h05109149),
 		.RESET_VECTOR    (RESET_VECTOR),
-		.CODE_CACHE_SIZE     (32'(ICACHE_SIZE)),
 		.CODE_CACHE_LINE     (32'(CACHE_LINE)),
 		.CODE_CACHE_WAYS     (32'(ICACHE_WAYS)),
-		.DATA_CACHE_SIZE     (32'(DCACHE_SIZE)),
 		.DATA_CACHE_LINE     (32'(CACHE_LINE)),
 		.DATA_CACHE_WAYS     (32'(DCACHE_WAYS)),
 		.DATA_SPAGE_TLB_ENTRIES (32'(DTLB_SPAGE_SETS)),

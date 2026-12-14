@@ -48,16 +48,15 @@ con=lambda golden:',\n'.join([f'.{n}({"gold_" if golden and n in outs+gold_outs 
 checks='\n'.join(f'assert({n} === gold_{n}) else $fatal(1,"cfg %0d cycle %0d {n}",CFG,cycle);' for n in outs)
 checks+='\n'+'\n'.join(f'assert(dut.{n} === gold.{n}) else $fatal(1,"cfg %0d cycle %0d {n}",CFG,cycle);' for n in ['valid_q','dirty_q','lru_q','state_ff'])
 rand='\n'.join(f'{n} = $random(rng);' for n in all_ins if n not in ['i_clk','i_reset'])
-# The D-cache's 8 KB (256 sets) and, in a second instance, the I-cache's
-# 16 KB (512 sets): the core's two sizes.
+# Exercise the accepted-hit update both ways at full capacity.
 tb='''`include "arm925t_defines.svh"
 `include "zap_defines.svh"
-module test #(parameter CFG=0, parameter WAYS=2,
- parameter CACHE_SIZE=8192, parameter CACHE_LINE=16)(output logic done);
-localparam INDEX_SIZE=CACHE_SIZE;
+module test #(parameter CFG=0)(output logic done);
+localparam WAYS=2, CACHE_LINE=16, CACHE_SIZE=`ARM925T_CACHE_BYTES;
 '''+decl+f'''
-gold_cache_tag_ram #(.SHORT_READ(1'b1),.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),.ACCEPTED_HIT_UPDATE(CFG%2)) gold ({con(True)});
-arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),.ACCEPTED_HIT_UPDATE(CFG%2)) dut ({con(False)});
+// The reference needs the firmware's 256-set maintenance index explicitly.
+gold_cache_tag_ram #(.INDEX_SIZE(8192),.SHORT_READ(1'b1),.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),.ACCEPTED_HIT_UPDATE(CFG%2)) gold ({con(True)});
+arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_LINE(CACHE_LINE),.ACCEPTED_HIT_UPDATE(CFG%2)) dut ({con(False)});
 integer rng=32'h187a62+CFG,cycle;
 integer hits=0,held=0,cleans=0,clears=0,lines=0,hum=0,collisions=0;
 task tick;
@@ -99,11 +98,11 @@ initial begin
   i_cache_tag_wr_en=i_cache_tag_wr_en&&(cycle%4==0);
   i_accepted_hit=i_accepted_hit&&(cycle%4==0);
   i_access=i_access&&(cycle%4==0);
-  if(cycle<8192) begin
+  if(cycle<32768) begin
    // Initialize all lines with every single-byte mask, collision and hold.
-   i_idle=0; i_cache_tag_wr_en=1; i_accepted_hit=0; i_access=0; i_cache_way=1'(cycle>>8);
-   i_address=32'((cycle&511)<<4); i_address_nxt=i_address;
-   i_cache_line_ben=16'(1<<(cycle>>9));
+   i_idle=0; i_cache_tag_wr_en=1; i_accepted_hit=0; i_access=0; i_cache_way=1'(cycle>>10);
+   i_address=32'((cycle&1023)<<4); i_address_nxt=i_address;
+   i_cache_line_ben=16'(1<<(cycle>>11));
   end
   tick();
  end
@@ -130,8 +129,8 @@ endmodule
 module short_miter;
 wire [1:0] done;
 test #(.CFG(0)) a(done[0]);
-test #(.CFG(1),.CACHE_SIZE(16384)) b(done[1]);
-initial begin wait(&done); $display("PASS: old/new cache edges at the core's two cache sizes, all common outputs and registered metadata"); $finish; end
+test #(.CFG(1)) b(done[1]);
+initial begin wait(&done); $display("PASS: old/new cache edges at 32 KiB, all common outputs and registered metadata"); $finish; end
 endmodule
 '''
 (b/'tb.sv').write_text(tb)

@@ -30,7 +30,6 @@ parameter logic [31:0] LPAGE_TLB_ENTRIES   = 32'd32,
 parameter logic [31:0] SPAGE_TLB_ENTRIES   = 32'd256,
 parameter logic [31:0] SECTION_TLB_ENTRIES = 32'd64,
 parameter logic [31:0] FPAGE_TLB_ENTRIES   = 32'd64,
-parameter logic [31:0] CPSR_MODE           = 32'd4,
 // ARM925T: the small-page TLB is SPAGE_TLB_WAYS-way set-associative (1, 2
 // or 4 ways of SPAGE_TLB_ENTRIES sets each, indexed by VA[19:12] upward as
 // before). The ARM925T's TLBs are fully associative, so two pages never
@@ -73,7 +72,7 @@ input   logic    [31:0]  i_address_nxt,
 input   logic            i_hold,
 
 // CPSR, SR, DAC register.
-input   logic    [CPSR_MODE:0] i_cpsr,
+input   logic                  i_user,
 input   logic    [1:0]   i_sr,
 input   logic    [31:0]  i_dac_reg,
 input   logic    [31:0]  i_baddr,
@@ -91,6 +90,8 @@ output  logic            o_cacheable,
 output  logic            o_bufferable,
 output  logic            o_wt,          // ARM925T: write-through page (C=1 B=0).
 output  logic            o_busy,
+output  logic            o_access_busy,
+output logic             o_idle_store_ok,
 output logic             o_hit_ready,
 output  logic            o_hit_ok,      // ARM925T: registered check, independent of walker IDLE.
 output  logic            o_hit_ok_short, // ARM925T: o_hit_ok's unretimed copy (arm925t_tlb_check)
@@ -124,11 +125,16 @@ assign o_wb_dat_nxt = 32'd0;
 `include "arm925t_localparams.svh"
 `include "arm925t_defines.svh"
 
-logic [`ARM925T_SECTION_TLB_WDT-1:0]     setlb_wdata, setlb_rdata, setlb_rdata_pre;
-logic [`ARM925T_LPAGE_TLB_WDT-1:0]       lptlb_wdata, lptlb_rdata, lptlb_rdata_pre;
+// Decode the domain number once, on fill. Keep this one-hot
+// selector in the same entry as the descriptor so holds, collisions
+// and invalidations always affect both. C3 itself remains live.
+logic [15:0] se_domain, lp_domain, fp_domain;
+logic [SPAGE_TLB_WAYS-1:0][15:0] sp_domain;
+logic [`ARM925T_SECTION_TLB_WDT-1:0]     setlb_wdata, setlb_rdata_pre;
+logic [`ARM925T_LPAGE_TLB_WDT-1:0]       lptlb_wdata, lptlb_rdata_pre;
 logic [`ARM925T_SPAGE_TLB_WDT-1:0]       sptlb_wdata;
-logic [SPAGE_TLB_WAYS-1:0][`ARM925T_SPAGE_TLB_WDT-1:0] sptlb_rdata, sptlb_rdata_pre;
-logic [`ARM925T_FPAGE_TLB_WDT-1:0]       fptlb_wdata, fptlb_rdata, fptlb_rdata_pre;
+logic [SPAGE_TLB_WAYS-1:0][`ARM925T_SPAGE_TLB_WDT-1:0] sptlb_rdata_pre;
+logic [`ARM925T_FPAGE_TLB_WDT-1:0]       fptlb_wdata, fptlb_rdata_pre;
 
 logic                            sptlb_wen, lptlb_wen, setlb_wen;
 logic                            lptlb_ren, setlb_ren;
@@ -159,7 +165,7 @@ wire                             walk_go = CHECK_WALK ||
                                            (walk_ok_q1 && walk_ok_q2 && !answered_q && i_access);
 logic [7:0]                      fsr;
 logic [31:0]                     far;
-logic                            cacheable;
+logic                            cacheable, store_ok;
 logic                            wt;           // ARM925T
 logic [31:0]                     phy_addr;
 logic [31:0]                     tlb_address;
@@ -280,19 +286,18 @@ localparam [31:0] W = max (
 
 assign unused = |{i_address_nxt[9:0], tlb_address[9:0], i_address_nxt[31:W],
                        tlb_address[31:W], u0, u1, u2, u3, u4, u5,
-                       setlb_rdata, sptlb_rdata, lptlb_rdata, fptlb_rdata,
                        setlb_ren, sptlb_ren, lptlb_ren, fptlb_ren
                        };
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_SECTION_TLB_WDT), .DEPTH(SECTION_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_SECTION_TLB_WDT), .DEPTH(SECTION_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_section_tlb (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (setlb_wdata),
+.i_wdata        ({16'b1 << setlb_wdata[`ARM925T_SECTION_TLB__DAC_SEL], setlb_wdata}),
 .i_wen          (setlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -300,22 +305,22 @@ u_section_tlb (
 .i_raddr        (i_address_nxt[`ARM925T_VA__SECTION_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__SECTION_INDEX]),
 
-.o_rdata        (setlb_rdata),
+.o_rdata        (),
 .o_rdav         (setlb_ren),
 
-.o_rdata_pre    (setlb_rdata_pre),
+.o_rdata_pre    ({se_domain, setlb_rdata_pre}),
 .o_rdav_pre     (setlb_ren_pre)
 );
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_LPAGE_TLB_WDT), .DEPTH(LPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_LPAGE_TLB_WDT), .DEPTH(LPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_lpage_tlb   (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (lptlb_wdata),
+.i_wdata        ({16'b1 << lptlb_wdata[`ARM925T_LPAGE_TLB__DAC_SEL], lptlb_wdata}),
 .i_wen          (lptlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -323,10 +328,10 @@ u_lpage_tlb   (
 .i_raddr        (i_address_nxt[`ARM925T_VA__LPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__LPAGE_INDEX]),
 
-.o_rdata        (lptlb_rdata),
+.o_rdata        (),
 .o_rdav         (lptlb_ren),
 
-.o_rdata_pre    (lptlb_rdata_pre),
+.o_rdata_pre    ({lp_domain, lptlb_rdata_pre}),
 .o_rdav_pre     (lptlb_ren_pre)
 );
 
@@ -410,13 +415,13 @@ begin: l_spage_way
 
 assign sptlb_wen_way[w] = sptlb_wen && (sp_way == w);
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_SPAGE_TLB_WDT), .DEPTH(SPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_SPAGE_TLB_WDT), .DEPTH(SPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_spage_tlb   (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (sptlb_wdata),
+.i_wdata        ({16'b1 << sptlb_wdata[`ARM925T_SPAGE_TLB__DAC_SEL], sptlb_wdata}),
 .i_wen          (sptlb_wen_way[w]),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -424,10 +429,10 @@ u_spage_tlb   (
 .i_raddr        (i_address_nxt[`ARM925T_VA__SPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__SPAGE_INDEX]),
 
-.o_rdata        (sptlb_rdata[w]),
+.o_rdata        (),
 .o_rdav         (sptlb_ren[w]),
 
-.o_rdata_pre    (sptlb_rdata_pre[w]),
+.o_rdata_pre    ({sp_domain[w], sptlb_rdata_pre[w]}),
 .o_rdav_pre     (sptlb_ren_pre[w])
 );
 
@@ -435,13 +440,13 @@ end: l_spage_way
 
 // ----------------------------------------------------------------------------
 
-arm925t_tlb_buffer #(.WIDTH(`ARM925T_FPAGE_TLB_WDT), .DEPTH(FPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
+arm925t_tlb_buffer #(.WIDTH(16 + `ARM925T_FPAGE_TLB_WDT), .DEPTH(FPAGE_TLB_ENTRIES), .READ_THROUGH(CHECK_WALK))
 u_fpage_tlb (
 .i_clk          (i_clk),
 .i_reset        (i_reset),
 .i_clken        (!i_hold),
 
-.i_wdata        (fptlb_wdata),
+.i_wdata        ({16'b1 << fptlb_wdata[`ARM925T_FPAGE_TLB__DAC_SEL], fptlb_wdata}),
 .i_wen          (fptlb_wen),
 
 .i_inv          (i_inv | !i_mmu_en),
@@ -449,10 +454,10 @@ u_fpage_tlb (
 .i_raddr        (i_address_nxt[`ARM925T_VA__FPAGE_INDEX]),
 .i_waddr        (tlb_address[`ARM925T_VA__FPAGE_INDEX]),
 
-.o_rdata        (fptlb_rdata),
+.o_rdata        (),
 .o_rdav         (fptlb_ren),
 
-.o_rdata_pre    (fptlb_rdata_pre),
+.o_rdata_pre    ({fp_domain, fptlb_rdata_pre}),
 .o_rdav_pre     (fptlb_ren_pre)
 );
 
@@ -464,7 +469,6 @@ arm925t_tlb_check #(
 .SECTION_TLB_ENTRIES(SECTION_TLB_ENTRIES),
 .FPAGE_TLB_ENTRIES(FPAGE_TLB_ENTRIES),
 .SPAGE_TLB_WAYS(SPAGE_TLB_WAYS),
-.CPSR_MODE(ARM925T_CPSR_MODE),
 .MMU_OFF_CACHEABLE(MMU_OFF_CACHEABLE)
 )
 u_tlb_check (
@@ -476,24 +480,29 @@ u_tlb_check (
 .i_rd           (i_rd_check),
 .i_wr           (i_wr_check),
 
-.i_cpsr         (i_cpsr),
+.i_user         (i_user),
 .i_sr           (i_sr),
 .i_dac_reg      (i_dac_reg),
 
+.i_sp_domain    (sp_domain),
 .i_sptlb_rdata  (sptlb_rdata_pre),
 .i_sptlb_rdav   (sptlb_ren_pre),
 
+.i_lp_domain    (lp_domain),
 .i_lptlb_rdata  (lptlb_rdata_pre),
 .i_lptlb_rdav   (lptlb_ren_pre),
 
+.i_se_domain    (se_domain),
 .i_setlb_rdata  (setlb_rdata_pre),
 .i_setlb_rdav   (setlb_ren_pre),
 
+.i_fp_domain    (fp_domain),
 .i_fptlb_rdata  (fptlb_rdata_pre),
 .i_fptlb_rdav   (fptlb_ren_pre),
 
 .o_walk         (walk),
 .o_walk_va      (walk_va),
+.o_store_ok     (store_ok),
 .o_hit_ok       (o_hit_ok),
 .o_hit_ok_short (o_hit_ok_short),
 .o_fsr          (fsr),
@@ -507,6 +516,7 @@ u_tlb_check (
 
 // ----------------------------------------------------------------------------
 
+logic fsm_waiting;
 arm925t_tlb_fsm #(
 .LPAGE_TLB_ENTRIES      (LPAGE_TLB_ENTRIES),
 .SPAGE_TLB_ENTRIES      (SPAGE_TLB_ENTRIES),
@@ -522,6 +532,8 @@ arm925t_tlb_fsm #(
 .i_walk_go      (walk_go),
 .i_fsr          (fsr),
 .i_far          (far),
+.i_next_far     (i_address_check[31:10]),
+.i_hold_far     (i_hold),
 .i_cacheable    (cacheable),
 .i_phy_addr     (phy_addr),
 
@@ -535,6 +547,7 @@ arm925t_tlb_fsm #(
 .o_phy_addr     (o_phy_addr),
 .o_cacheable    (o_cacheable),
 .o_busy         (fsm_busy),
+.o_waiting      (fsm_waiting),
 .o_hit_ready    (o_hit_ready),
 
 .o_setlb_wdata  (setlb_wdata),
@@ -589,6 +602,31 @@ always_ff @(posedge i_clk)
         else if (!i_hold) check_stale <= 1'b0;
 
 assign o_busy = fsm_busy || ((check_stale || !walk_go) && walk && i_mmu_en);
+
+// Resolve a request's retry before the fetch stage can cancel it.
+// An outstanding walk always waits. A new walk either starts at an
+// idle cache or waits for permission. During a fill the walk cannot
+// start, but a stale check or a closed walk gate still blocks it.
+// Keep the actual access on the FSM's start, fault and update paths.
+wire walk_permitted = CHECK_WALK || (walk_ok_q1 && walk_ok_q2 && !answered_q);
+assign o_access_busy = fsm_waiting ||
+                       (i_mmu_en && walk && (i_idle || check_stale || !walk_permitted));
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && (i_idle || i_access))
+        assert (o_access_busy == o_busy) else $fatal(1,"Incorrect retry before fetch cancellation");
+// synthesis translate_on
+
+// With the cache idle and translation enabled, a walk blocks the
+// request even if it is stale. A non-walk checks the FSR in IDLE and
+// TRANSLATION_FAULT, exactly the two states in o_hit_ready. With the
+// MMU off a held check may predate the change. Keep the state
+// check. The FSM cannot accept a new walk while the MMU is off.
+assign o_idle_store_ok = i_mmu_en ? (o_hit_ready && store_ok) :
+                                    (cacheable && !fsm_waiting);
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && !i_mmu_en)
+        assert(fsm_busy == fsm_waiting) else $fatal(1, "TLB started a walk with MMU off");
+// synthesis translate_on
 
 endmodule : arm925t_tlb
 

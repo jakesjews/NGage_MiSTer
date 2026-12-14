@@ -177,7 +177,6 @@ module flash_save #(
 	always_ff @(posedge clk) begin
 		note  <= 2'd0;
 		saved <= 1'b0;
-		if (save_now && !forced) force_q <= 1'b1;
 		forced <= save_now;
 
 		// changes
@@ -273,7 +272,7 @@ module flash_save #(
 						during <= 1'b0;
 						st     <= S_SCAN;
 					end
-				end else if (force_q && saving_on && !pending) begin
+				end else if (force_q && saving_on && !pending && !dirty_mark) begin
 					force_q <= 1'b0;
 					saved   <= 1'b1;
 				end
@@ -295,7 +294,8 @@ module flash_save #(
 					ptr    <= '0;
 					during <= 1'b0;
 					st     <= S_SCAN;
-				end else begin
+				end else if (!dirty_mark) begin
+					// q_empty cannot see a block pushed on this edge.
 					pending <= 1'b0;
 					if (force_q) saved <= 1'b1;
 					force_q <= 1'b0;
@@ -314,7 +314,7 @@ module flash_save #(
 				end else if (qmode) begin
 					st <= S_QNEXT;
 				end else if (&ptr) begin
-					if (during) begin
+					if (during || dirty_mark) begin
 						ptr    <= '0;
 						during <= 1'b0;
 						st     <= S_SCAN;
@@ -363,6 +363,9 @@ module flash_save #(
 
 			default: ;
 		endcase
+
+		// A new manual request wins over a pass finishing on this edge.
+		if (save_now && !forced) force_q <= 1'b1;
 
 		// A new mount drops pending work for the old backing file.
 		if (img_mounted) begin

@@ -1,10 +1,8 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
-@ Enlarged two-way D-cache: the reported 8 KB index operations must cover
-@ every physical set colour. Exact dirty/writeback/invalidation checks at
-@ VA[12]=0/1, both TI ways and C=0; unrelated sets and VA ops stay targeted.
-@ Also move a page to an alias with the opposite VA[12], with the kernel's
-@ full index sweep between owners. The supported experiment is 16 KB/two
-@ ways; this same binary also checks the unchanged 8 KB/two-way default.
+@ The 32 KiB D-cache has four physical sets for each firmware index.
+@ Check dirty data, writeback and invalidation in every VA[13:12] colour,
+@ on both TI ways and with C=0. VA operations must still be selective.
+@ Also transfer a page between two aliases across a kernel index sweep.
 @@ qemu: no
 	.include "test.inc"
 	.include "mmu.inc"
@@ -12,6 +10,10 @@
 	.equ B0, 0x00430E00
 	.equ A1, 0x00421E00
 	.equ B1, 0x00431E00
+	.equ A2, 0x00422E00
+	.equ B2, 0x00432E00
+	.equ A3, 0x00423E00
+	.equ B3, 0x00433E00
 	.equ OTHER, 0x00422D00
 	.equ UNC, 0x20000000
 	.equ ALIAS, 0x30000000
@@ -19,6 +21,10 @@
 	.equ UB0, UNC + 0x30E00
 	.equ UA1, UNC + 0x21E00
 	.equ UB1, UNC + 0x31E00
+	.equ UA2, UNC + 0x22E00
+	.equ UB2, UNC + 0x32E00
+	.equ UA3, UNC + 0x23E00
+	.equ UB3, UNC + 0x33E00
 	.equ UOTHER, UNC + 0x22D00
 	.text
 	.arm
@@ -56,9 +62,8 @@ test_main:
 	ldr	r5, =B0
 	ldr	r6, =A1
 	ldr	r7, =B1
-	ldr	r8, =OTHER
 
-	@ 1. C=1 selects one architectural way, across both physical colours.
+	@ 1. C=1 selects one architectural way, across all four colours.
 	bl	prepare
 	mov	r0, #4
 	mcr	p15, 0, r0, c15, c1, 0
@@ -66,12 +71,19 @@ test_main:
 	mcr	p15, 0, r0, c7, c10, 2
 	MEMCHECK UA0, 0xA2
 	MEMCHECK UA1, 0xC2
+	MEMCHECK UA2, 0x12
+	MEMCHECK UA3, 0x32
+	MEMCHECK UB0, 0xB1
+	MEMCHECK UB2, 0x21
+	MEMCHECK UB3, 0x41
 	MEMCHECK UB1, 0xD1	@ other way still dirty, not cleaned
 	MEMCHECK UOTHER, 0xE1	@ unrelated index untouched
 	ldr	r0, =0x80000E00
 	mcr	p15, 0, r0, c7, c10, 2
 	MEMCHECK UB0, 0xB2
 	MEMCHECK UB1, 0xD2
+	MEMCHECK UB2, 0x22
+	MEMCHECK UB3, 0x42
 	CHECKPOINT
 
 	@ 2. Discard reaches the upper colour, without cleaning it or way 1.
@@ -83,6 +95,10 @@ test_main:
 	ldr	r1, [r7]
 	CHECK	r1, 0xD2
 	MEMCHECK UB1, 0xD1
+	MEMCHECK UA3, 0x31
+	MEMCHECK UB3, 0x41
+	MEMCHECK A3, 0x31
+	MEMCHECK B3, 0x42
 	CHECKPOINT
 
 	@ 3. C=0 clean+invalidate covers both ways and all physical colours.
@@ -95,6 +111,10 @@ test_main:
 	MEMCHECK UB0, 0xB2
 	MEMCHECK UA1, 0xC2
 	MEMCHECK UB1, 0xD2
+	MEMCHECK UA2, 0x12
+	MEMCHECK UB2, 0x22
+	MEMCHECK UA3, 0x32
+	MEMCHECK UB3, 0x42
 	ldr	r2, =UA1
 	mov	r0, #0xC3
 	str	r0, [r2]
@@ -107,6 +127,9 @@ test_main:
 	bl	prepare
 	mcr	p15, 0, r6, c7, c10, 1
 	MEMCHECK UA1, 0xC2
+	MEMCHECK UA0, 0xA1
+	MEMCHECK UA2, 0x11
+	MEMCHECK UA3, 0x31
 	MEMCHECK UB1, 0xD1
 	MEMCHECK UOTHER, 0xE1
 	ldr	r2, =UA1
@@ -122,6 +145,7 @@ test_main:
 	bl	prepare
 	bl	kernel_sweep
 	MEMCHECK UA1, 0xC2
+	MEMCHECK UB3, 0x42
 	ldr	r9, =(ALIAS + 0xE00)
 	ldr	r1, [r9]
 	CHECK	r1, 0xC2
@@ -140,33 +164,25 @@ prepare:
 	mov	r0, #0
 	mcr	p15, 0, r0, c7, c10, 0
 	mcr	p15, 0, r0, c7, c6, 0
-	ldr	r2, =UA0
-	mov	r0, #0xA1
+	@ Install way 0 then way 1 of each set. The uncached copy has
+	@ a low nibble of 1 and the dirty cached copy a low nibble of 2.
+	.macro DIRTY_LINE addr, value
+	ldr	r2, =U\addr
+	mov	r0, #\value
 	str	r0, [r2]
-	ldr	r2, =UB0
-	mov	r0, #0xB1
+	ldr	r2, =\addr
+	add	r0, r0, #1
 	str	r0, [r2]
-	ldr	r2, =UA1
-	mov	r0, #0xC1
-	str	r0, [r2]
-	ldr	r2, =UB1
-	mov	r0, #0xD1
-	str	r0, [r2]
-	ldr	r2, =UOTHER
-	mov	r0, #0xE1
-	str	r0, [r2]
-	@ At 16 KB, A0/A1 fill way 0 of their sets, B0/B1 way 1.
-	@ At 8 KB A0/B0 have already been evicted before A1/B1 occupy the set.
-	mov	r0, #0xA2
-	str	r0, [r4]
-	mov	r0, #0xB2
-	str	r0, [r5]
-	mov	r0, #0xC2
-	str	r0, [r6]
-	mov	r0, #0xD2
-	str	r0, [r7]
-	mov	r0, #0xE2
-	str	r0, [r8]
+	.endm
+	DIRTY_LINE A0, 0xA1
+	DIRTY_LINE B0, 0xB1
+	DIRTY_LINE A1, 0xC1
+	DIRTY_LINE B1, 0xD1
+	DIRTY_LINE A2, 0x11
+	DIRTY_LINE B2, 0x21
+	DIRTY_LINE A3, 0x31
+	DIRTY_LINE B3, 0x41
+	DIRTY_LINE OTHER, 0xE1
 	mov	pc, lr
 
 kernel_sweep:

@@ -21,12 +21,8 @@
 // zap_ram_simple.sv; the changes made for this core are marked "ARM925T:"
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
-// This is a pipelined memory macro for high performance. This memory
-// has a 3 cycle read latency, but can operate at high speeds. The core
-// SRAM inferred is a read-first memory. Match logic is provided to ensure
-// the latest write data to a colliding address is picked up onto the
-// output.
-//
+// ARM925T: one registered read with an independent write strobe. The
+// cache supplies its own collision bypass. The TLB uses the local one.
 
 module arm925t_ram #(
         parameter logic [31:0] WIDTH = 32'd32,
@@ -38,10 +34,10 @@ module arm925t_ram #(
         // Clock.
         input logic                          i_clk,
 
-        // SRAM clock enable/read enable.
-        input logic                          i_clken,
+        // Read enable.
+        input logic                          i_rd_en,
 
-        // Write enable. Needs i_clken=1 to actually write.
+        // Write strobe, including any required stall check.
         input logic                          i_wr_en,
 
         // Write data and address.
@@ -51,10 +47,9 @@ module arm925t_ram #(
         // Read address and data.
         input logic [$clog2(DEPTH)-1:0]      i_rd_addr,
 
-        // 2 cycle delayed read data.
+        // Both names refer to the same registered read.
         output logic [WIDTH-1:0]             o_rd_data_pre,
 
-        // 3 cycle delayed read data.
         output logic [WIDTH-1:0]             o_rd_data
 );
 // ARM925T: one enabled RAM edge. Capture the colliding write on that edge;
@@ -64,8 +59,8 @@ if (1) begin : g_short
     logic [WIDTH-1:0] mem [DEPTH-1:0];
     logic [WIDTH-1:0] read_data, write_data;
     logic forward_write;
-    always_ff @(posedge i_clk) if (i_clken) begin
-        if (i_wr_en) mem[i_wr_addr] <= i_wr_data;
+    always_ff @(posedge i_clk) if (i_wr_en) mem[i_wr_addr] <= i_wr_data;
+    always_ff @(posedge i_clk) if (i_rd_en) begin
         read_data <= mem[i_rd_addr];
         write_data <= i_wr_data;
         forward_write <= i_wr_en && i_wr_addr == i_rd_addr;
@@ -100,6 +95,9 @@ module arm925t_ram_bytes #(
         // Intel's primitive directly: Quartus 17 does not infer byte enables
         // from sv2v's form of an array written a byte at a time (it became
         // flip-flops).
+        // The byte enables already include the way and write permission.
+        // An all-zero mask leaves the word intact. Don't reduce all 16
+        // lanes back onto the same RAM's write enable.
         localparam integer W = 8*BYTES;
         altsyncram #(
                 .operation_mode("DUAL_PORT"), .ram_block_type("M10K"), .intended_device_family("Cyclone V"),
@@ -113,7 +111,7 @@ module arm925t_ram_bytes #(
                 .read_during_write_mode_mixed_ports("OLD_DATA"),
                 .address_aclr_b("NONE"), .outdata_aclr_b("NONE")
         ) u_ram (
-                .clock0(i_clk), .clocken0(i_clken), .wren_a(|i_wr_en), .address_a(i_wr_addr), .data_a(i_wr_data),
+                .clock0(i_clk), .clocken0(i_clken), .wren_a(1'b1), .address_a(i_wr_addr), .data_a(i_wr_data),
                 .byteena_a(i_wr_en), .address_b(i_rd_addr), .rden_b(1'b1), .q_b(o_rd_data)
         );
 endmodule

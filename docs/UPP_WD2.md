@@ -142,6 +142,16 @@ levels from the status bits. The card model does MMC 3.x identification
 CID/CSD come from `<image>.cid`/`.csd` sidecars (16 bytes binary, or hex);
 without them it uses a generic CID and a CSD sized to the image.
 
+For a long reply (R2, the CID or CSD), EPBUS reads three words on
+MMCCmdRdy and the fourth on MMCCmdIdle. The loop starts at 0x503F49B0
+in 4.03, 0x503F51CC in QD 4.10 and 0x503F550C in QD 4.60. If the CPU
+services the first word after the transfer ends, source 23 can win over
+24 and 4.03 rejects a valid card before reading sector zero. See the
+[ngage-v5 trace](https://github.com/asturur/test_template_1/blob/70b8ef3ea2855699bbadbebbaabac3c796504cef/docs/mmc-r2-order.md).
+The RTL holds off just the idle interrupt while more than one valid R2
+word remains. Bit 3 still reports wire activity for polling. A missing
+reply or a CRC error can signal idle without any FIFO reads.
+
 ## LCD bus interface (0x0C121200) — `ngage_lcd.c`
 
 | Offset | Name / guess | Behaviour | Evidence | Conf. |
@@ -266,6 +276,19 @@ media type must be 6, EMediaFlash).
 
 ## NOR flash (CS0, CS1) — `ngage_flash.c`
 
+The experimental RTL bridge uses a synchronous enable at 104/3 MHz for
+the x16 flash bus (Nokia NEM-4 service manual, issue 2, section 7, p. 7-7).
+The three NOR interfaces and UPP share that enable. Full-word and burst
+array reads use the wide DDR buffer and take two flash slots per word once
+data is available. Partial reads, commands and status go through registered
+x16 requests and replies. The CPU, SDRAM, DDR capture and NOR busy timers
+keep their 104 MHz clock. DDR and fast program completions wait in a
+register for the next flash slot. Only transfers between registers that
+update on the shared enable get three cycles in `NGage.sdc`. The model uses
+the same cadence for QD. The QD rate and exact wait states remain
+unverified. Run
+`make -C sim upp` to check the cadence and chip selection.
+
 | Item | Model | Evidence | Conf. |
 |---|---|---|---|
 | Command set | AMD: unlock `0xAAA`/`0x554` (word `0x555`/`0x2AA`), `0xA0` program, `0x80`…`0x30` sector erase, `0x90` autoselect, `0x98` CFI, `0xF0` reset; Samsung `0x60` block lock/unlock accepted, blocks never locked | bootstrap `0x0C004748` routines; medint.pdd `0x5037FE44`, `0x50380020` | A |
@@ -284,11 +307,16 @@ which makes Starter take the (0, 210) list. Holding Call + * + 3 at power-on
 (`model/keys/format-c.txt`) makes EStart erase and format C: as LFFS; the
 same happens without keys when HelperDrv request 1 ("auxstart",
 `0x5037F1C8`) answers 105. HelperDrv answers 100 itself unless variant flag
-bit 0 is set; then it asks NOS service 3 (request 12). The NOS stand-in sets
-the flags to 3 and answers 105, so a blank C: formats itself at the first
-boot (the query is only made when C: does not mount). With 0, C: stayed a
-RAM drive, Starter took the (0, 210) list, found no backup server and the
-kernel faulted in Starter's cleanup (`RArrayBase::Count` on NULL).
+bit 0 is set. With that flag it asks NOS service 3 (request 12).
+The old NOS stand-in returned 105 on a blank drive.
+
+With Nokia NOS, PMM group 212, record 3 selects the startup reason.
+EStart checks it even if C: mounts. A value of 105 erases the volume.
+The [new phone generator](BUILDING.md#startup-files) leaves C: blank
+and sets 105 in just the first PMM catalogue. Nokia NOS initializes
+the remaining sectors for the running firmware (eight 8 KiB sectors
+for QD, four 16 KiB sectors for 4.03). The firmware writes 100 after
+formatting. Both files must persist together.
 
 ## Trace window (0x0DE00000) — `ngage_sti.c`
 

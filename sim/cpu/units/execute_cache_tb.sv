@@ -4,7 +4,7 @@ module execute_cache_tb;
     logic i_clk,i_reset,i_flush,i_ready;
     logic [31:0] i_cpsr,i_backend_target;
     logic i_backend_thumb,i_predictor_clear;
-    logic [39:0] i_locked;
+    logic [6:0] i_locked;
     logic [31:0] i_data;
     logic i_ack,i_error,i_retry,i_fill_pending,i_fill_done,i_fill_fault;
     logic o_execute_ready;
@@ -64,7 +64,7 @@ module execute_cache_tb;
     wire [31:0] bus_addr;
     logic bus_ack=0;
     logic [31:0] bus_data=0;
-    arm925t_icache #(.CACHE_SIZE(16384),.WAYS(2),.CACHE_LINE(16)) cache (
+    arm925t_icache #(.WAYS(2),.CACHE_LINE(16)) cache (
         .i_clk(i_clk),.i_reset(i_reset),.i_walk_ok(1'b1),.i_stall(o_stall),.i_address_check(o_address_check),
         .i_wr_check(1'b0),.i_rd_check(1'b1),.i_address(o_address),.i_address_nxt(o_address_nxt),
         .i_rd(o_request),.i_wr(1'b0),.i_ben(4'hf),.i_dat(32'd0),.o_dat(i_data),
@@ -121,7 +121,7 @@ module execute_cache_tb;
         bit compare;
         if(o_shift_wait)shift_waits++;
         if(o_multiply_wait)multiply_waits++;
-        if(dut.d_hazard)hazards++;
+        if(dut.d_hazard||(dut.d_valid&&dut.d_load_wait))hazards++;
         if(o_valid)check(!o_fault&&!o_pc_write&&!o_memory,"component program stays within executed arithmetic/branch classes");
         if(o_retire_valid)begin
             retired++;compare=1;want=0;

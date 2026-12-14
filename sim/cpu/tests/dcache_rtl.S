@@ -1,17 +1,16 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
 @ The two-way data cache (RTL only): three write-back lines whose addresses
-@ share the set index VA[11:4] (and VA[12:4], so a direct-mapped 8 KB cache
-@ would hold only one of them) are dirtied in turn; what reaches memory,
+@ share the set index VA[13:4] are dirtied in turn. What reaches memory,
 @ read through an uncached alias, tells which lines the set holds and which
 @ one a fill replaces (the least recently used, TI SPRU671), and that the
 @ index operations with TI configuration C = 1 act on the named way.
-@ Set 0xE0: nothing else in the test touches it (the signature pointer the
+@ Physical set 0x1E0: nothing else in the test touches it (the signature pointer the
 @ checkpoints update is in set 0, the stack ends above 0x006FFE00).
 @@ qemu: no
 	.include "test.inc"
 	.include "mmu.inc"
-	.equ	LA,  0x00421E00		@ set 0xE0 of either 4 KB way, three
-	.equ	LB,  0x00431E00		@ tags; VA[12:4] alike too
+	.equ	LA,  0x00421E00		@ set 0x1E0 of either way, three
+	.equ	LB,  0x00431E00		@ tags sharing a firmware index of 0xE0
 	.equ	LC,  0x00441E00
 	.equ	UNC, 0x20000000		@ uncached alias of PA 0x00400000
 	.equ	UA,  UNC + 0x21E00

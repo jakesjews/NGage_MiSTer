@@ -5,11 +5,9 @@
 // THUMB_HALF: a Thumb fetch at pc[1] stores its upper halfword in the low
 // half at queue push, so decode's instruction is the queue's word without
 // a thumb/pc multiplexer behind the head select.
-// HEAD_FF: the queue's head entry is a register of its own, loaded on every
-// edge with the entry that will be at the head after it (the next entry on
-// a pop, the pushed packet when the push lands at the head, the pending
-// and fault bits updated by a finishing fill), so decode reads it straight
-// from flops instead of through the eight-entry select.
+// HEAD_FF: the output selects a registered queue entry, the staged
+// push or the first queue slot after a redirect. No wide enable is
+// driven by a cache response.
 // QUEUE_STAGED: a push is decided late in its clock (the cache's answer for
 // the fetch in F2), and the eight entries' 900 flip-flops sat behind that
 // decision and the tail's decode. The pushed packet is registered whole in
@@ -102,8 +100,14 @@ module arm925t_fetch #(
 
     assign predicted = prediction.predicted && f1.valid &&
                        f1.epoch == epoch && !killed;
-    assign launch_pc = i_redirect ? {i_redirect_target[31:1],1'b0} : predicted ? {prediction.target[31:1],1'b0} : sequential_pc;
-    assign launch_thumb = i_redirect ? i_redirect_thumb : predicted ? prediction.target[0] : sequential_thumb;
+    // A false positive issues a RAM probe only. It cannot request
+    // a bus access, enter the queue or alter the predicted stream.
+    // Keep the sequential PC and probe it on the next advancing edge.
+    wire probe_taken;
+    wire steer = probe_taken && f1.valid && f1.epoch == epoch && !killed;
+    wire alias_probe = steer && !predicted;
+    assign launch_pc = i_redirect ? {i_redirect_target[31:1],1'b0} : steer ? {prediction.target[31:1],1'b0} : sequential_pc;
+    assign launch_thumb = i_redirect ? i_redirect_thumb : steer ? prediction.target[0] : sequential_thumb;
     assign o_address_nxt = launch_pc;
     assign o_address_check = f1.pc;
     assign o_address = f2.pc;
@@ -119,18 +123,17 @@ module arm925t_fetch #(
                   !killed && !i_redirect && f2.epoch == epoch;
     // Registered one-hot selection avoids a binary head decoder driving all
     // packet bits. Only stored queue data appears at this boundary.
-    packet_t head_select_packet, next_packet, pushed, head_next;
-    (* dont_retime *) packet_t head_ff;
+    packet_t next_packet, pushed, head_next;
+    packet_t head_ff;
+    (* dont_retime *) packet_t front_ff;
+    (* dont_retime *) logic pushed_head, redirected_head;
     wire [7:0] next_select = {head_select[6:0],head_select[7]};
     always_comb begin
-        head_select_packet=packet_t'(0);
         next_packet=packet_t'(0);
         for (int q=0;q<8;q++) begin
-            head_select_packet |= queue[q] & {$bits(packet_t){head_select[q]}};
             next_packet |= queue[q] & {$bits(packet_t){next_select[q]}};
         end
         // QUEUE_STAGED: the push of the clock before, where a read selects its entry.
-        if (push_v && head_select[push_tail]) head_select_packet = push_pkt;
         if (push_v && next_select[push_tail]) next_packet = push_pkt;
     end
     // The packet a push writes (the queue entries' own write below).
@@ -143,16 +146,34 @@ module arm925t_fetch #(
         pushed.pending = i_fill_pending && !i_fill_done;
         pushed.prediction = f2_prediction;
     end
-    // HEAD_FF: the entry at the head after this edge, with this edge's writes.
+    // If the queue is empty or its single entry is popping, F2 is
+    // already at the next head. Neither case can see a full queue.
+    // Keep both variable-index head selects off the bypass enable.
+    (* keep *) wire bypass_slot = f2.valid && f2.epoch == epoch && !killed && !i_redirect &&
+                                  (count == 0 || (count == 1 && pop));
+    wire bypass_head = bypass_slot && i_ack && !i_retry;
+    // synthesis translate_off
+    always @(posedge i_clk) if (!i_reset)
+        assert (bypass_head == (push && (pop ? next_select[tail] : head_select[tail])))
+            else $fatal(1,"Wrong F2 queue bypass");
+    // synthesis translate_on
+    // A pop selects the following packet, including a staged push.
+    // A push into an empty head already has its own register. A
+    // redirect resets the pointers, and queue[0] takes a staged push
+    // and any fill update on this edge. Save just those two choices.
     always_comb begin
-        head_next = i_redirect ? (push_v && push_tail == 3'd0 ? push_pkt : queue[0]) : pop ? next_packet : head_ff;
-        if (!i_redirect && push && (pop ? next_select[tail] : head_select[tail])) head_next = pushed;
-        else if (i_fill_done) begin
+        head_next = pop ? next_packet : head_ff;
+        if (i_fill_done) begin
             if (head_next.pending) head_next.fault = head_next.fault || i_fill_fault;
             head_next.pending = 0;
         end
     end
-    always_ff @(posedge i_clk) head_ff <= head_next;
+    always_ff @(posedge i_clk) begin
+        front_ff <= head_next;
+        pushed_head <= bypass_head;
+        redirected_head <= i_redirect;
+    end
+    assign head_ff = pushed_head ? push_pkt : redirected_head ? queue[0] : front_ff;
     assign o_valid = count != 0 && !head_ff.pending && head_ff.epoch == epoch;
     assign pop = o_valid && i_ready;
     assign o_pc = head_ff.pc;
@@ -171,7 +192,7 @@ module arm925t_fetch #(
             .i_clk(i_clk), .i_reset(i_reset), .i_clear(i_predictor_clear),
             .i_lookup(advance), .i_pc(launch_pc), .i_thumb(launch_thumb),
             .i_pc_redirect(i_redirect_target), .i_pc_sequential(sequential_pc),
-            .i_sel_redirect(i_redirect), .i_sel_predicted(predicted),
+            .i_sel_redirect(i_redirect), .i_sel_predicted(steer),
             .i_accept(advance && f1.valid && !i_redirect && !retry && !killed),
             .i_update(i_update), .i_update_pc(i_update_pc), .i_update_target(i_update_target),
             .i_update_thumb(i_update_thumb), .i_update_taken(i_update_taken),
@@ -181,7 +202,7 @@ module arm925t_fetch #(
             .i_repair_count(i_redirect ? i_redirect_count : f2_prediction.count),
             .i_repair_action(i_redirect ? i_redirect_action : 2'd0),
             .i_repair_link(i_redirect_link),
-            .o_hit(prediction.hit), .o_taken(prediction.predicted), .o_target(prediction.target),
+            .o_probe_taken(probe_taken), .o_hit(prediction.hit), .o_taken(prediction.predicted), .o_target(prediction.target),
             .o_state(prediction.state), .o_kind(prediction.kind),
             .o_pointer(prediction.pointer), .o_count(prediction.count)
         );
@@ -223,12 +244,14 @@ module arm925t_fetch #(
                 default: ;
             endcase
             if (advance) begin
-                f1 <= {1'b1,launch_thumb,epoch,launch_pc};
+                f1 <= {!alias_probe,launch_thumb,epoch,launch_pc};
                 f2 <= f1;
                 f2_prediction <= prediction;
                 f2_prediction.predicted <= predicted;
-                sequential_pc <= predicted ? predicted_next : sequential_next;
-                sequential_thumb <= launch_thumb;
+                if (!alias_probe) begin
+                    sequential_pc <= steer ? predicted_next : sequential_next;
+                    sequential_thumb <= launch_thumb;
+                end
                 if (retry || killed) begin
                     f1.valid <= 0;
                     f2.valid <= 0;

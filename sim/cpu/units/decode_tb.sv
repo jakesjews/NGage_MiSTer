@@ -12,9 +12,11 @@ module decode_tb;
     logic [2:0] i_ras_pointer;
     logic [3:0] i_ras_count;
     logic i_wen;
-    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c, i_locked;
+    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c;
+    logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
+    logic i_a_finish=0;
     logic [31:0] i_wr_data_a, i_wr_data_b, i_wr_data_c;
     logic i_ready;
     wire i_ready_payload=i_ready;
@@ -22,11 +24,13 @@ module decode_tb;
     // (16: none).
     logic [5:0] i_wr_tag_a, i_wr_tag_b;
     logic i_wr_pair;
+    logic [6:0] i_wr_tag_c;
     always_comb begin
-        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16;
+        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16; i_wr_tag_c=0;
         for(int r=0;r<40;r++)begin
             if(i_wr_addr_a[r])i_wr_tag_a=6'(r);
             if(i_wr_addr_b[r])i_wr_tag_b=6'(r);
+            if(i_wr_addr_c[r])i_wr_tag_c={1'b1,6'(r)};
         end
         i_wr_pair=|i_wr_addr_b;
     end
@@ -72,12 +76,17 @@ module decode_tb;
     logic [2:0] o_ras_pointer;
     logic [3:0] o_ras_count;
     logic o_hazard;
+    logic [5:0][5:0] i_load_tag='0;
+    logic [5:0] i_load_valid=0,i_load_speculate=0;
+    logic i_w_load_hit=0;
+    wire o_load_wait,o_writer_check,o_writer_m;
+    logic pair_moves=0;
     logic o_redirect, o_redirect_thumb;
     logic [31:0] o_redirect_target, o_redirect_link;
     logic [2:0] o_redirect_pointer;
     logic [3:0] o_redirect_count;
     logic [1:0] o_redirect_action;
-    arm925t_decode dut (.o_held(),.i_serial_continue(1'b1),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_next_load_tag('0),.i_next_load_valid('0),.o_load_wait(),.*);
+    arm925t_decode dut (.o_rf_row(),.o_held(),.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(pair_moves),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.o_pending(),.*);
     wire unused = &{1'b0,o_self_dep,o_shift_pre,o_tag_class,o_ready,o_valid,o_pc,o_instruction,o_pc_base,o_next_pc,o_raw,o_mode,o_thumb,o_fault,o_force_align,o_reg_shift,o_kind,o_condition,o_tag,o_used,o_value,o_dest,o_first,o_last,o_reg_count,o_offset,o_writeback_offset,o_transfer_reg,o_branch_target,o_direct,o_match_taken,o_match_fallthrough,o_predicted,o_pred_hit,o_pred_target,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count,o_hazard,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action};
     int checks=0,cycles=0,redirects=0;
     logic [31:0] last_target=0;
@@ -158,17 +167,51 @@ module decode_tb;
     endtask
     initial begin
         i_clk=0;i_reset=0;i_flush=0;i_valid=0;i_pc=0;i_word=0;i_thumb=0;i_fault=0;i_mode=0;i_predicted=0;i_pred_hit=0;i_pred_target=0;i_pred_state=0;i_pred_kind=0;i_ras_pointer=0;i_ras_count=0;i_wen=0;i_wr_addr_a=0;i_wr_addr_b=0;i_wr_addr_c=0;i_locked=0;i_early_valid=0;i_early_tag=0;i_wr_data_a=0;i_wr_data_b=0;i_wr_data_c=0;i_ready=0;
+        // Compare both raw classifiers to the original expansion followed
+        // by classify(). Include empty register lists and both BL halves.
+        for(int mode=0;mode<2;mode++)begin
+            i_mode=mode==0 ? 5'h10 : 5'h13;
+            for(int op=0;op<65536;op++)begin
+                i_thumb=1;
+                i_word={16'ha55a,op[15:0]};
+                #1;
+                assert(dut.incoming_kind==dut.classify(dut.expanded[31:0],i_word[15:11],
+                    i_thumb,dut.thumb_und,i_mode==5'h10,dut.reg_list==0))
+                    else $fatal(1,"Thumb class word=%h expanded=%h got=%d",i_word,dut.expanded,dut.incoming_kind);
+                i_thumb=0;
+                i_word={op[15:0],op[0] ? 16'h0000 : 16'hf090};
+                #1;
+                assert(dut.incoming_kind==dut.classify(dut.expanded[31:0],i_word[15:11],
+                    i_thumb,dut.thumb_und,i_mode==5'h10,dut.reg_list==0))
+                    else $fatal(1,"ARM class word=%h",i_word);
+            end
+        end
+        i_word=0;
         i_reset=1;i_ready=1;i_mode=5'h13;tick();i_reset=0;seed_rf();
         single(32'he0812003,0);check(o_used==3&&o_tag[0]==1&&o_tag[1]==3&&o_dest[0]==2,"ADD indices");
         check(o_early==0,"unshifted ALU operands are late");
         check(o_writes==1,"ALU has one writer, not the unused Rn lane");
         check(o_value[0]==rf(1)&&o_value[1]==rf(3),"raw operands at S boundary");tick();
+        single(32'he5912000,5);check(o_early==0,"plain LDR can use a late address");tick();
+        single(32'he4812004,5);check(o_early==0&&o_writes==2,"post-index STR updates Rn separately");tick();
+        single(32'he6812003,5);check(o_early==2,"post-index STR captures only the offset");tick();
+        single(32'he1d120b0,5);check(o_early==0,"plain LDRH uses the late base");tick();
+        single(32'he1d121b0,5);check(o_early==1,"split immediate needs an early base");tick();
+        single(32'he19120b3,5);check(o_early==3,"LDRH register offset captures both inputs");tick();
+        single(32'he5912004,5);check(o_early==1,"immediate load captures Rn");tick();
+        single(32'he7812003,5);check(o_early==3&&o_used[3],"store captures Rn and Rm, Rd stays late");tick();
         single(32'he1a02413,0);check(o_early==6,"shift value and amount are early");check(o_reg_shift&&o_used==6&&o_tag[2]==4,"register shift index");tick();
+        single(32'he1a02403,0);check(o_early==0&&o_used==2,"MOV LSL by 8 takes Rm late");tick();
+        single(32'he1a02c23,0);check(o_early==0&&o_used==2,"MOV LSR by 24 takes Rm late");tick();
+        single(32'he1b02403,0);check(o_early==2,"MOVS keeps shift carry in S");tick();
+        single(32'he1a02443,0);check(o_early==2,"MOV ASR stays in S");tick();
+        single(32'he1a02483,0);check(o_early==2,"MOV LSL by 9 stays in S");tick();
         single(32'he10f2000,1);check(o_tag[2]==17&&o_used==4,"MRS CPSR");tick();
         single(32'he14f3000,1);check(o_tag[2]==37,"MRS banked SPSR");tick();
-        single(32'he591200c,5);check(o_writes==1,"load without writeback writes only Rd");check(o_used==1&&o_dest[0]==2,"immediate load indices");tick();
+        single(32'he591200c,5);check(o_writes==1,"load without writeback writes only Rd");
+        check(o_used==9&&o_tag[0]==1&&o_tag[3]==2&&o_dest[0]==2&&o_self_dep,"LDR orders on Rd");tick();
         single(32'he581200c,5);check(o_writes==0,"store without writeback has no writers");check(o_used==9&&o_tag[3]==2,"store data index");tick();
-        single(32'he1d120b2,5);check(o_used==1,"halfword immediate index");tick();
+        single(32'he1d120b2,5);check(o_used==9&&o_tag[0]==1&&o_tag[3]==2&&o_self_dep,"LDRH orders on Rd");tick();
         single(32'he1012093,12);check(o_used==3&&o_dest[0]==2,"SWP indices");tick();
         single(32'he0020391,13);check(o_tag[1]==1&&o_tag[2]==3&&o_dest[0]==2,"multiply indices");tick();
         single(32'he0832190,14);check(o_dest[0]==2&&o_dest[1]==3,"long multiply destinations");tick();
@@ -187,19 +230,81 @@ module decode_tb;
         check(o_valid&&o_value[0]==32'hcccc,"RF same-edge write-through priority");
         i_wen=0;i_wr_addr_a=0;i_wr_addr_b=0;i_wr_addr_c=0;tick();seed_rf();
         // A locked source stalls D2, not a forwarding network or the output.
-        i_locked=2;send(32'he0812003);repeat(4)tick();
+        i_locked={1'b1,6'd1};send(32'he0812003);repeat(4)tick();
         check(o_hazard&&!o_valid,"D2 load-use scoreboard stall");i_locked=0;tick();
         check(o_valid&&o_value[0]==rf(1),"registered lock release admits D2");tick();
-        i_locked=1;single(32'he1a02003,0);check(!o_hazard,"unused Rn does not stall MOV");i_locked=0;tick();
-        // S-only locks hold shifted operands in D2, while plain ALU inputs
-        // may enter S and carry a late token into A.
-        i_early_valid=1;i_early_tag[0]=1;single(32'he1a02001,0);check(!o_hazard,"unshifted Rm permits late A pickup");tick();
-        send(32'he1a02081);repeat(4)tick();
-        check(o_hazard&&!o_valid,"shifted Rm waits in D2 for registered producer");
-        i_early_valid=0;i_early_tag=0;tick();check(o_valid,"early source unlock admits S");tick();
-        i_early_valid=1;i_early_tag[0]=4;send(32'he1a02413);repeat(4)tick();
-        check(o_hazard&&!o_valid,"register shift amount waits in D2");
-        i_early_valid=0;i_early_tag=0;tick();check(o_valid&&o_reg_shift,"register shift unlock");tick();
+        i_locked={1'b1,6'd0};single(32'he1a02003,0);check(!o_hazard,"unused Rn does not stall MOV");i_locked=0;tick();
+        // MOV r2,r3 writes W's load destination without reading it.
+        // Issue on a hit. On a miss the writer must stay in S, even
+        // while ownership transfers from W to the background lock.
+        i_load_tag[4]=2;i_load_valid[4]=1;i_load_speculate[4]=1;
+        i_w_load_hit=1;
+        single(32'he1a02003,0);
+        check(!o_load_wait,"a W hit allows the independent writer to pass");tick();
+        i_w_load_hit=0;
+        single(32'he1a02003,0);
+        check(o_load_wait,"W miss holds independent writer");i_ready=0;
+        repeat(3)begin tick();check(o_valid&&o_load_wait,"old load still in W");end
+        i_locked={1'b1,6'd2};i_load_valid[4]=0;
+        repeat(4)begin tick();check(o_valid&&o_load_wait,"same register locked by fill");end
+        i_locked=0;tick();
+        check(o_valid&&!o_load_wait,"release held writer after return");
+        i_ready=1;tick();
+        i_load_valid[4]=1;
+        single(32'he1a02003,0);
+        check(o_load_wait,"second miss reserves writer");
+        i_ready=0;i_flush=1;tick();i_ready=1;i_flush=0;
+        check(!o_load_wait&&!o_valid,"flush cancels held writer");
+        i_load_valid[4]=0;i_load_speculate[4]=0;i_load_tag[4]=0;
+        // The same register can move through a skid slot and M
+        // before reaching W. Neither transition releases the writer.
+        i_load_tag[1]=2;i_load_valid[1]=1;i_load_speculate[1]=1;
+        single(32'he1a02003,0);
+        check(o_load_wait,"younger MOV waits for A load");i_ready=0;
+        i_load_tag[5]=2;i_load_valid=6'b100000;i_load_speculate=i_load_valid;
+        repeat(3)begin tick();check(o_valid&&o_load_wait,"load held in skid");end
+        i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        tick();check(o_valid&&o_load_wait,"older load in M");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        i_w_load_hit=1;tick();
+        check(o_valid&&!o_load_wait,"release on W hit");
+        // With a running pair, an M reservation reaches W with S.
+        // A stopped pair must still interlock the very same writer.
+        i_load_valid=0;i_load_speculate=0;i_w_load_hit=0;i_ready=1;tick();
+        i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        pair_moves=1;single(32'he1a02003,0);
+        check(o_valid&&!o_load_wait&&o_writer_check,"carry M reservation to W");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        i_ready=0;pair_moves=0;tick();
+        check(o_load_wait&&o_writer_check,"retain writer on stopped W");
+        i_w_load_hit=1;tick();
+        check(!o_load_wait&&!o_writer_check,"release after trusted W");
+        i_ready=1;i_load_valid=0;i_load_speculate=0;i_load_tag=0;i_w_load_hit=0;tick();
+        // The older A load advances, leaving the new writer in
+        // S alongside M. If S is held, recheck against W instead.
+        pair_moves=1;i_a_finish=1;
+        i_load_tag[1]=2;i_load_valid=6'b000010;i_load_speculate=i_load_valid;
+        single(32'he1a02003,0);
+        check(o_valid&&!o_load_wait&&o_writer_m&&!o_writer_check,"advance with A reservation");
+        i_ready=0;i_load_tag[3]=2;i_load_valid=6'b001000;i_load_speculate=i_load_valid;
+        tick();check(!o_load_wait&&!o_writer_m&&o_writer_check,"held writer meets W");
+        i_load_tag[4]=2;i_load_valid=6'b010000;i_load_speculate=i_load_valid;
+        tick();check(o_load_wait,"reservation stays after W miss");
+        i_load_valid=0;i_load_speculate=0;i_load_tag=0;tick();
+        i_ready=1;pair_moves=0;i_a_finish=0;tick();
+        // Shifted operands can leave D2 while waiting for an ALU writer.
+        // S must keep the lock while the producer is held in A.
+        i_early_valid=1;i_early_tag[0]=1;single(32'he1a02001,0);
+        check(!o_load_wait,"unshifted Rm permits late A pickup");tick();
+        single(32'he1a02081,0);check(o_load_wait,"shifted Rm takes the S lock");
+        i_ready=0;i_early_valid=4;i_early_tag[2]=1;
+        repeat(4)begin tick();check(o_load_wait&&o_valid,"waiting for shifted Rm");end
+        i_a_finish=1;tick();check(o_valid&&!o_load_wait,"Rm forwards from M");
+        i_a_finish=0;i_early_valid=0;i_ready=1;tick();
+        i_early_valid=1;i_early_tag[0]=4;single(32'he1a02413,0);
+        check(o_load_wait&&o_reg_shift,"register shift amount waits in S");
+        i_ready=0;i_early_valid=0;i_early_tag=0;tick();
+        check(o_valid&&!o_load_wait,"annulled writer releases the shift");i_ready=1;tick();
         // Direct targets and both equality results are registered with S data.
         single(32'hea000002,3);check(o_direct&&last_target==32'h1010,"unpredicted direct branch");
         check(last_action==0&&!o_match_taken,"B repairs without RAS push");tick();
@@ -212,7 +317,7 @@ module decode_tb;
         i_predicted=0;i_pred_hit=0;i_pred_target=0;
         single(32'h0a000002,3);check(!o_direct&&!o_redirect&&o_condition==0,"conditional branch waits for A flags");tick();
         i_fault=1;single(32'hea000002,3);check(!o_redirect,"fault suppresses speculative direct redirect");i_fault=0;tick();
-        i_fault=1;i_locked='1;single(32'he8b4ffff,6);
+        i_fault=1;i_locked={1'b1,6'd4};single(32'he8b4ffff,6);
         check(o_fault&&o_last&&o_used==0&&!o_hazard,"faulted block is one operand-free exception record");
         i_fault=0;i_locked=0;tick();check(!o_valid,"faulted block does not expand");
         // Thumb word lanes, raw expansion and paired/unpaired BL halves.
@@ -247,7 +352,8 @@ module decode_tb;
         begin
             int events;events=redirects;
             send(32'hea000000,32'h9000);
-            check(o_redirect&&o_redirect_target==32'h9008,"empty-D1 branch redirects at D2 entrance");
+            check(!o_redirect,"direct fetch first enters D1");tick();
+            check(o_redirect&&o_redirect_target==32'h9008,"direct branch redirects at D2 entrance");
             repeat(5)tick();
             check(o_valid&&o_pc==32'h1000&&redirects==events+1,"early branch owner retained behind held S");
             i_ready=1;tick();
@@ -262,6 +368,7 @@ module decode_tb;
             send(32'hea000000,32'ha000);
             i_predicted=0;i_pred_target=0;
             send(32'hea000000,32'hb000);
+            check(!o_redirect,"direct fetch first enters D1");tick();
             check(o_redirect&&o_redirect_target==32'ha008&&o_pc==32'ha000,
                   "older late redirect wins simultaneous younger early redirect");
             tick();repeat(3)tick();
@@ -270,9 +377,11 @@ module decode_tb;
         // An older exception flush supersedes an early direct redirect and
         // its held owner, without admitting any target record.
         i_ready=0;single(32'he1a00000,0);send(32'hea000000,32'hc000);
+        check(!o_redirect,"direct fetch first enters D1");tick();
+        check(o_redirect&&o_redirect_target==32'hc008,"D2 owns redirect before flush");
         i_flush=1;tick();i_flush=0;i_ready=1;repeat(3)tick();
         check(!o_valid&&!o_redirect,"older flush cancels held early redirect owner");
-        // The shortcut's three-operand PC sum must wrap at 32 bits, with
+        // The direct branch PC sum must wrap at 32 bits, with
         // signed offsets and either Thumb word lane. Reference ordinary +.
         begin
             logic [31:0] state,pc,ins,expected;
@@ -286,12 +395,12 @@ module decode_tb;
                 expected=pc+32'd8+{{6{ins[23]}},ins[23:0],2'b0};
                 events=redirects;send(ins,pc);receive();
                 check(o_branch_target==expected&&last_target==expected&&redirects==events+1,
-                      "ARM shortcut signed sum and wrap");tick();
+                      "ARM branch signed sum and wrap");tick();
                 half_ins={5'b11100,state[10:0]};pc=pc|{30'd0,state[11],1'b0};
                 expected=pc+32'd4+{{20{half_ins[10]}},half_ins[10:0],1'b0};
                 events=redirects;send(pc[1]?{half_ins,16'h46c0}:{16'h46c0,half_ins},pc,1);receive();
                 check(o_branch_target==expected&&last_target==expected&&last_thumb&&redirects==events+1,
-                      "Thumb shortcut signed sum, lane and wrap");tick();
+                      "Thumb branch signed sum, lane and wrap");tick();
             end
         end
         // Full-mask/sparse lists across addressing modes and bank selections.
@@ -310,12 +419,16 @@ module decode_tb;
         // remain intact while the pending hazard changes behind it.
         for(int lane=0;lane<4;lane++)begin
             i_early_tag=0;i_early_tag[lane]=3;i_early_valid=0;
-            single(32'he1a02083,0);check(!o_hazard,"invalid pending lane permits shifted Rm");tick();
+            single(32'he1a02083,0);check(!o_load_wait&&!o_hazard,"invalid pending lane permits shifted Rm");tick();
             i_early_valid=4'(1<<lane);i_early_tag[lane]=4;
-            single(32'he1a02083,0);check(!o_hazard,"different pending tag permits shifted Rm");tick();
-            i_early_tag[lane]=3;send(32'he1a02083);tick();
-            repeat(3)begin tick();check(o_hazard&&!o_valid,"each pending lane holds shifted Rm");end
-            i_early_valid=0;tick();check(o_valid&&o_instruction==32'he1a02083,"pending lane release admits once");tick();
+            single(32'he1a02083,0);check(!o_load_wait&&!o_hazard,"different pending tag permits shifted Rm");tick();
+            i_early_tag[lane]=3;single(32'he1a02083,0);
+            check(o_load_wait,"each pending lane acquires a lock");i_ready=0;
+            i_early_valid=4'(4<<(lane%2));i_early_tag[2+lane%2]=3;
+            repeat(3)begin tick();check(o_load_wait&&o_valid,"each pending lane holds shifted Rm");end
+            i_a_finish=1;tick();
+            check(o_valid&&!o_load_wait&&o_instruction==32'he1a02083,"pending lane releases once");
+            i_a_finish=0;i_early_valid=0;i_ready=1;tick();
         end
         i_early_tag=0;
         // Registered output and two D1 slots absorb a downstream hold.

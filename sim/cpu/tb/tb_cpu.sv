@@ -6,12 +6,7 @@
 // commits at the next rising edge, and the register file and CPSR as they
 // are; main.cpp turns them into a retirement trace. They work on both the
 // generated netlist (rtl/cpu/arm925t_gen.v) and the SystemVerilog sources.
-module tb_cpu #(
-	// the caches' sizes, as arm925t's (tests with other sizes:
-	// -GICACHE_SIZE=16384 -GDCACHE_SIZE=8192 builds the phone's)
-	parameter int ICACHE_SIZE = 32768,
-	parameter int DCACHE_SIZE = 32768
-) (
+module tb_cpu (
     input  logic          clk,
 	input  logic          reset,
 	input  logic          irq,
@@ -112,14 +107,9 @@ module tb_cpu #(
 	output logic [3:0]    p_mult_state
 );
 
-	// Apart from the cache sizes the CPU has one configuration
-	// (rtl/cpu/arm925t.sv, constants there); the bench's checks use these
-	// of its values.
-	localparam int DCACHE_WAYS    = 2;
-	localparam int CACHE_LINE     = 16;
+	localparam int CACHE_LINE = 16;
 
-
-	arm925t #(.ICACHE_SIZE(ICACHE_SIZE), .DCACHE_SIZE(DCACHE_SIZE)) dut (
+	arm925t dut (
 		.clk       (clk),
 		.reset     (reset),
 		.irq       (irq),
@@ -139,7 +129,15 @@ module tb_cpu #(
 		.dbg_dcache (p_dcache)
 	);
 
-	assign p_lock  = dut.u_top.dc_lock;
+	// Exercise the registered D-cache response with real tag hits.
+	// Suppress only the shortcut. The cache, normal ACK and data
+	// still run unchanged, including background returns.
+	initial if ($test$plusargs("late-dcache")) begin
+		force dut.u_top.dc_ack_fast = 1'b0;
+		force dut.u_top.dc_err_fast = 1'b0;
+	end
+
+	assign p_lock  = dut.u_top.dc_lock_any ? 64'd1 << dut.u_top.dc_lock_tag : 64'd0;
 	assign p_stall = dut.u_top.o_dbg_stall;
 	assign p_dreq  = dut.u_top.cpu_dc_stb;
 	assign p_dva   = dut.u_top.cpu_daddr_va;
@@ -150,6 +148,16 @@ module tb_cpu #(
 	// it was decided on the check address registered with o_walk.
 	`define TLBD dut.u_top.u_data_cache.u_tlb
 	`define TLBI dut.u_top.u_code_cache.u_tlb
+	// The D-TLB reads through a hold. Every enabled check must
+	// have launched its own index on the preceding edge, including
+	// the first stall, refill replay and a pending late response.
+	logic [31:0] d_lookup_va;
+	always @(posedge clk) begin
+		d_lookup_va <= `TLBD.i_address_nxt;
+		if (!reset && (`TLBD.i_rd_check || `TLBD.i_wr_check))
+			assert (d_lookup_va == `TLBD.i_address_check)
+				else $fatal(1,"D-TLB check and RAM lookup disagree");
+	end
 	logic [31:0] dwalk_miss_va = 0, iwalk_miss_va = 0;
 	always @(posedge clk) begin
 		if (`TLBD.u_tlb_check.i_clkena) dwalk_miss_va <= `TLBD.u_tlb_check.i_va;
@@ -175,6 +183,25 @@ module tb_cpu #(
     assign cp_drain_done = dut.u_top.u_core.u_cp15.o_cp_done &&
         (dut.u_top.u_core.u_cp15.i_cp_word[27:0] & 28'hfff0fff) == 28'he070f9a;
 	`define A9 dut.u_top.u_core
+        // Count accepted beats independently of decode's list walker.
+        // A transfer that retires a shorter list must fail its predicate.
+        logic [4:0] block_issued;
+        logic cut_in_a;
+        always @(posedge clk) begin
+            if (reset || `A9.wb_flush || `A9.a_redirect) begin
+                block_issued <= 0;
+                cut_in_a <= 0;
+            end else begin
+                if (cut_in_a && `A9.a_a_valid)
+                    assert (!`A9.a_condition_pass) else $fatal(1, "Passing block transfer shortened");
+                if (`A9.d_valid && `A9.a_execute_ready) begin
+                    cut_in_a <= `A9.d_kind == 6 && `A9.d_last && !`A9.d_thumb &&
+                        !`A9.d_fault && $countones(`A9.d_instruction[15:0]) >
+                        (`A9.d_first ? 1 : 1 + int'(block_issued));
+                    block_issued <= `A9.d_first ? 5'd1 : block_issued + 1'b1;
+                end
+            end
+        end
     assign p_dwalk_ctx = {`A9.request, 4'(`A9.memory_state)};
 
     // Snapshot before retirement changes the backend owners. These counters
@@ -209,10 +236,10 @@ module tb_cpu #(
     `define RF `A9.u_writeback.u_register_file.g_write_ff
     wire [79:0] rf_owner_flat = `RF.latest;
     for(genvar r=0;r<40;r++)begin:g_rf_probe
-        wire [31:0] stored = !`RF.initialized[r] ? 32'd0 :
-            rf_owner_flat[r*2+:2]==0 ? `RF.g_read[0].ram_a.mem[r] :
-            rf_owner_flat[r*2+:2]==1 ? `RF.g_read[0].ram_b.mem[r] :
-                                    `RF.g_read[0].ram_c.mem[r];
+        wire [31:0] stored = rf_owner_flat[r*2+:2] == 2'd3 ? 32'd0 :
+            rf_owner_flat[r*2+:2]==0 ? `RF.g_read[0].ram_a.u_ram.mem[r] :
+            rf_owner_flat[r*2+:2]==1 ? `RF.g_read[0].ram_b.u_ram.mem[r] :
+                                    `RF.g_read[0].ram_c.u_ram.mem[r];
         assign p_regs[r*32+:32] = `RF.held_c[r] ? `RF.held_data_c :
             `RF.held_b[r] ? `RF.held_data_b : `RF.held_a[r] ? `RF.held_data_a : stored;
     end
@@ -245,10 +272,11 @@ module tb_cpu #(
                 (`A9.d_used[src]&&producer_writes[prod*2+lane]&&
                 source_tags[src*6+:6]==producer_tags[prod*12+lane*6+:6]))
                 else $fatal(1,"ARM9 forwarding match lost its producer/consumer owner");
-    // W's lock select belongs to the held request, including reload/SWP.
+    // W must recognize the returned destination through a held
+    // request, a reload and either half of SWP.
     // A first qualified hit must forward precisely the word being retired.
     always @(posedge clk) if(!reset)begin
-        assert (`A9.w_load_select == (64'd1 << `A9.o_dc_reg_idx_bin))
+        assert (`A9.w_return == (|(`A9.i_dc_reg_idx & (64'd1 << `A9.o_dc_reg_idx_bin))))
             else $fatal(1,"ARM9 W lock selector lost its destination owner");
         if(`A9.wb_complete&&`A9.request&&!`A9.o_data_wb_we&&
            `A9.i_data_short_hit&&!`A9.w_waited&&!`A9.wb_exception)
@@ -294,12 +322,28 @@ module tb_cpu #(
 	`define DT dut.u_top.u_data_cache.u_cache_tag_ram
 	`define TC dut.u_top.u_data_cache.u_tlb.u_tlb_check
 	localparam int DLINE_W = $clog2(CACHE_LINE);
-	localparam int DSET_W = $clog2(DCACHE_SIZE / DCACHE_WAYS / CACHE_LINE);
+	localparam int DSET_W = 10; // 1024 sets per way
+	// The lock decision runs in parallel with the victim and store decisions.
+	// Check the actual clean/fill dispatch independently of that logic.
+	assert property (@(posedge clk) disable iff (reset)
+		`DC.lock_set_nxt == (`DC.o_idle && `DC.i_rd &&
+			(`DC.state_nxt[`DC.CLEAN_SINGLE] || `DC.state_nxt[`DC.FETCH_SINGLE])))
+		else $fatal(1, "Load lock disagrees with D-cache miss dispatch");
 	logic [DSET_W-1:0] dc_read_set, dc_response_set;
 	logic dc_victim_valid;
 	logic dc_installed;
 	logic [31:DLINE_W] dc_victim_line;
 	always_ff @(posedge clk) begin
+        // Compare with the full walker/fault decision even on idle bubbles.
+        if (!reset && `DC.o_idle)
+            assert (`DC.i_idle_store_ok == (!`DC.i_fault && !`DC.i_busy && `DC.i_cacheable))
+                else $fatal(1, "D-TLB store permission differs from full check");
+        if (!reset)
+            assert (`DC.live_write == (`DC.i_wr && !`DC.i_align_fault && `DC.i_cache_en &&
+                ((`DC.o_idle && !`DC.i_fault && !`DC.i_busy && `DC.i_cacheable &&
+                  (!`DC.i_wt || `DC.post_stream) && !`DC.i_post_full) ||
+                 (`DC.hum_slot_ff && `DC.i_hit_ok && `DC.i_cache_hit_early))))
+                else $fatal(1, "D-cache live write differs from original enable");
 		if (reset || `DC.o_idle) dc_installed <= 1'b0;
 		else if (`DC.state_ff[7]) dc_installed <= 1'b1;
 		if (!`DT.i_hold) begin
@@ -384,6 +428,23 @@ module tb_cpu #(
 		if (!reset && cp_drain_done)
 			assert (!dc_dirty_pending)
 				else $fatal(1, "CP15 drain completed before the victim write-back");
+    // Removing the live enqueue guard is legal only when a first push
+    // cannot coincide with a request from any of the other managers.
+    always_ff @(posedge clk) if (!reset) begin
+        if (`DC.o_post_push && !dut.u_top.u_data_cache.post_busy)
+            assert (dut.u_top.u_data_cache.wb_cyc[2:0] == 3'b000)
+                else $fatal(1, "First posted store raced another bus request");
+        if (`DC.o_idle) assert (!`DC.o_wb_stb_nxt)
+            else $fatal(1, "Data request launched before address capture");
+        assert (dut.u_top.u_data_cache.wb_stb == dut.u_top.u_data_cache.wb_cyc)
+            else $fatal(1, "D-cache manager separated cycle and strobe");
+        if (`DC.state_ff[2]) // UNCACHEABLE_PREPARE holds the accepted request.
+            assert (`DC.o_wb_stb_nxt && `DC.o_wb_adr_nxt == `DC.i_phy_addr &&
+                    `DC.o_wb_wen_nxt == `DC.i_wr && `DC.o_wb_sel_nxt == `DC.i_ben &&
+                    (!`DC.i_wr || `DC.o_wb_dat_nxt == `DC.i_din))
+                else $fatal(1, "Staged data beat disagrees with the held request");
+    end
+
     // The allocation scoreboard observes only misses that still allocate.
     // Predict policy from request attributes, not the DUT enqueue decision.
     wire bench_store_miss = `DC.o_idle && `DC.i_wr && !`DC.i_align_fault &&
@@ -476,6 +537,7 @@ module tb_cpu #(
 		logic [3:0] seen;
 		logic [127:0] returned;
 		logic pending, first_ready;
+		wire [31:2] fill_lookup = `IC.i_stall ? `IC.i_address[31:2] : `IC.i_address_check[31:2];
 		logic [31:0] first_data;
 		always @(posedge clk) begin
 			if (reset) begin
@@ -485,13 +547,6 @@ module tb_cpu #(
 				beat <= '0;
 			end else begin
 				first_ready <= 1'b0;
-				if (`IC.state_ff == 0 && `IC.state_nxt == 4) begin
-					assert (!pending) else $fatal(1, "Overlapping I demand fills");
-					expected_addr <= {`IC.i_phy_addr[31:2], 2'b00};
-					beat <= '0;
-					seen <= '0;
-					pending <= 1'b1;
-				end
 				if (`IC.state_ff == 4 && `IC.take) begin
 					assert (pending && `IC.o_wb_adr_ff == expected_addr)
 						else $fatal(1, "I fill did not start at / wrap from critical word");
@@ -504,7 +559,7 @@ module tb_cpu #(
 					returned[32*expected_addr[3:2] +: 32] <= `IC.i_wb_dat;
 					expected_addr <= {expected_addr[31:4], expected_addr[3:2] + 2'd1, 2'b00};
 					beat <= beat + 2'd1;
-					if (beat == 0 && `IC.fill_lookup[31:2] == `IC.address[31:2]) begin
+					if (beat == 0 && fill_lookup == `IC.address[31:2]) begin
 						first_ready <= 1'b1;
 						first_data <= `IC.i_wb_dat;
 					end
@@ -520,6 +575,22 @@ module tb_cpu #(
 						assert (`IC.buf_ff[w] == returned[32*w +: 32])
 							else $fatal(1, "I fill installed rotated words");
 					pending <= 1'b0;
+				end
+				// Complete the old fill before opening its successor. A
+				// stalled installation may consume pending on an earlier edge.
+				if (`IC.state_ff == 8 && `IC.state_nxt == 4) begin
+					assert (`IC.o_err2 && `IC.o_cache_tag_wr_en && !`IC.i_stall &&
+					        !`IC.i_cache_hit && `IC.i_rd && `IC.i_fill_ok && `IC.i_cacheable && `IC.i_cache_en &&
+					        !`IC.i_fault && !`IC.i_busy && !`IC.i_wr &&
+					        !`IC.fill_fault_ff && `IC.i_address[31:4] != `IC.address[31:4])
+						else $fatal(1, "I fill began without an independent miss");
+				end
+				if ((`IC.state_ff == 0 || `IC.state_ff == 8) && `IC.state_nxt == 4) begin
+					assert (!pending || `IC.state_ff == 8) else $fatal(1, "Overlapping I demand fills");
+					expected_addr <= {`IC.i_phy_addr[31:2], 2'b00};
+					beat <= '0;
+					seen <= '0;
+					pending <= 1'b1;
 				end
 			end
 		end

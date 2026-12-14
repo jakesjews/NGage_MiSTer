@@ -8,7 +8,7 @@ module arm925t_front_execute #(
     input logic i_clk,i_reset,i_flush,i_ready,
     input logic [31:0] i_cpsr,i_backend_target,
     input logic i_backend_thumb,i_predictor_clear,
-    input logic [39:0] i_locked,
+    input logic [6:0] i_locked,
     input logic [31:0] i_data,
     input logic i_ack,i_error,i_retry,i_fill_pending,i_fill_done,i_fill_fault,
     output logic o_execute_ready,
@@ -113,7 +113,7 @@ module arm925t_front_execute #(
     logic [1:0] d_pred_kind;
     logic [2:0] d_ras_pointer;
     logic [3:0] d_ras_count;
-    logic d_hazard;
+    logic d_hazard,d_load_wait,d_writer_check,d_writer_m;
     logic d_redirect;
     logic d_redirect_thumb;
     logic [31:0] d_redirect_target;
@@ -142,7 +142,7 @@ module arm925t_front_execute #(
     assign wb=(mw_write[1][1]&&mw_valid[1]) ? 40'd1<<mw_tag[1][1] : 40'd0;
     assign wc=(mw_flags[1]&&mw_valid[1]) ? 40'd1<<17 : 40'd0;
     assign early_tag={o_a_dest,d_dest};
-    assign early_valid={o_a_write&{2{o_a_valid&&!o_a_can_finish}},o_s_write}&
+    assign early_valid={o_a_write&{2{o_a_valid}},o_s_write}&
         {early_tag[3]!=15,early_tag[2]!=15,early_tag[1]!=15,early_tag[0]!=15};
     always_ff @(posedge i_clk)begin
         if(i_reset||i_flush)begin
@@ -172,11 +172,11 @@ module arm925t_front_execute #(
     logic [3:0][31:0] rf_value;
     always_comb for(int n=0;n<4;n++)rf_value[n]=(rf_tag[n]<6'd40) ? model_rf[rf_tag[n]] : 32'd0;
     arm925t_front_decode #(.RESET_VECTOR(RESET_VECTOR)) u_front_decode (
-        .i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),
-        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_next_load_tag('0),.i_next_load_valid('0),.o_load_wait(),
-        .o_writes(d_writes),.o_early(d_early),.i_forward_tag(forward_tag),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_write(forward_write),
+        .i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),
+        .i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(o_a_can_finish),.o_load_wait(d_load_wait),.o_writer_check(d_writer_check),.o_writer_m(d_writer_m),
+        .o_writes(d_writes),.o_early(d_early),.i_forward_tag(forward_tag),.i_advance_tag('0),.i_forward_advance(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_write(forward_write),
         .i_forward_load('0),.o_forward_grant(d_forward_grant),.o_forward_match(d_forward_match),.i_clk(i_clk),
-        .i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),
+        .i_return_next_tag(6'd0),.o_return_match(),
         .i_reset(i_reset),
         .i_flush(i_flush||o_redirect),
         .i_mode(i_cpsr[4:0]),
@@ -185,7 +185,7 @@ module arm925t_front_execute #(
         .i_wr_tag_a((mw_write[1][0]&&mw_valid[1])?mw_tag[1][0]:6'd16),
         .i_wr_tag_b((mw_write[1][1]&&mw_valid[1])?mw_tag[1][1]:6'd16),
         .i_wr_pair(mw_write[1][1]&&mw_valid[1]),
-        .i_wr_addr_c(wc),
+        .i_wr_tag_c({wc[17],6'd17}),
         .i_locked(i_locked),
         .i_early_tag(early_tag),
         .i_early_valid(early_valid),
@@ -266,10 +266,10 @@ module arm925t_front_execute #(
         .o_request(o_request),
         .o_stall(o_stall)
     );
-    arm925t_execute u_execute (
-        .i_flags_refresh(1'b0),.o_serial_continue(),.i_pending(4'd0),.i_load_owner(2'd0),.i_next_load_owner(2'd0),.i_load_hit(1'b0),.i_return_select(64'd0),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.i_return_ready(1'b0),.i_return_s_match(4'd0),.i_return_data(64'd0),
+    arm925t_execute #(.DIRECT_PORTS(1)) u_execute (
+        .i_flags_refresh(1'b0),.o_serial_continue(),.i_pending(4'd0),.i_load_owner(2'd0),.i_load_hit(1'b0),.i_fill_valid(1'b0),.i_fill_tag(6'd0),.i_return_next_tag(6'd0),.i_return_ready(1'b0),.i_return_s_match(4'd0),.i_return_data(64'd0),
         .i_shift_pre(d_shift_pre),.i_tag_class(d_tag_class),.i_self_dep(d_self_dep),.i_load_trust(1'b1),.o_ready_payload(execute_ready_payload),
-        .i_admit(1'b1),.i_load_wait(1'b0),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(forward_tag),.i_advance_a_tag('0),.i_advance_skid_tag('0),.i_advance_skid(1'b0),.i_w_load_data(mw_value[1][0]),.i_w_alu_data(mw_value[1][0]),.i_advance_tag('0),.i_next_advance(1'b0),.i_next_write(forward_write),.i_next_write_hold(forward_write_hold),.i_early(d_early),
+        .i_admit(1'b1),.i_load_wait(d_load_wait),.i_writer_check(d_writer_check),.i_writer_m(d_writer_m),.i_lock_any(i_locked[6]),.i_forward_grant(d_forward_grant),.i_forward_match(d_forward_match),.i_next_tag(forward_tag),.i_advance_a_tag('0),.i_next_advance(1'b0),.i_advance_live(1'b1),.i_adv_write('0),.i_next_write(forward_write),.i_next_write_hold(forward_write_hold),.i_early(d_early),
         .o_btb_pc(btb_pc),.o_btb_thumb(btb_thumb),.o_record_pointer(),.o_record_count(),
         .o_record_pred_hit(),.o_record_pred_state(),.o_record_thumb(),
         .o_a_load(),.o_psr_source(),.o_saved_psr(),.o_original_base(),.o_next_pc(),.o_prediction_target(),.o_spsr_tag(),.o_predicted(),
@@ -307,6 +307,7 @@ module arm925t_front_execute #(
         .i_ras_pointer(d_ras_pointer),
         .i_ras_count(d_ras_count),
         .i_mw_value(mw_value),
+        .i_w_result(mw_value[1][0]),.i_w_word(32'd0),
         .i_mw_tag(mw_tag),
         .i_mw_valid(mw_write&{{2{mw_valid[1]}},{2{mw_valid[0]}}}),
         .i_ready(i_ready),
@@ -346,7 +347,7 @@ module arm925t_front_execute #(
         .o_btb_state(o_btb_state),
         .o_btb_kind(o_btb_kind),
         .o_a_valid(o_a_valid),
-        .o_a_can_finish(o_a_can_finish),.o_a_can_finish_nohit(),
+        .o_a_can_finish(o_a_can_finish),
         .o_s_write(o_s_write),
         .o_a_dest(o_a_dest),
         .o_a_write(o_a_write),

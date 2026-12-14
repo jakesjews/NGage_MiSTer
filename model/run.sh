@@ -12,13 +12,13 @@
 #   NGAGE_FLASH1  CS1 image (default research/firmware/images/nor/rh29-4.10-cs1.bin)
 #   NGAGE_OUT     output directory for logs and screenshots (default model/.out)
 #   NGAGE_C       the C: drive, 4 MiB, the core's boot0.vhd (default
-#                 $NGAGE_OUT/c.vhd, made from releases/boot0.vhd when missing):
+#                 $NGAGE_OUT/c.vhd):
 #                 loaded over CS1's upper half, written back on exit after
 #                 flash writes; "none" disables it
-#   NGAGE_PMM     PMM, 64 KiB, the core's boot2.vhd (default $NGAGE_OUT/pmm.vhd,
-#                 made from releases/boot2.vhd when missing): the same for the
-#                 top of CS0. With the two defaults the first run is a phone's
-#                 first start: the firmware formats C: and asks for the time
+#   NGAGE_PMM     PMM, 64 KiB, the core's boot2.vhd (default $NGAGE_OUT/pmm.vhd):
+#                 the same for the top of CS0. If both are missing the model
+#                 creates a new pair. With the two defaults the first run is a phone's
+#                 first start. It sets up C: and asks for the time and date.
 #   NGAGE_MMC     game-card image (raw); CID/CSD from <image>.cid / <image>.csd
 #   NGAGE_MMC_SAVE file for the card as the phone leaves it (written at exit when
 #                 the phone wrote to the card; the image itself is never changed)

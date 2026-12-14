@@ -266,11 +266,16 @@ module ddram_flash #(
 	logic   hdr_req = 1'b1;
 
 	wire can_hit = !reset && state != S_SWEEP && !sweep_req;
-	wire [2:0] bb_hit = {
-		can_hit && cs2_req && !cs2_lreq && !cs2_we && !ack_q[2] && bb_v[2] && bb_beat[2] == g2[GW-1:2],
-		can_hit && cs1_req && !cs1_lreq && !cs1_we && !ack_q[1] && bb_v[1] && bb_beat[1] == g1[GW-1:2],
-		can_hit && cs0_req && !cs0_lreq && !cs0_we && !ack_q[0] && bb_v[0] && bb_beat[0] == g0[GW-1:2]
+	// Only scalar reads can hit. Compare the scalar address in
+	// parallel with line arbitration, before the per-die address mux.
+	wire [2:0] scalar_hit = {
+		can_hit && !cs2_we && bb_v[2] && bb_beat[2] == {2'd2, (AW-2)'(cs2_addr[CS1_AW-1:2])},
+		can_hit && !cs1_we && bb_v[1] && bb_beat[1] == {2'd1, (AW-2)'(cs1_addr[CS1_AW-1:2])},
+		can_hit && !cs0_we && bb_v[0] && bb_beat[0] == {2'd0, (AW-2)'(cs0_addr[CS0_AW-1:2])}
 	};
+	wire [2:0] scalar_req = {cs2_req, cs1_req, cs0_req} & ~ack_q;
+	wire [2:0] line_req = {cs2_lreq, cs1_lreq, cs0_lreq};
+	wire [2:0] bb_hit = scalar_req & scalar_hit & ~line_req;
 
 	assign cs0_ack     = !reset && (ack_q[0] || bb_hit[0]);
 	assign cs1_ack     = !reset && (ack_q[1] || bb_hit[1]);
@@ -293,9 +298,7 @@ module ddram_flash #(
 	// answered now. The cache RAMs read the picked request's line at once.
 	logic [1:0] last_port = 2'd0;
 	wire [2:0] requests = {cs2_req || cs2_lreq, cs1_req || cs1_lreq, cs0_req || cs0_lreq};
-	wire [2:0] wants = {cs2_req && !ack_q[2] && !bb_hit[2] || cs2_lreq,
-	                    cs1_req && !ack_q[1] && !bb_hit[1] || cs1_lreq,
-	                    cs0_req && !ack_q[0] && !bb_hit[0] || cs0_lreq};
+	wire [2:0] wants = (scalar_req & ~scalar_hit) | line_req;
 	logic [1:0] pick;
 	always_comb begin
 		case (last_port)
@@ -306,12 +309,14 @@ module ddram_flash #(
 	end
 	wire take = wants[pick];
 	wire [GW-1:0] pick_g = pick == 2'd2 ? g2 : pick == 2'd1 ? g1 : g0;
-	wire take_go = state == S_IDLE && !sweep_req && !hdr_req && !reset && take &&
+	// A selected line request always needs the port, even if the
+	// scalar address matches the beat buffer.
+	wire line_ready = state == S_IDLE && !sweep_req && !hdr_req && !reset &&
 	               !(bk_req && bk_turn) && !ld_pending && !ld_rd;
 
-	assign cs0_ltaken = take_go && pick == 2'd0 && cs0_lreq;
-	assign cs1_ltaken = take_go && pick == 2'd1 && cs1_lreq;
-	assign cs2_ltaken = take_go && pick == 2'd2 && cs2_lreq;
+	assign cs0_ltaken = line_ready && pick == 2'd0 && cs0_lreq;
+	assign cs1_ltaken = line_ready && pick == 2'd1 && cs1_lreq;
+	assign cs2_ltaken = line_ready && pick == 2'd2 && cs2_lreq;
 
 	// ------------------------------------------------------------------
 	// Cache RAMs

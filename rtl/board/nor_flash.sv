@@ -54,14 +54,10 @@
 // array data: medint.pdd waits to see DQ7=0 and DQ3=1 before checking erase
 // completion. A timer could expire before that first poll and hang the driver.
 // Tie c_blank low on CS0. The array owner clears it on the first C: data.
-// On the bus, a read of the array with nothing running goes to the memory
-// port in its first clock; any other request is answered a clock later.
-//
-// Ports, both req/ack: a request is held, unchanged, until the cycle in which
-// ack is high, which completes it; read data comes with that ack. The next
-// request may follow in the next cycle, so a responder must not take req as
-// request is held until the cycle in which it acks. bus_* is the ASIC side (one
-// request at a time); mem_* goes to the array (word address within the chip).
+// Scalar bus requests and replies advance only on flash_ce. An idle array
+// read starts on the first enabled edge. Other requests decode on the next.
+// Hold req and payload until the enabled edge with ack high. The memory
+// port, busy timers and wide line handshake run on every clk edge.
 // When the chip is idle in read-array mode (bus_array high), a 16-byte line
 // read (bus_lreq / bus_laddr) goes straight to the array's line port
 // (mem_lreq / mem_laddr) and returns two 64-bit beats on bus_lrvalid /
@@ -97,6 +93,7 @@ module nor_flash #(
 	parameter bit          LOCKED_AT_RESET   = 1'b0
 ) (
 	input  logic          clk,
+	input  logic          flash_ce,
 	input  logic          reset,
 	input  logic          rst_n,
 	input  logic          c_blank,
@@ -106,8 +103,8 @@ module nor_flash #(
 	input  logic          bus_we,
 	input  logic [AW-1:0] bus_addr,
 	input  logic [15:0]   bus_wdata,
-	output logic [15:0]   bus_rdata,
-	output logic          bus_ack,
+	(* preserve, dont_retime *) output logic [15:0] bus_rdata,
+	(* preserve, dont_retime *) output logic bus_ack,
 	output logic          bus_array,
 	input  logic          bus_lreq,
 	input  logic [AW-1:2] bus_laddr,
@@ -169,24 +166,6 @@ module nor_flash #(
 		end else begin
 			if (a[AW-1:15] == '0) return {{(SW-3){1'b0}}, a[14:12]};
 			return blk + SEVEN_S;
-		end
-	endfunction
-
-	// v[sector_of(a)], with the main and the small sectors looked up side by
-	// side (no sector number on the way)
-	function automatic logic bit_at(input logic [NSECT-1:0] v, input logic [AW-1:0] a);
-		logic [NMAIN:0] vm;
-		logic [7:0]     vs;
-		if (TOP_BOOT) begin
-			vm = {1'b0, v[NMAIN-1:0]};
-			vs = v[NMAIN +: 8];
-			if (c_mid_sectors && a[AW-1:15] == C_MID_BLOCK)
-				return v[SW'(TOP_END) + SW'(a[14:13])];
-			return (&a[AW-1:15]) ? vs[{a[14:13], a[12] && !nem4}] : vm[a[AW-1:15]];
-		end else begin
-			vm = {v[TOP_END-1:8], 1'b0};
-			vs = v[7:0];
-			return (a[AW-1:15] == '0) ? vs[a[14:12]] : vm[a[AW-1:15]];
 		end
 	endfunction
 
@@ -347,17 +326,78 @@ module nor_flash #(
 	// erase engine
 	logic [1:0]        e_state;
 	logic              e_fast;                // blank erase owes one busy read
-	logic [NSECT-1:0]  sel;
-	logic [NSECT-1:0]  lock;
-	// A sector's erase selection or lock bit is set a clock after the command
-	// that names it, from a registered sector number: the decode of bus_addr
-	// into NSECT bits stays off the bus path (it was the core's worst path).
-	// The erase engine looks at sel only after the erase window, and the next
-	// bus access comes clocks later, so the delay shows nowhere.
-	logic              sec_set_q, lock_set_q, lock_v_q;
-	logic [SW-1:0]     sec_q;
+	// Keep sector locks and erase selections in rows of 16. A validity
+	// bit per row resets the map without clearing the RAM. A command
+	// reads a whole row beside its address, then changes one bit on
+	// the existing delayed sector-write edge.
+	localparam int RW = SW - 4;
+	localparam int ROWS = 1 << RW;
+	typedef logic [15:0] row_t;
+	// The first parameter sector is the last number in a regular
+	// row. Keep it with the other small sectors in the extra row,
+	// using its otherwise unused bit 15. This lets the address select
+	// the row before the model-specific sector size is known.
+	localparam logic [RW-1:0] TOP_ROW = RW'((NMAIN+1) >> 4);
+	function automatic logic [RW-1:0] row_of(input logic [SW-1:0] sec);
+		return TOP_BOOT && sec == NMAIN_S ? TOP_ROW : sec[SW-1:4];
+	endfunction
+	logic [ROWS-1:0] lock_valid, sel_valid;
+	logic chip_erase;
+	logic sec_set_q, lock_set_q, lock_v_q;
+	logic [SW-1:0] sec_q;
+	row_t old_lock, old_sel;
+	wire [RW-1:0] wr_row = row_of(sec_q);
+	wire [15:0] bit_mask = 16'b1 << sec_q[3:0];
+
+	// Chip erase selects every unlocked sector in the active map.
+	// A lock change during suspend must preserve that snapshot. In
+	// this mode the stored selection bit records whether the lock
+	// has changed since the erase started.
+	function automatic logic selected(input logic [SW-1:0] sec,
+	                                  input logic locked, marked);
+		if (!chip_erase) return marked;
+		if (upper_half_only && sec < UPPER_FIRST) return 1'b0;
+		if (sec >= SW'(TOP_END)) return c_mid_sectors && !(locked ^ marked);
+		if (c_mid_sectors && sec == SW'(C_MID_BLOCK)) return 1'b0;
+		if (nem4 && is_small(sec) && sec[0] != NMAIN_S[0]) return 1'b0;
+		return !(locked ^ marked);
+	endfunction
+
 	logic [NBANKS-1:0] bank_sel;
-	logic [SW-1:0]     e_sector;
+	logic [SW-1:0] e_sector;
+	wire [SW-1:0] bus_sec = sector_of(bus_addr);
+	wire param_block = (&bus_addr[AW-1:15]) ||
+	                   (c_mid_sectors && bus_addr[AW-1:15] == C_MID_BLOCK);
+	wire [RW-1:0] bus_row = TOP_BOOT ? (param_block ? TOP_ROW : RW'(bus_addr >> 19)) :
+	                                 bus_sec[SW-1:4];
+	// Advance the map row with the erase counter. The parameter
+	// sector remap then stays off the RAM-to-selection path.
+	logic [RW-1:0] scan_row;
+	wire [SW-1:0] start_sector = upper_half_only ? UPPER_FIRST : '0;
+	wire [SW-1:0] next_sector = e_sector + 1'd1;
+	wire [15:0] scan_lock, scan_sel, bus_lock, bus_sel;
+	wire lock_wr = lock_set_q;
+	wire mark_wr = sec_set_q || (lock_set_q && chip_erase);
+	wire [15:0] next_locks = (old_lock & ~bit_mask) | ({16{lock_v_q}} & bit_mask);
+	wire [15:0] next_marks = lock_set_q && chip_erase ?
+	                          old_sel ^ (bit_mask & (old_lock ^ {16{lock_v_q}})) :
+	                          old_sel | (bit_mask & ~old_lock);
+
+	nor_sector_ram #(.AW(RW), .DEFAULT_BIT(LOCKED_AT_RESET)) lock_bits (
+		.clk(clk), .wr(lock_wr), .wr_addr(wr_row), .wr_data(next_locks),
+		.valid(lock_valid), .bus_addr(bus_row), .scan_addr(scan_row),
+		.bus_data(bus_lock), .scan_data(scan_lock));
+	nor_sector_ram #(.AW(RW), .DEFAULT_BIT(1'b0)) erase_bits (
+		.clk(clk), .wr(mark_wr), .wr_addr(wr_row), .wr_data(next_marks),
+		.valid(sel_valid), .bus_addr(bus_row), .scan_addr(scan_row),
+		.bus_data(bus_sel), .scan_data(scan_sel));
+	// synthesis translate_off
+	always @(posedge clk) if (!reset && bus_req)
+		assert (bus_row == row_of(bus_sec)) else $fatal(1, "Sector row mismatch");
+	always @(posedge clk) if (!reset && e_state != E_IDLE)
+		assert (scan_row == row_of(e_sector)) else $fatal(1, "Erase row mismatch");
+	// synthesis translate_on
+	wire scan_selected = selected(e_sector, scan_lock[e_sector[3:0]], scan_sel[e_sector[3:0]]);
 	logic [1:0]        e_step;
 	logic [AW-1:0]     e_ptr;
 	logic [15:0]       e_left;
@@ -370,7 +410,11 @@ module nor_flash #(
 
 	// a bus read waiting for the array
 	logic              b_wait;
-	logic [AW-1:0]     b_addr;
+	(* preserve, dont_retime *) logic [AW-1:0] b_addr;
+	// DDR and fast programming finish on arbitrary system clocks.
+	// Hold a completion until the next scalar response slot.
+	logic              return_pending = 1'b0;
+	logic [15:0]       return_data;
 
 	// a wide line read in flight on the array's line port
 	logic [1:0]        l_pend = 2'd0;
@@ -390,32 +434,29 @@ module nor_flash #(
 	assign bus_lrbeat  = mem_lrbeat;
 	assign bus_lrdata  = (!alive || l_stale) ? 64'hFFFF_FFFF_FFFF_FFFF : mem_lrdata;
 
-	// a bus write is waiting (when decided it may restart or end the erase
-	// window, so the window's timer holds meanwhile)
-	wire bus_wr_now = alive & bus_req & ~bus_ack & ~b_wait & ~bus_lreq & ~l_active & bus_we;
-
 	// ------------------------------------------------------------------
 	// Decisions on the current bus request
 	// ------------------------------------------------------------------
-	// A read of the array while nothing runs is taken in the request's first
-	// clock: the state alone decides it. Any other request is decided in its
-	// second clock, from registers: its address, data and direction, and its
-	// sector's selection and lock bits, looked up in the first clock. The
-	// sector decode and the status, command and autoselect logic stay off the
-	// path from the bus (it was the core's worst path with the CPU in). The
-	// request is held unchanged until its ack, so the registers still match.
-	wire                  rq_pend = bus_req && !bus_ack && !b_wait && !bus_lreq && !l_active && !p_fast;
+	// Capture the request once. The master holds it through the slot
+	// with ACK high, so d_v alone authorizes the command in the next slot.
+	wire                  rq_pend = bus_req && !bus_ack && !b_wait && !return_pending &&
+	                                !bus_lreq && !l_active && !p_fast;
 	wire                  rq_fast = alive && !bus_we && mode == M_READ && p_state == P_IDLE && e_state == E_IDLE;
-	logic                 d_v = 1'b0;         // rq_pend's second clock: decide it
-	logic                 d_we, d_sel, d_lock;
-	logic [AW-1:0]        d_addr;
-	logic [15:0]          d_wdata;
-	logic [SW-1:0]        d_sec;
+	logic                 d_v = 1'b0;
+	(* preserve, dont_retime *) logic                 d_we, d_sel, d_lock;
+	(* preserve, dont_retime *) row_t                 d_locks, d_marks;
+	(* preserve, dont_retime *) logic [AW-1:0]        d_addr;
+	(* preserve, dont_retime *) logic [15:0]          d_wdata;
+	(* preserve, dont_retime *) logic [SW-1:0]        d_sec;
+
+	// Hold the erase window from accepting a write until decoding it.
+	// The master may still hold req for a system clock after ACK.
+	wire bus_wr_now = (flash_ce && rq_pend && bus_we) || (d_v && d_we);
 
 	wire [BANKS_LOG2-1:0] rq_bank = bank_of(d_addr);
 	wire [SW-1:0]         rq_sec  = d_sec;
-	wire                  rq_sel  = d_sel;
 	wire                  rq_lock = d_lock;
+	wire                  rq_sel  = d_sel;
 	wire                  rq_blank = c_blank && d_addr[AW-1];
 	wire                  rq_ul1  = d_addr[10:0] == 11'h555 || (nem4 && d_addr[9:0] == 10'h155);
 	wire                  rq_ul2  = d_addr[10:0] == 11'h2AA || (nem4 && d_addr[9:0] == 10'h2AA);
@@ -433,6 +474,21 @@ module nor_flash #(
 
 	assign busy = p_state != P_IDLE || e_state == E_WINDOW || e_state == E_RUN;
 
+	// synthesis translate_off
+	// All registers named by the scalar-port exceptions in NGage.sdc
+	// must be stable on every edge between consecutive flash enables.
+	wire [2*AW+SW+67:0] slot_regs = {d_locks, d_marks, d_we, d_sel, d_lock, d_addr, d_wdata, d_sec, b_addr, bus_ack, bus_rdata};
+	logic [2*AW+SW+67:0] prev_slot;
+	logic prev_ce = 1'b1;
+	always_ff @(posedge clk) begin
+		if (!prev_ce) assert (slot_regs === prev_slot) else $fatal(1, "NOR changed outside flash slot");
+		if (!reset && flash_ce && d_v)
+			assert (bus_req && !bus_ack && !return_pending) else $fatal(1, "NOR lost pending command");
+		prev_slot <= slot_regs;
+		prev_ce <= flash_ce;
+	end
+	// synthesis translate_on
+
 	// ------------------------------------------------------------------
 	// Everything
 	// ------------------------------------------------------------------
@@ -449,37 +505,31 @@ module nor_flash #(
 	endtask
 
 	task automatic start_chip_erase();
-		for (int i = 0; i < NSECT; i++)
-			sel[i] <= !lock[i] && (!upper_half_only || i >= int'(UPPER_FIRST)) &&
-			          (i >= TOP_END ? c_mid_sectors :
-			           (!c_mid_sectors || i != int'(C_MID_BLOCK)) &&
-			           (!nem4 || !is_small(SW'(i)) || ((i - NMAIN) % 2 == 0)));
+		chip_erase <= 1'b1;
+		sel_valid <= '0;
 		bank_sel <= '1;
 		e_state  <= E_RUN;
-		e_sector <= upper_half_only ? UPPER_FIRST : '0;
-		e_step   <= S_FIND;
 		mode     <= M_READ;
 	endtask
 
 	task automatic start_sector_erase(input logic pmm_command);
 		// Known blank C: skips the timer, array writes and suspend/resume,
 		// but must expose busy once, with the erase window already closed.
-		sec_set_q         <= 1'b1;        // sel[rq_sec], unless locked, next clock
+		sec_set_q         <= 1'b1;        // mark the sector unless locked
 		sec_q             <= rq_sec;
 		bank_sel[rq_bank] <= 1'b1;
 		e_state           <= rq_blank || pmm_command ? E_RUN : E_WINDOW;
 		e_fast            <= rq_blank;
-		e_timer           <= 32'(ERASE_WINDOW_CLKS);
-		e_sector          <= upper_half_only ? UPPER_FIRST : '0;
-		e_step            <= S_FIND;
 		mode              <= pmm_command ? M_STATUS : M_READ;
 	endtask
 
 	task automatic sector_bits();
 		sec_set_q  <= 1'b0;
 		lock_set_q <= 1'b0;
-		if (sec_set_q && !lock[sec_q]) sel[sec_q] <= 1'b1;
-		if (lock_set_q) lock[sec_q] <= lock_v_q;
+		old_lock <= d_locks;
+		old_sel  <= d_marks;
+		if (mark_wr) sel_valid[wr_row] <= 1'b1;
+		if (lock_wr) lock_valid[wr_row] <= 1'b1;
 	endtask
 
 	task automatic bus_write();
@@ -502,7 +552,8 @@ module nor_flash #(
 			end else begin
 				// anything else ends the window and the erase with it
 				e_state  <= E_IDLE;
-				sel      <= '0;
+				sel_valid  <= '0;
+				chip_erase <= 1'b0;
 				bank_sel <= '0;
 				cseq     <= C_IDLE;
 			end
@@ -609,70 +660,79 @@ module nor_flash #(
 	endtask
 
 	always_ff @(posedge clk) begin
-		bus_ack <= 1'b0;
+		if (flash_ce) bus_ack <= 1'b0;
 
 		// ---- the sector bit a command named a clock ago ----
 		sector_bits();
 
-		// ---- bus requests ----
-		d_v     <= rq_pend && !d_v && !rq_fast;
-		d_we    <= bus_we;
-		d_addr  <= bus_addr;
-		d_wdata <= bus_wdata;
-		d_sec   <= sector_of(bus_addr);
-		d_sel   <= bit_at(sel, bus_addr);
-		d_lock  <= bit_at(lock, bus_addr);
-		if (rq_pend && !d_v && rq_fast) begin
-			b_wait <= 1'b1;
-			b_addr <= bus_addr;
-		end else if (rq_pend && d_v) begin
-			if (!alive) begin
-				bus_rdata <= 16'hFFFF;
-				bus_ack   <= 1'b1;
-			end else if (d_we) begin
+		// ---- scalar bus requests and replies ----
+		if (flash_ce) begin
+			d_v     <= rq_pend && !d_v && !rq_fast;
+			d_we    <= bus_we;
+			d_addr  <= bus_addr;
+			d_wdata <= bus_wdata;
+			d_sec   <= bus_sec;
+			d_sel   <= selected(bus_sec, bus_lock[bus_sec[3:0]], bus_sel[bus_sec[3:0]]);
+			d_lock  <= bus_lock[bus_sec[3:0]];
+			d_locks <= bus_lock;
+			d_marks <= bus_sel;
+			if (return_pending) begin
 				bus_ack <= 1'b1;
-				bus_write();
-			end else if (mode == M_STATUS) begin
-				bus_rdata <= {8'd0, !busy || p_state == P_FAIL, 2'd0, p_state == P_FAIL, 4'd0};
-				bus_ack   <= 1'b1;
-			end else if (prog_status) begin
-				if (p_poll) begin
-					bus_rdata <= status(~p_data[7], fast_toggle, 1'b0, 1'b0, 1'b1);
-					fast_toggle <= ~fast_toggle;
-					p_poll  <= 1'b0;
-					p_state <= P_IDLE;
-				end else begin
-					bus_rdata <= status(~p_data[7], tog6, p_state == P_FAIL, 1'b0, 1'b1);
-					tog6 <= ~tog6;
-				end
-				bus_ack   <= 1'b1;
-			end else if (erase_status) begin
-				if (e_fast) begin
-					bus_rdata <= status(1'b0, fast_toggle, 1'b0, 1'b1, rq_sel ? fast_toggle : 1'b1);
-					fast_toggle <= ~fast_toggle;
-					e_fast   <= 1'b0;
-					e_state  <= E_IDLE;
-					sel      <= '0;
-					bank_sel <= '0;
-				end else begin
-					bus_rdata <= status(1'b0, tog6, 1'b0, e_state == E_RUN, rq_sel ? tog2 : 1'b1);
-					tog6 <= ~tog6;
-					if (rq_sel) tog2 <= ~tog2;
-				end
-				bus_ack   <= 1'b1;
-			end else if (susp_status) begin
-				bus_rdata <= status(1'b1, tog6, 1'b0, 1'b1, tog2);
-				tog2      <= ~tog2;
-				bus_ack   <= 1'b1;
-			end else if (mode == M_AUTO) begin
-				bus_rdata <= autoselect(d_addr[7:0], rq_lock);
-				bus_ack   <= 1'b1;
-			end else if (mode == M_CFI) begin
-				bus_rdata <= {8'h00, cfi(d_addr[7:0])};
-				bus_ack   <= 1'b1;
-			end else begin
+				bus_rdata <= alive ? return_data : 16'hFFFF;
+				return_pending <= 1'b0;
+			end else if (rq_pend && !d_v && rq_fast) begin
 				b_wait <= 1'b1;
-				b_addr <= d_addr;
+				b_addr <= bus_addr;
+			end else if (d_v) begin
+				if (!alive) begin
+					bus_rdata <= 16'hFFFF;
+					bus_ack   <= 1'b1;
+				end else if (d_we) begin
+					bus_ack <= 1'b1;
+					bus_write();
+				end else if (mode == M_STATUS) begin
+					bus_rdata <= {8'd0, !busy || p_state == P_FAIL, 2'd0, p_state == P_FAIL, 4'd0};
+					bus_ack   <= 1'b1;
+				end else if (prog_status) begin
+					if (p_poll) begin
+						bus_rdata <= status(~p_data[7], fast_toggle, 1'b0, 1'b0, 1'b1);
+						fast_toggle <= ~fast_toggle;
+						p_poll  <= 1'b0;
+						p_state <= P_IDLE;
+					end else begin
+						bus_rdata <= status(~p_data[7], tog6, p_state == P_FAIL, 1'b0, 1'b1);
+						tog6 <= ~tog6;
+					end
+					bus_ack   <= 1'b1;
+				end else if (erase_status) begin
+					if (e_fast) begin
+						bus_rdata <= status(1'b0, fast_toggle, 1'b0, 1'b1, rq_sel ? fast_toggle : 1'b1);
+						fast_toggle <= ~fast_toggle;
+						e_fast   <= 1'b0;
+						e_state  <= E_IDLE;
+						sel_valid  <= '0;
+						chip_erase <= 1'b0;
+						bank_sel <= '0;
+					end else begin
+						bus_rdata <= status(1'b0, tog6, 1'b0, e_state == E_RUN, rq_sel ? tog2 : 1'b1);
+						tog6 <= ~tog6;
+						if (rq_sel) tog2 <= ~tog2;
+					end
+					bus_ack   <= 1'b1;
+				end else if (susp_status) begin
+					bus_rdata <= status(1'b1, tog6, 1'b0, 1'b1, tog2);
+					tog2      <= ~tog2;
+					bus_ack   <= 1'b1;
+				end else if (mode == M_AUTO) begin
+					bus_rdata <= autoselect(d_addr[7:0], rq_lock);
+					bus_ack   <= 1'b1;
+				end else if (mode == M_CFI) begin
+					bus_rdata <= {8'h00, cfi(d_addr[7:0])};
+					bus_ack   <= 1'b1;
+				end else begin
+					b_wait <= 1'b1;
+					b_addr <= d_addr;
+				end
 			end
 		end
 
@@ -681,13 +741,21 @@ module nor_flash #(
 			if (p_timer != 32'd0) p_timer <= p_timer - 32'd1;
 			if (p_step == 2'd2 && p_timer == 32'd0) begin
 				if (!p_poll) p_state <= (PROGRAM_FAIL_DQ5 && (p_old & p_data) != p_data) ? P_FAIL : P_IDLE;
-				if (p_fast) bus_ack <= 1'b1;
+				if (p_fast) return_pending <= 1'b1;
 				p_fast <= 1'b0;
 			end
 		end
 
 		// ---- the erase engine ----
 		case (e_state)
+			E_IDLE: begin
+				// Only an idle chip can accept a new erase. Stage
+				// the initial state without waiting for command decode.
+				e_timer  <= 32'(ERASE_WINDOW_CLKS);
+				e_sector <= start_sector;
+				scan_row <= row_of(start_sector);
+				e_step   <= S_FIND;
+			end
 			E_WINDOW: begin
 				if (bus_wr_now) ;               // bus_write() decides
 				else if (e_timer == 32'd0) e_state <= E_RUN;
@@ -698,23 +766,26 @@ module nor_flash #(
 					S_FIND: begin
 						if (e_sector == NSECT_S) begin
 							e_state  <= E_IDLE;
-							sel      <= '0;
+							sel_valid  <= '0;
+							chip_erase <= 1'b0;
 							bank_sel <= '0;
-						end else if (sel[e_sector]) begin
-							e_ptr   <= sector_base(e_sector);
-							e_left  <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
-							e_timer <= 32'(SECTOR_ERASE_CLKS);
-							e_step  <= S_WRITE;
 						end else begin
-							e_sector <= e_sector + 1'd1;
+							// Prime the write engine for every candidate. Only
+							// S_WRITE consumes the address, count and busy time.
+							// Advance the scan here even on a hit, so only the
+							// step bit depends on the map read.
+							e_ptr    <= sector_base(e_sector);
+							e_left   <= is_small(e_sector) ? (nem4 ? 16'd8192 : 16'd4096) : 16'd32768;
+							e_timer  <= 32'(SECTOR_ERASE_CLKS);
+							e_sector <= next_sector;
+							scan_row <= row_of(next_sector);
+							if (scan_selected) e_step <= S_WRITE;
 						end
 					end
 					default: begin
 						if (e_timer != 32'd0) e_timer <= e_timer - 32'd1;
-						if (e_step == S_WAIT && e_timer == 32'd0) begin
-							e_sector <= e_sector + 1'd1;
-							e_step   <= S_FIND;
-						end
+						if (e_step == S_WAIT && e_timer == 32'd0)
+							e_step <= S_FIND;
 					end
 				endcase
 			end
@@ -751,8 +822,8 @@ module nor_flash #(
 			if (!m_stale) begin
 				case (m_src)
 					SRC_BUS: begin
-						bus_rdata <= mem_rdata;
-						bus_ack   <= 1'b1;
+						return_data    <= mem_rdata;
+						return_pending <= 1'b1;
 						b_wait    <= 1'b0;
 					end
 					SRC_PROG: begin
@@ -793,9 +864,10 @@ module nor_flash #(
 			e_state  <= E_IDLE;
 			e_fast   <= 1'b0;
 			fast_toggle <= 1'b0;
-			sel      <= '0;
+			sel_valid  <= '0;
+			chip_erase <= 1'b0;
 			bank_sel <= '0;
-			lock     <= {NSECT{LOCKED_AT_RESET}};
+			lock_valid <= '0;
 			sec_set_q  <= 1'b0;
 			lock_set_q <= 1'b0;
 			b_wait   <= 1'b0;
@@ -808,7 +880,9 @@ module nor_flash #(
 			m_stale  <= 1'b0;
 			l_pend   <= 2'd0;
 			l_stale  <= 1'b0;
-			bus_ack  <= 1'b0;
+			d_v      <= 1'b0;
+			return_pending <= 1'b0;
+			if (flash_ce) bus_ack <= 1'b0;
 		end
 	end
 

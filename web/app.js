@@ -15,6 +15,15 @@
 	const have = {};                    // the flash files so far: firmware, pack
 	let busy = false;
 
+	$('new-phone').addEventListener('click', () => {
+		const data = window.fflate.zipSync(window.NGageUnpack.newPhone());
+		const link = document.createElement('a');
+		link.href = URL.createObjectURL(new Blob([data], { type: 'application/zip' }));
+		link.download = 'NGage-drives.zip';
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+	});
+
 	function say(text, isError) {
 		status.textContent = text;
 		status.classList.toggle('is-error', !!isError);
@@ -24,12 +33,12 @@
 		const want = 'Drop ' + ARCHIVE.name + ', or ' + PACKAGE.name + ' from it.';
 		switch (error.code) {
 			case 'not-package': return name + ' is not the firmware archive or a data package from it. ' + want;
-			case 'other-version': return name + (error.version ? ' holds firmware ' + error.version + ', and the core runs 4.10 only. '
+			case 'other-version': return name + (error.version ? ' holds firmware ' + error.version + ', and this unpacker needs QD 4.10. '
 				: ' does not hold the firmware file for 4.10. ') + want;
 			case 'no-pack': return name + ' holds the firmware file, but no language pack for it. ' + want;
 			case 'damaged': return name + ' is cut short or damaged. Download it again: ' + ARCHIVE.name + ' is ' + count(ARCHIVE.size)
 				+ ' bytes, the package ' + count(PACKAGE.size) + '.';
-			case 'mismatch': return 'The firmware in ' + name + ' is not the 4.10 one the core runs. Download it again.';
+			case 'mismatch': return 'The firmware in ' + name + ' does not match QD 4.10. Download it again.';
 			case 'unsupported': return name + ' is packed in a way this page cannot read. ' + want;
 			default: return name + ' could not be read: ' + error.message;
 		}

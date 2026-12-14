@@ -21,12 +21,11 @@
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
 // This is the top level cache module that contains the MMU and cache.
-// This is the instruction cache. Not that i_wr = 0.
+// This is the instruction cache. The core ties i_wr low.
 //
 
 module arm925t_icache #( // INSTRUCTION CACHE
 
-parameter [31:0] CACHE_SIZE             = 32'd16384,
 parameter [31:0] SPAGE_TLB_ENTRIES      = 32'd256,
 parameter [31:0] SPAGE_TLB_WAYS         = 32'd2,   // ARM925T: ways of the small-page TLB (arm925t_tlb).
 parameter [31:0] LPAGE_TLB_ENTRIES      = 32'd32,
@@ -138,11 +137,10 @@ logic [`ARM925T_CACHE_TAG_WDT-1:0]   tr_cache_tag, cf_cache_tag;
 logic                            tr_cache_tag_valid;
 logic                            tr_cache_hit;                  // ARM925T
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] tr_cache_way, cf_cache_way; // ARM925T
-logic                            tr_cache_tag_dirty, cf_cache_tag_dirty;
 
 logic [CACHE_LINE*8-1:0] raw_cache_line;
 logic [WAYS-1:0][31:0] raw_cache_words;
-logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit, raw_cache_tag_dirty;
+logic raw_cache_word_sel, raw_cache_tag_valid, raw_cache_hit;
 logic [`ARM925T_CACHE_TAG_WDT-1:0] raw_cache_tag;
 logic [(WAYS > 1 ? $clog2(WAYS) : 1)-1:0] raw_cache_way;
 logic                            cf_cache_clean_req, cf_cache_inv_req;
@@ -151,7 +149,7 @@ logic [2:0]                      wb_ack;
 logic [2:0]                      state_ff, state_nxt;
 logic [31:0]                     cache_address;
 logic                            hold;
-logic                            idle;
+logic                            idle, tlb_fill_ok;
 logic [2:0]                      wb_err;
 logic                            unused;
 assign o_dbg_icache[2] = o_dbg_icache[1] && state_ff == SELECT_CCH;
@@ -165,7 +163,7 @@ assign wb_cti[2] = CTI_EOB;
 assign unused = |{wb_err[1]};
 
 // Basic cache FSM - serves as manager 0.
-arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
+arm925t_icache_fsm #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS)) u_cache_fsm (
         .i_clk                  (i_clk),
         .i_reset                (i_reset),
         .i_address              (i_address),
@@ -189,14 +187,15 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .i_cache_line           (tr_cache_line),
         .i_cache_words          (tr_cache_words),
         .i_cache_word_sel       (tr_cache_word_sel),
-        .i_cache_tag_dirty      (tr_cache_tag_dirty),
+        // Instruction lines can only be installed or invalidated.
+        // There is no dirty victim or single-line write-back.
+        .i_cache_tag_dirty      (1'b0),
         .i_cache_tag            (tr_cache_tag),
         .i_cache_tag_valid      (tr_cache_tag_valid),
         .i_cache_hit            (tr_cache_hit),
         .i_cache_way            (tr_cache_way),
         .o_cache_way            (cf_cache_way),
         .o_cache_tag            (cf_cache_tag),
-        .o_cache_tag_dirty      (cf_cache_tag_dirty),
         .o_cache_tag_wr_en      (cf_cache_tag_wr_en),
         .o_cache_line           (cf_cache_line),
         .o_cache_line_ben       (cf_cache_line_ben),
@@ -208,6 +207,7 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .i_fsr                  (tlb_fsr),
         .i_far                  (tlb_far),
         .i_fault                (tlb_fault),
+        .i_fill_ok              (tlb_fill_ok),
         .i_cacheable            (tlb_cacheable),
         .i_busy                 (tlb_busy),
         .o_err2                 (o_err2),
@@ -220,6 +220,7 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .o_hold                 (hold),
 
         /* verilator lint_off PINCONNECTEMPTY */
+        .o_cache_tag_dirty      (),
         .o_wb_cyc_ff            (),
         .o_wb_stb_ff            (),
         .o_wb_adr_ff            (),
@@ -242,26 +243,51 @@ arm925t_icache_fsm #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAY
         .i_wb_no_late_error     (i_wb_no_late_error)
 );
 
+// Mix the low bits of the tag into the set. Otherwise jumps spaced
+// one way apart compete for the same two slots even in a tiny working
+// set. The complete virtual tag remains in the RAM, so the original
+// index can be recovered by XORing the same bits again. Only the
+// read-only cache uses this permutation. The TLB, fill comparison and
+// bus still see the unmodified virtual or physical address.
+localparam integer TAG_LSB = $clog2(`ARM925T_CACHE_BYTES / WAYS);
+localparam integer OFFSET = $clog2(CACHE_LINE);
+localparam integer MIX = TAG_LSB - OFFSET < 4 ? TAG_LSB - OFFSET : 4;
+function automatic logic [31:0] cache_index(input logic [31:0] va);
+        cache_index = va;
+        cache_index[OFFSET +: MIX] = va[OFFSET +: MIX] ^ va[TAG_LSB +: MIX];
+endfunction
+
+// The I-cache never writes a hit. A fill writes the way saved at
+// the miss, and the FSM already waits out a stall before installing
+// it. A lookup or its translation fault need not drive the RAM WEs.
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && (cf_cache_tag_wr_en || |cf_cache_line_ben)) begin
+        assert (!hold && !i_stall && !idle)
+                else $fatal(1,"Instruction cache write outside an active fill");
+end
+// synthesis translate_on
+
 // Cache Tag RAM - As a manager - this performs cache clean - manager 1.
 // ARM925T: the cache and the TLB are read together, then registers compare/selection.
 // Valid flags by sixteen sets, as in the D-cache (arm925t_cache_tag_ram's VALID_GROUP).
-arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0),
-                   .VALID_GROUP(32'd16)) u_cache_tag_ram     (
+arm925t_cache_tag_ram #(.CACHE_LINE(CACHE_LINE), .WAYS(WAYS), .TRACK_DIRTY(1'b0),
+                   .VALID_GROUP(32'd16), .REG_COLLISION(1'b1)) u_cache_tag_ram     (
         .i_clk                  (i_clk),
         .i_accepted_hit         (1'b0),
         .i_accepted_address     (32'd0),
         .i_accepted_way         ('0),
         .i_reset                (i_reset),
-        .i_address_nxt          (i_address_nxt),
-        .i_address              (cache_address),
-        .i_lookup_address       (i_address_check),
+        .i_address_nxt          (cache_index(i_address_nxt)),
+        .i_address              (cache_index(cache_address)),
+        .i_lookup_address       (cache_index(i_address_check)),
         /* verilator lint_off PINCONNECTEMPTY */
         .o_cache_hit_early      (),
         /* verilator lint_on PINCONNECTEMPTY */            // ARM925T
         .i_access               (i_rd_check && idle),
-        .i_idle                 (idle),
+        .i_idle                 (1'b0),
         .o_cache_hit            (raw_cache_hit),
         /* verilator lint_off PINCONNECTEMPTY */
+        .o_cache_tag_dirty      (),
         .o_cache_hit_dirty      (),                     // never dirty
         .o_cache_way_line       (),                     // the D-cache's
         .o_cache_way_tag        (),
@@ -278,10 +304,9 @@ arm925t_cache_tag_ram #(.CACHE_SIZE(CACHE_SIZE), .CACHE_LINE(CACHE_LINE), .WAYS(
         .i_cache_line_ben       (cf_cache_line_ben),
         .i_cache_tag_wr_en      (cf_cache_tag_wr_en),
         .i_cache_tag            (cf_cache_tag),
-        .i_cache_tag_dirty      (cf_cache_tag_dirty),
+        .i_cache_tag_dirty      (1'b0),
         .o_cache_tag            (raw_cache_tag),
         .o_cache_tag_valid      (raw_cache_tag_valid),
-        .o_cache_tag_dirty      (raw_cache_tag_dirty),
         .i_cache_inv_req        (cf_cache_inv_req),
         .o_cache_inv_done       (tr_cache_inv_done),
         .i_cache_clean_req      (cf_cache_clean_req),
@@ -332,7 +357,6 @@ generate if (1) begin : g_short_response
             tr_cache_tag_valid <= raw_cache_tag_valid;
             tr_cache_hit <= raw_cache_hit;
             tr_cache_way <= raw_cache_way;
-            tr_cache_tag_dirty <= raw_cache_tag_dirty;
         end
     end
 end : g_short_response
@@ -345,7 +369,6 @@ arm925t_tlb #(
         .SPAGE_TLB_WAYS         (SPAGE_TLB_WAYS),
         .SECTION_TLB_ENTRIES    (SECTION_TLB_ENTRIES),
         .FPAGE_TLB_ENTRIES      (FPAGE_TLB_ENTRIES),
-        .CPSR_MODE              (ARM925T_CPSR_MODE),
         .MMU_OFF_CACHEABLE      (1'd1)          // ARM925T: fetches with the MMU off are cacheable
 )
 u_tlb (
@@ -360,7 +383,7 @@ u_tlb (
         .i_wr_check     (i_wr_check),
         .i_rd_check     (i_rd_check),
         .i_hold         (hold || i_stall),
-        .i_cpsr         (i_cpsr),
+        .i_user         (i_cpsr == USR),
         .i_sr           (i_sr),
         .i_dac_reg      (i_dac_reg),
         .i_baddr        (i_baddr),
@@ -374,11 +397,13 @@ u_tlb (
         /* verilator lint_off PINCONNECTEMPTY */
         .o_wt           (),
 .o_bufferable   (),
-        .o_hit_ok       (),             // ARM925T: D-side only
+        .o_hit_ok       (tlb_fill_ok),
         .o_hit_ok_short (),
         /* verilator lint_on PINCONNECTEMPTY */
         .o_cacheable    (tlb_cacheable),
-        .o_busy         (tlb_busy),
+        .o_busy         (),
+        .o_access_busy  (tlb_busy),
+        .o_idle_store_ok(),
         .o_hit_ready    (),
         .o_wb_stb_nxt   (wb_stb[2]),
         .o_wb_cyc_nxt   (wb_cyc[2]),
@@ -399,11 +424,9 @@ begin
                 state_ff <= SELECT_CCH;
                 o_wb_stb <= 1'd0;
                 o_wb_cyc <= 1'd0;
-                o_wb_adr <= 'x;
                 o_wb_cti <= CTI_EOB;
                 o_wb_bte <= 2'b00;
                 o_wb_sel <= 'x;
-                o_wb_dat <= 'x;
                 o_wb_wen <= 'x;
         end
         else
@@ -411,14 +434,46 @@ begin
                 state_ff <= state_nxt;
                 o_wb_stb <= o_wb_stb_nxt;
                 o_wb_cyc <= o_wb_cyc_nxt;
-                o_wb_adr <= o_wb_adr_nxt;
                 o_wb_cti <= o_wb_cti_nxt;
                 o_wb_bte <= o_wb_bte_nxt;
                 o_wb_sel <= o_wb_sel_nxt;
-                o_wb_dat <= o_wb_dat_nxt;
                 o_wb_wen <= o_wb_wen_nxt;
         end
 end
+
+// Capture the addresses and write words alongside the grant. The
+// external arbiter takes its request from these registers, so the
+// acknowledge can change the owner without selecting a 32-bit payload
+// before the edge. Keep the unregistered ports for the cache benches.
+(* dont_retime *) logic [31:0] manager_data [2:0];
+(* dont_retime *) logic [31:0] manager_address [2:0];
+always_ff @(posedge i_clk)
+        for (int m=0; m<3; m++) begin
+                manager_address[m] <= wb_adr[m];
+                manager_data[m] <= wb_dat[m];
+        end
+always_comb begin
+        o_wb_adr = 0;
+        o_wb_dat = 0;
+        for (int m=0; m<3; m++) begin
+                o_wb_adr |= manager_address[m] & {32{state_ff[m]}};
+                o_wb_dat |= manager_data[m] & {32{state_ff[m]}};
+        end
+end
+// synthesis translate_off
+logic [31:0] expected_address, expected_data;
+always @(posedge i_clk) begin
+        expected_address <= o_wb_adr_nxt;
+        expected_data <= o_wb_dat_nxt;
+        if (!i_reset && o_wb_stb) begin
+                assert ($onehot(state_ff) && o_wb_adr == expected_address)
+                        else $fatal(1,"Address and bus grant disagree");
+                if (o_wb_wen)
+                        assert (o_wb_dat == expected_data)
+                                else $fatal(1,"Write data and bus grant disagree");
+        end
+end
+// synthesis translate_on
 
 // Next state logic.
 always_comb
@@ -462,14 +517,14 @@ end
 //
 assign o_wb_cyc_nxt = ( !o_wb_stb || (o_wb_stb && (i_wb_ack || i_wb_err) && (o_wb_cti == CTI_EOB)) ) ? (|wb_cyc) : (|(state_ff & wb_cyc));
 
-// ARM925T: compute the selected strobe directly, alongside arbitration.
-// The hold case still uses the current owner; a new request retains the
-// TLB > tag > cache priority even if a manager's CYC and STB differ.
-assign o_wb_stb_nxt = ((!o_wb_stb || (o_wb_stb && i_wb_ack)) && (|wb_cyc)) ?
-        ((wb_cyc[2] && wb_stb[2]) ||
-         (!wb_cyc[2] && wb_cyc[1] && wb_stb[1]) ||
-         (!wb_cyc[2] && !wb_cyc[1] && wb_cyc[0] && wb_stb[0])) :
-        (|(state_ff & wb_stb));
+// The three managers hold STB for their full cycle. As on the
+// data side, use CYC directly for arbitration.
+assign o_wb_stb_nxt = o_wb_cyc_nxt;
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset)
+        assert (wb_stb == wb_cyc)
+                else $fatal(1, "I-cache manager separated cycle and strobe");
+// synthesis translate_on
 
 // Only demand fills wrap; maintenance and TLB accesses remain linear.
 assign o_wb_bte_nxt = state_nxt == SELECT_CCH ? cache_bte : 2'b00;

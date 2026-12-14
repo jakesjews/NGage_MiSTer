@@ -1248,6 +1248,8 @@ void test_mmc(Bench &b) {
 	uint32_t s = m.cmd(1, 0x80008000, 0x49);
 	CHECK_EQ(s, 0x40, "CMD1 with no card: response time-out");
 	CHECK_EQ(b.pending() & 0x01E00000, 0x00A00000, "after a time-out: command and data idle, no response");
+	CHECK_EQ(m.cmd(2, 0, 0x0D), 0x40, "missing R2 times out");
+	CHECK_EQ(b.pending() & 0x01800000, 1u << 23, "no R2 to drain after a time-out");
 
 	// a retail card: SonicN's CID/CSD from research/peripherals/MMC.md
 	static const uint8_t CID[16] = {0x07, 0x00, 0x04, 0x00, 0x0B, 0x3B, 0x18, 0x29, 0x4D, 0x01, 0x00, 0xC4, 0x00, 0x20, 0x96, 0x00};
@@ -1268,20 +1270,30 @@ void test_mmc(Bench &b) {
 	do {
 		s = m.cmd(1, 0x80008000, 0x49);
 		CHECK_EQ(s, 0x100, "CMD1 status: response");
-		CHECK_EQ(b.pending() >> 24 & 1, 1, "MMCCmdRdy pending with a response");
+		CHECK_EQ(b.pending() & 0x01800000, 0x01800000, "short reply leaves both command sources pending");
 		ocr = m.resp();
 		CHECK_EQ(m.status() & 0x100, 0, "response bit clears when read");
 	} while (!(ocr >> 31) && ++tries < 10);
 	CHECK_EQ(ocr, 0x80FF8000, "OCR, ready");
+	// The CPU can take longer than the wire tail to service CMD2/CMD9.
+	// EPBUS waits on sources 23 and 24 for the first three words, then
+	// waits for 23 alone. The interrupt controller numbers them from one.
 	auto r2 = [&](const uint8_t *want, const char *what) {
 		uint8_t w[16];
 		memcpy(w, want, 15);
 		w[15] = (uint8_t)(crc7(want, 15) << 1 | 1);
+		b.wr(INTC + 0x0C, ~0u);
+		b.wr(INTC + 0x08, 0x01800000);
 		for (int i = 0; i < 4; i++) {
+			b.run(512);
+			CHECK_EQ(b.rd(INTC + 0x14), i < 3 ? 25 : 24, "R2 interrupt order");
+			CHECK_EQ(b.pending() & 0x01800000, i < 3 ? 0x01000000 : 0x01800000, "R2 pending sources");
 			uint32_t v = m.resp();
 			uint32_t e = (uint32_t)w[4 * i] << 24 | w[4 * i + 1] << 16 | w[4 * i + 2] << 8 | w[4 * i + 3];
 			if (v != e) sim::fail("%s word %d: %08x, want %08x", what, i, v, e);
 		}
+		CHECK_EQ(b.pending() & 0x01800000, 1u << 23, "only command idle after the fourth word");
+		b.wr(INTC + 0x0C, 0x01800000);
 		CHECK_EQ(m.resp(), 0, "nothing after the fourth word");
 	};
 	s = m.cmd(2, 0, 0x0D);

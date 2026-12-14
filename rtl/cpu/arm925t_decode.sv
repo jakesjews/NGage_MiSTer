@@ -17,7 +17,7 @@
 // is kept whenever it stays valid.
 // REDIRECT_PAYLOAD (from codex/arm9v2-c4): D2's direct-branch redirect
 // payload loads on every edge, selected by whether D2's record redirects;
-// only its valid bit waits for S's acceptance (step/pop).
+// the transfer grant and branch decision are registered separately.
 // WT_TAGS: the same-edge write-through compares D2's tags with W's binary
 // write tags (registers) and ANDs W's late write enable at the end,
 // instead of selecting the one-hot write masks' bits after completion.
@@ -28,14 +28,14 @@
 // them on their usual enables instead, so each enable is the load
 // condition alone rather than load-or-reset. Their valid bits still reset,
 // and nothing reads a payload while its valid bit is clear.
-// D2_BANKS: D2's packet (the fields a block step never changes) is held in
-// two banks: the bank D2 does not own captures the admitted packet on every
-// edge and D2's load flips a one-bit owner, so the hazard-dependent load
-// drives one flop instead of the packet's enables. The record's other
-// fields (tags, masks, block counters) stay single.
+// D2_BANKS: the inactive bank captures the packet, target and offsets
+// on every edge. A load flips the owner. The dependency tags and masks
+// stay in one bank. Block stepping uses a separate set of registers.
 module arm925t_decode  (
     input logic i_clk, i_reset, i_flush,
     input logic i_serial_continue,
+    input logic [3:0] i_block_flags,
+    input logic i_block_flags_stable,
     input logic i_valid,
     output logic o_ready,
     input logic [31:0] i_pc, i_word,
@@ -48,7 +48,8 @@ module arm925t_decode  (
     input logic [3:0] i_ras_count,
     // These are registered W/scoreboard producers, not live cache responses.
     input logic i_wen,
-    input logic [39:0] i_wr_addr_c, i_locked,
+    input logic [6:0] i_wr_tag_c,   // {valid, fill destination}
+    input logic [6:0] i_locked, // valid and the background load tag
     // At most four pending destination lanes (S and A). Compare directly;
     // do not decode a destination mask and index it back by each source.
     input logic [3:0][5:0] i_early_tag,
@@ -57,24 +58,24 @@ module arm925t_decode  (
     input logic [5:0] i_wr_tag_a, i_wr_tag_b,   // WT_TAGS: W's write tags (16: none)
     input logic i_wr_pair,                     // WT_TAGS: port B writes
     input logic [3:0][31:0] i_rf_value,
-    output logic [3:0][5:0] o_rf_tag,
+    output logic [3:0][5:0] o_rf_tag, o_rf_row,
     input logic [5:0][5:0] i_load_tag,
     input logic [5:0] i_load_valid,i_load_speculate,
     input logic i_w_load_hit,
     output logic [3:0] o_pending,
-    input logic i_return_next_valid,
     input logic [5:0] i_return_next_tag,
     output logic [3:0] o_return_match,
     // Producer 0's tag; producer 1's matches come from the forwarding-tag
     // candidates.
-    input logic [5:0] i_next_load_tag,
-    input logic [1:0] i_next_load_valid,
-    output logic o_load_wait,
+    input logic i_a_finish,
+    output logic o_load_wait,o_writer_check,o_writer_m,
     // Tags/eligibility of the producers that will exist after this edge.
     input logic [1:0][1:0][5:0] i_forward_tag, i_advance_tag,
     input logic i_forward_advance,
+    input logic [1:0] i_forward_new,
+    input logic i_advance_live,
     input logic [1:0][1:0] i_forward_write,
-    input logic [1:0] i_forward_load,
+    input logic [1:0] i_forward_load,   // M load on {advance, stay}
     (* dont_retime *) output logic [3:0][4:0] o_forward_grant,
     (* dont_retime *) output logic [3:0][1:0][1:0] o_forward_match,
     output logic [3:0] o_early,
@@ -140,43 +141,80 @@ module arm925t_decode  (
         logic [1:0][5:0] dest;
         logic [1:0] writes;
         logic [31:0] target;
-        logic direct, reg_shift, first, last, redirected;
+        logic direct, reg_shift, first, last;
         logic [4:0] left;
         logic [15:0] remaining;
         logic [3:0] transfer_reg;
         logic signed [7:0] offset, wb_offset;
     } decoded_t;
     typedef struct packed {
-        logic valid, thumb;
+        logic thumb;
         logic [31:0] target, link;
         logic [2:0] pointer;
         logic [3:0] count;
         logic [1:0] action;
     } redirect_t;
-    (* dont_retime *) redirect_t redirect_ff;
-    (* dont_retime *) logic redirect_in_d2;
+    // Each candidate gets its own register. A wrong target comparison
+    // now drives only validity. The existing age bit selects the packet
+    // after the edge, including its link and return stack checkpoint.
+    (* dont_retime *) logic redirect_grant,redirect_request,redirect_in_d2;
+    wire redirect_valid=redirect_request&&redirect_grant;
+    (* dont_retime *) redirect_t admit_redirect,issue_redirect;
+    redirect_t redirect_ff;
+    assign redirect_ff=redirect_in_d2?admit_redirect:issue_redirect;
     (* dont_retime, ramstyle = "logic" *) packet_t d1[0:1];
     (* dont_retime *) logic tail;
     (* dont_retime *) logic [1:0] head_select;
     (* dont_retime *) logic [1:0] count;
     (* dont_retime *) logic d2_valid, out_valid;
     (* dont_retime *) decoded_t d2_q, issued;
-    decoded_t d2;   // D2's record: d2_q, with its packet from the owned bank (D2_BANKS)
-    (* dont_retime *) packet_t d2_bank [0:1];
+    decoded_t d2;
+    // One committed source tag per port. Both the scoreboard and
+    // register file use this register, including during held reads.
+    (* dont_retime, maxfan = 32 *) logic [3:0][5:0] read_tag;
+    assign o_rf_tag=read_tag;
+    typedef struct packed {
+        packet_t p;
+        logic [31:0] target;
+        logic [3:0] condition;
+        logic reg_shift;
+        logic signed [7:0] offset, wb_offset;
+    } fields_t;
+    (* dont_retime *) fields_t d2_bank [0:1];
     (* dont_retime, maxfan = 32 *) logic d2_owner;
+    fields_t fields;
+    decoded_t decoded;
+    assign fields=d2_bank[d2_owner];
+    always_ff @(posedge i_clk) begin
+        d2_bank[!d2_owner]<={decoded.p,decoded.target,decoded.condition,
+            decoded.reg_shift,decoded.offset,decoded.wb_offset};
+    end
+    // The count and offset start in the packet. Keep the residual
+    // register list in D2 from the first beat, with the bank mode
+    // alongside it. The fourth read does not depend on d2_owner.
+    logic [4:0] block_mode;
+    logic [4:0] block_left;
+    logic [3:0] block_reg;
+    logic signed [7:0] block_offset;
     always_comb begin
         d2=d2_q;
-        d2.p=d2_bank[d2_owner];
+        d2.tag=read_tag;
+        d2.p=fields.p;
+        d2.target=fields.target;
+        d2.condition=fields.condition;
+        d2.reg_shift=fields.reg_shift;
+        d2.wb_offset=fields.wb_offset;
+        d2.offset=d2_q.first ? fields.offset : block_offset;
+        d2.left=d2_q.first ? fields.p.nregs : block_left;
+        d2.transfer_reg=d2_q.first ? fields.p.first : block_reg;
     end
-    always_ff @(posedge i_clk) d2_bank[!d2_owner]<=admitted.p;
     (* dont_retime *) logic [3:0][31:0] values;
-    (* dont_retime *) logic [3:0][2:0] write_through_match;
+    (* dont_retime *) logic [3:0][3:0] write_through_match;
     (* dont_retime *) logic [2:0][31:0] write_through_data;
     (* dont_retime *) logic matches_taken, matches_fallthrough;
     (* dont_retime *) logic previous_prefix, prefix_valid;
     (* dont_retime *) logic [31:0] previous_next_pc, prefix_target;
     packet_t incoming, front;
-    decoded_t decoded, fast_branch, admitted;
     logic [34:0] expanded;
     logic thumb_und, thumb_align;
     logic [15:0] reg_list, next_remaining;
@@ -184,12 +222,12 @@ module arm925t_decode  (
     logic [31:0] suffix_base;
     logic [4:0] transfer_mode;
     logic [3:0][31:0] raw_values;
-    logic push, pop, accept, shortcut, fast_select, new_d2, late_redirect, step, kill_younger, taken_match, fallthrough_match;
-    logic [3:0] early_used, early_hazard;
+    logic pop, accept, step, kill_younger, taken_match, fallthrough_match;
+    logic [3:0] early_used;
     logic load_hazard;
     (* dont_retime *) logic fenced;
     logic unused;
-    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, issued.redirected, i_rf_value, fast_arm_twos[31], fast_thumb_twos[31]};
+    assign unused = &{1'b0, expanded[33:32], issued.left, issued.remaining, i_rf_value};
 
     // Three small truth tables and a carry-save reduction avoid four serial
     // carry-propagating population-count additions after the queue mux.
@@ -299,6 +337,30 @@ module arm925t_decode  (
         end
         return result;
     endfunction
+    // ARM encodings are disjoint. Combine the class bits directly,
+    // using UND as the default so reserved words need no priority mux.
+    // The exception cases for empty lists, signed stores and user
+    // CP15 accesses qualify the individual terms before encoding.
+    function automatic [3:0] arm_kind(input logic [31:0] ins, input logic user_mode);
+        logic [3:0] bits;
+        bits=({4{ins[27:24]==4'hf}} & (K_SWI^K_UND)) |
+            ({4{ins[27:25]==3'b101}} & (K_BRANCH^K_UND)) |
+            ({4{ins[27:25]==3'b100&&(|ins[15:0])}} & (K_BLOCK^K_UND)) |
+            ({4{ins[27:26]==2'b01&&!(ins[25]&&ins[4])}} & (K_MEM^K_UND)) |
+            ({4{(ins&32'h0fc000f0)==32'h00000090}} & (K_MUL^K_UND)) |
+            ({4{(ins&32'h0f8000f0)==32'h00800090}} & (K_MULL^K_UND)) |
+            ({4{(ins&32'h0fb00ff0)==32'h01000090}} & (K_SWP^K_UND)) |
+            ({4{(ins&32'h0ffffff0)==32'h012fff10}} & (K_BX^K_UND)) |
+            ({4{(ins&32'h0fbf0fff)==32'h010f0000}} & (K_MRS^K_UND)) |
+            ({4{(ins&32'h0fb0fff0)==32'h0120f000||(ins&32'h0fb0f000)==32'h0320f000}} & (K_MSR^K_UND)) |
+            ({4{ins[27:24]==4'he&&ins[4]&&ins[11:8]==4'hf&&!user_mode}} & (K_CP^K_UND)) |
+            ({4{ins[27:25]==0&&ins[7]&&ins[4]&&ins[6:5]!=0&&(ins[20]||!ins[6])}} & (K_MEM^K_UND)) |
+            ({4{ins[27:26]==0&&!(ins[7]&&ins[4]&&!ins[25])&&(ins[20]||ins[24:23]!=2'b10)}} & (K_DP^K_UND));
+        return K_UND^(bits&{4{ins[31:28]!=4'hf}});
+    endfunction
+
+    // Reference for the direct ARM and Thumb classifier checks.
+    // synthesis translate_off
     function automatic [3:0] classify(input logic [31:0] ins,
         input logic [4:0] raw_class, input logic thumb, und, user_mode, empty_list);
         logic [3:0] k;
@@ -323,6 +385,7 @@ module arm925t_decode  (
             (thumb&&raw_class==5'b11101) || (k==K_BLOCK&&empty_list)) k=K_UND;
         return k;
     endfunction
+    // synthesis translate_on
 
     // A suffix is kept as its own architectural record. Paired target
     // optimization uses the dedicated prefix register, not Thumb expansion.
@@ -332,6 +395,14 @@ module arm925t_decode  (
         .o_instruction(expanded),.o_und(thumb_und),.o_force32_align(thumb_align),
         .o_instruction_valid(),.o_irq(),.o_fiq()
     );
+    // A byte-aligned logical MOV can forward Rm as late as the ALU
+    // without a second barrel shifter or a path to the flags.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic byte_move(input logic [31:0] ins);
+        return ins[27:20]==8'h1a && ins[11:10]!=0 && ins[9:6]==0 && !ins[4] &&
+            ins[15:12]!=4'd15 && ins[3:0]!=4'd15;
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
     always_comb begin
         // List extraction is parallel to Thumb expansion, not downstream of it.
         reg_list=i_word[15:0];
@@ -354,10 +425,41 @@ module arm925t_decode  (
         incoming.pred_state=i_pred_state;incoming.pred_kind=i_pred_kind;
         incoming.ras_pointer=i_ras_pointer;incoming.ras_count=i_ras_count;
     end
-    // Select finished local classifications, not the input of a deep shared
-    // classifier. Each queue slot is already a registered instruction.
-    (* keep *) wire [3:0] kind0=classify(d1[0].ins,d1[0].raw[15:11],d1[0].thumb,d1[0].und,d1[0].mode==5'h10,d1[0].nregs==0);
-    (* keep *) wire [3:0] kind1=classify(d1[1].ins,d1[1].raw[15:11],d1[1].thumb,d1[1].und,d1[1].mode==5'h10,d1[1].nregs==0);
+    // Classify the raw Thumb halfword beside u_thumb. Waiting for the
+    // expanded instruction here puts both decoders on the path into D1.
+    function automatic [3:0] thumb_kind(input logic [15:0] op);
+        logic [3:0] k;
+        k=K_UND;
+        case (op[15:12])
+            4'h0,4'h1,4'h2,4'h3,4'ha: k=K_DP;
+            4'h4: begin
+                if (op[11]) k=K_MEM;                     // PC-relative load
+                else if (op[11:6]==6'b001101) k=K_MUL;
+                else if (op[11:8]==4'h7 && op[2:0]==0)
+                    k=op[7] ? K_UND : K_BX;              // no BLX on ARMv4T
+                else k=K_DP;
+            end
+            4'h5,4'h6,4'h7,4'h8,4'h9: k=K_MEM;
+            4'hb: begin
+                if (op[11:8]==0) k=K_DP;                 // adjust SP
+                else if (op[10:9]==2'b10 && op[8:0]!=0) k=K_BLOCK;
+            end
+            4'hc: if (op[7:0]!=0) k=K_BLOCK;
+            4'hd: begin
+                if (op[11:8]==4'hf) k=K_SWI;
+                else if (op[11:8]!=4'he) k=K_BRANCH;
+            end
+            4'he: if (!op[11]) k=K_BRANCH;
+            4'hf: k=op[11] ? K_BL_SUFFIX : K_BL_PREFIX;
+        endcase
+        return k;
+    endfunction
+
+    // ARM already arrives in its final encoding. Capture the selected
+    // class with the same slot and enable as the packet, including stalls.
+    wire [3:0] incoming_kind = i_thumb ? thumb_kind(i_word[15:0]) :
+        arm_kind(i_word,i_mode==5'h10);
+    (* dont_retime *) logic [3:0] d1_kind[0:1];
     assign front=(d1[0]&{$bits(packet_t){head_select[0]}})|
                  (d1[1]&{$bits(packet_t){head_select[1]}});
     // Complete sums in parallel; instruction classification only selects a
@@ -366,33 +468,35 @@ module arm925t_decode  (
     (* keep *) wire [31:0] thumb_target=front.pc_base+{{7{front.ins[23]}},front.ins[23:0],1'b0};
     (* keep *) wire [31:0] prefix_sum=front.pc_base+{{9{front.raw[10]}},front.raw[10:0],12'd0};
     (* keep *) wire [31:0] suffix_sum=suffix_base+{20'd0,front.raw[10:0],1'b0};
-    wire [31:0] fast_arm_offset={{6{i_word[23]}},i_word[23:0],2'b0};
-    wire [31:0] fast_thumb_offset={{20{i_word[10]}},i_word[10:0],1'b0};
-    // Include the architectural PC bias with carry-save logic. Writing
-    // pc+offset+8/4 inferred TWO serial carry chains on the shortcut path.
-    (* keep *) wire [31:0] fast_arm_ones=i_pc^fast_arm_offset^32'd8;
-    (* keep *) wire [31:0] fast_arm_twos=(i_pc&fast_arm_offset)|((i_pc|fast_arm_offset)&32'd8);
-    (* keep *) wire [31:0] fast_thumb_ones=i_pc^fast_thumb_offset^32'd4;
-    (* keep *) wire [31:0] fast_thumb_twos=(i_pc&fast_thumb_offset)|((i_pc|fast_thumb_offset)&32'd4);
-    (* keep *) wire [31:0] fast_arm_sum=fast_arm_ones+{fast_arm_twos[30:0],1'b0};
-    (* keep *) wire [31:0] fast_thumb_sum=fast_thumb_ones+{fast_thumb_twos[30:0],1'b0};
-    always_comb begin
-        // Only direct B/BL takes the empty-D1 shortcut. Its controls/indices
-        // are trivial and independent of general decode or list arithmetic.
-        // The source is the REGISTERED fetch queue, never the cache response.
-        fast_branch=decoded_t'(0);
-        fast_branch.p=incoming;
-        fast_branch.p.ins=i_thumb?{4'he,4'ha,{13{i_word[10]}},i_word[10:0]}:i_word;
-        fast_branch.p.list=0;fast_branch.p.rest=0;fast_branch.p.nregs=0;fast_branch.p.first=0;
-        fast_branch.kind=K_BRANCH;fast_branch.condition=4'he;
-        fast_branch.dest[0]=bank(5'd14,i_mode);
-        fast_branch.writes[0]=!i_thumb&&i_word[24];
-        fast_branch.first=1;fast_branch.last=1;fast_branch.direct=1;
-        fast_branch.target=i_thumb?fast_thumb_sum:fast_arm_sum;
-    end
+    // A failed conditional LDM or STM has no transfers. Keep its first
+    // issue for the usual condition, fault and interrupt checks. Suppress
+    // the remaining beats only when the flags cannot change before A:
+    // no flag refresh or serial fence and each older slot is empty or
+    // another block transfer. Retry at the next beat if the producing
+    // instruction is still in flight. Leave PC and PSR forms alone.
+    function automatic logic block_fails(input logic [3:0] cond, input logic [3:0] f);
+        logic base;
+        case(cond[3:1])
+            0:base=f[2];
+            1:base=f[1];
+            2:base=f[3];
+            3:base=f[0];
+            4:base=f[1]&&!f[2];
+            5:base=f[3]==f[0];
+            6:base=!f[2]&&f[3]==f[0];
+            default:base=1;
+        endcase
+        block_fails=cond[3:1]!=7&&base==cond[0];
+    endfunction
+    wire stable_flags=i_block_flags_stable&&!fenced&&(!out_valid||issued.kind==K_BLOCK);
+    wire end_front=stable_flags&&(!d2_valid||d2.kind==K_BLOCK)&&!front.ins[22]&&!front.ins[15]&&
+        block_fails(front.ins[31:28],i_block_flags);
+    wire end_next=stable_flags&&!d2.p.ins[22]&&!d2.p.ins[15]&&
+        block_fails(d2.p.ins[31:28],i_block_flags);
+
     always_comb begin
         decoded=decoded_t'(0);decoded.p=front;
-        decoded.kind=(kind0&{4{head_select[0]}})|(kind1&{4{head_select[1]}});
+        decoded.kind=(d1_kind[0]&{4{head_select[0]}})|(d1_kind[1]&{4{head_select[1]}});
         decoded.condition=front.ins[31:28];
         if (decoded.kind==K_BL_PREFIX || decoded.kind==K_BL_SUFFIX ||
             (front.thumb&&decoded.kind==K_UND) || (!front.thumb&&front.ins[31:28]==4'hf)) decoded.condition=4'he;
@@ -417,11 +521,19 @@ module arm925t_decode  (
             K_MRS:begin decoded.used[2]=1;if(!front.ins[22])decoded.tag[2]=6'd17;end
             K_MSR:begin decoded.used[1]=!front.ins[25];decoded.used[2]=front.ins[22];end
             K_BX:decoded.used[1]=1;
-            K_MEM:begin decoded.used[0]=1;decoded.used[1]=front.ins[27:26]==1?front.ins[25]:!front.ins[22];decoded.used[3]=!front.ins[20];end
+            K_MEM:begin
+                decoded.used[0]=1;
+                decoded.used[1]=front.ins[27:26]==1?front.ins[25]:!front.ins[22];
+                // Lane 3 already names Rd. For a load, carry it as an
+                // ordering dependency on an older load of the same Rd.
+                // The data itself only feeds stores. S/A can wait for a
+                // trusted hit or the older fill, as for a read of Rd.
+                decoded.used[3]=1;
+            end
             K_BLOCK:begin
                 decoded.tag[3]=bank({1'b0,front.first},transfer_mode);
                 decoded.dest[0]=decoded.tag[3];decoded.used[0]=1;decoded.used[3]=!front.ins[20];
-                decoded.last=front.nregs==1;
+                decoded.last=front.nregs==1||end_front;
                 decoded.used[2]=front.ins[20]&&front.ins[22]&&decoded.last&&front.first==15;
             end
             K_CP:decoded.used[3]=!front.ins[20];
@@ -454,16 +566,20 @@ module arm925t_decode  (
             end
             default:;
         endcase
-        // Needed before S/A: shifted Rm, register shift count, multiply
-        // factors. Bases, unshifted words, store data and accumulators are late.
+        // Capture the inputs of the address adder before A. A plain
+        // register address and a post-indexed access use Rn directly,
+        // so both can accept a late base. Write-back still uses the ALU.
         case(decoded.kind)
             K_DP:begin
-                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0;
+                decoded.early[1]=decoded.used[1]&&front.ins[11:4]!=0&&!byte_move(front.ins);
                 decoded.early[2]=decoded.reg_shift;
             end
             K_MEM:begin
-                decoded.early[1]=decoded.used[1]&&front.ins[27:26]==1&&front.ins[11:4]!=0;
+                decoded.early[1]=decoded.used[1];
+                decoded.early[0]=front.ins[24] && (decoded.used[1] ||
+                    (front.ins[26] ? front.ins[11:0]!=0 : {front.ins[11:8],front.ins[3:0]}!=0));
             end
+            K_BLOCK,K_SWP:decoded.early[0]=1;
             K_MUL,K_MULL:decoded.early=4'b0110;
             default:;
         endcase
@@ -496,7 +612,7 @@ module arm925t_decode  (
     always_ff @(posedge i_clk) begin
         if(i_reset||i_flush)o_return_match<=0;
         else for(int src=0;src<4;src++)
-            o_return_match[src]<=i_return_next_valid&&i_return_next_tag==
+            o_return_match[src]<=i_return_next_tag==
                 ((!out_valid||i_ready)?d2.tag[src]:issued.tag[src]);
     end
     // Both identities are compared in parallel with completion. Keep the
@@ -509,118 +625,295 @@ module arm925t_decode  (
         held_candidate_match[0][src][prod][lane]=issued.tag[src]==i_forward_tag[prod][lane];
         held_candidate_match[1][src][prod][lane]=issued.tag[src]==i_advance_tag[prod][lane];
     end
-    always_ff @(posedge i_clk)begin
-        if(i_reset||i_flush)o_forward_match<=0;
-        else for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-            if(!out_valid||i_ready)o_forward_match[src][prod][lane]<=d2.used[src]&&
-                i_forward_write[prod][lane]&&d2_candidate_match[i_forward_advance][src][prod][lane];
-            else o_forward_match[src][prod][lane]<=issued.used[src]&&
-                i_forward_write[prod][lane]&&held_candidate_match[i_forward_advance][src][prod][lane];
+    // The bypass pair holds or advances. A failed condition shifts
+    // M to W without introducing a new producer.
+    // A missing M load still owns its match but cannot supply data.
+    // W may supply a load value, with S interlocked until a hit.
+    function automatic logic [4:0] grant(input logic [1:0][1:0] hits,input logic m_load);
+        if(hits[0][1])grant=5'b00001;
+        else if(hits[0][0]&&!m_load)grant=5'b00010;
+        else if(hits[1][1])grant=5'b00100;
+        else if(hits[1][0])grant=5'b01000;
+        else grant=5'b10000;
+    endfunction
+    localparam integer KEEP_BOTH=0, ADVANCE=1, BUBBLE=2;
+    logic [1:0][2:0][3:0][1:0][1:0] matches_next;
+    (* keep *) logic [1:0][2:0][3:0][4:0] grant_next;
+    wire [1:0] transition=!i_forward_advance ? KEEP_BOTH[1:0] : i_advance_live ? ADVANCE[1:0] : BUBBLE[1:0];
+    always_comb for(int h=0;h<2;h++)for(int src=0;src<4;src++)begin
+        logic [3:0] used;
+        used={4{h==0?d2.used[src]:issued.used[src]}};
+        matches_next[h][KEEP_BOTH][src]=used&i_forward_write&
+            (h==0?d2_candidate_match[0][src]:held_candidate_match[0][src]);
+        matches_next[h][ADVANCE][src]=used&{i_forward_write[0],i_forward_new}&
+            (h==0?d2_candidate_match[1][src]:held_candidate_match[1][src]);
+        matches_next[h][BUBBLE][src]=matches_next[h][ADVANCE][src]&4'b1100;
+        for(int k=0;k<3;k++)
+            grant_next[h][k][src]=grant(matches_next[h][k][src],i_forward_load[k==ADVANCE]);
     end
-    // Data grants are distinct from full age/pending matches. Resolve
-    // M's unavailable load and the lane priority before the D2/S edge.
-    // W's permission-qualified hit arrives on that SAME edge; the grant
-    // is the one that holds if W's load hits (a source whose producer's
-    // load has no accepted hit waits in S and never consumes the word).
-    logic [3:0][4:0] grant_next;
-    always_comb begin
-        logic [1:0][1:0] data_match;
-        logic seen;
-        grant_next='0;
-        for(int src=0;src<4;src++)begin
-            for(int prod=0;prod<2;prod++)for(int lane=0;lane<2;lane++)
-                data_match[prod][lane]=i_forward_write[prod][lane]&&
-                    ((!out_valid||i_ready)?d2.used[src]&&d2_candidate_match[i_forward_advance][src][prod][lane]:
-                                          issued.used[src]&&held_candidate_match[i_forward_advance][src][prod][lane])&&
-                    !(lane==0&&i_forward_load[prod]&&prod==0);
-            seen=0;
-            for(int rank=0;rank<4;rank++)begin
-                grant_next[src][rank]=data_match[rank/2][1-rank%2]&&!seen;
-                seen|=data_match[rank/2][1-rank%2];
-            end
-            grant_next[src][4]=!seen;
+    always_ff @(posedge i_clk)begin
+        if(i_reset||i_flush)begin
+            o_forward_match<=0;
+            for(int src=0;src<4;src++)o_forward_grant[src]<=5'b10000;
+        end else if(out_valid&&!i_ready)begin
+            o_forward_match<=matches_next[1][transition];
+            o_forward_grant<=grant_next[1][transition];
+        end else begin
+            o_forward_match<=matches_next[0][transition];
+            o_forward_grant<=grant_next[0][transition];
         end
     end
-    always_ff @(posedge i_clk) begin
-        if(i_reset||i_flush)for(int src=0;src<4;src++)
-            o_forward_grant[src]<=5'b10000;
-        else o_forward_grant<=grant_next;
-    end
-    // Retain the latency separation when a backend hold compresses the
-    // relative positions of load and consumer. All comparisons terminate
-    // in the S-entry register; cache ACK never qualifies S admission.
-    logic load_wait_next;
-    // Producer 1 is the next M record, already represented by the two
-    // forwarding-tag candidates. Select their one-bit equality after W's
-    // completion decision instead of comparing a late six-bit tag mux.
+    // Compare both possible S owners against the current producers
+    // before deciding whether S transfers. A new A owner is the old S,
+    // otherwise A may be staying. An early operand must also check the
+    // two possible M owners. Reuse their forwarding comparisons.
+    logic [1:0] d2_m_wait, held_m_wait;
+    logic d2_s_wait, d2_a_wait, held_a_wait;
     always_comb begin
-        load_wait_next=0;
-        for(int src=0;src<4;src++)for(int prod=0;prod<2;prod++)
-            if(!out_valid||i_ready)load_wait_next|=d2.used[src]&&
-                (prod==0||d2.early[src])&&i_next_load_valid[prod]&&(prod==1 ? d2_candidate_match[i_forward_advance][src][0][0] : d2.tag[src]==i_next_load_tag);
-            else load_wait_next|=issued.used[src]&&
-                (prod==0||issued.early[src])&&i_next_load_valid[prod]&&(prod==1 ? held_candidate_match[i_forward_advance][src][0][0] : issued.tag[src]==i_next_load_tag);
+        d2_s_wait=0;d2_a_wait=0;held_a_wait=0;
+        d2_m_wait=0;held_m_wait=0;
+        for(int src=0;src<4;src++)begin
+            d2_s_wait|=d2.used[src]&&d2.tag[src]==i_load_tag[0];
+            d2_a_wait|=d2.used[src]&&d2.tag[src]==i_load_tag[1];
+            held_a_wait|=issued.used[src]&&issued.tag[src]==i_load_tag[1];
+            for(int k=0;k<2;k++)begin
+                d2_m_wait[k]|=d2.used[src]&&d2.early[src]&&d2_candidate_match[k][src][0][0];
+                held_m_wait[k]|=issued.used[src]&&issued.early[src]&&held_candidate_match[k][src][0][0];
+            end
+        end
     end
-    always_ff @(posedge i_clk)
-        if(i_reset||i_flush)o_load_wait<=0;
-        else o_load_wait<=load_wait_next;
+    wire a_stays=i_load_valid[1]&&!i_a_finish;
+    wire d2_wait=(out_valid ? i_load_valid[0]&&d2_s_wait : a_stays&&d2_a_wait) ||
+        (i_forward_advance ? d2_m_wait[1]&&i_forward_load[1]&&i_advance_live : d2_m_wait[0]&&i_forward_load[0]);
+    wire held_wait=(a_stays&&held_a_wait) ||
+        (i_forward_advance ? held_m_wait[1]&&i_forward_load[1]&&i_advance_live : held_m_wait[0]&&i_forward_load[0]);
+    // Take the early operand lock into S. The previous S either
+    // becomes A or is annulled. While S is held, A can only finish
+    // or stay in place. M and W have their own forwarding grants.
+    logic early_lock;
+    assign early_used=d2.early;
+    // A producer that can finish in this cycle will forward from M.
+    // Compare both stages in parallel, before A resolves its stalls.
+    (* keep *) logic [1:0] early_match;
+    always_comb begin
+        early_match=0;
+        for(int src=0;src<4;src++)for(int pending=0;pending<4;pending++)
+            early_match[pending/2]|=early_used[src]&&i_early_valid[pending]&&
+                d2.tag[src]==i_early_tag[pending];
+    end
+    wire early_hazard=early_match[0]||(early_match[1]&&!i_a_finish);
+    wire keep_early=early_lock&&!i_a_finish&&(|i_early_valid[3:2]);
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&!o_load_wait)
+        for(int n=0;n<4;n++)for(int w=2;w<4;w++)
+            if(issued.early[n]&&i_early_valid[w])
+                assert (issued.tag[n]!=i_early_tag[w])
+                    else $fatal(1,"Unresolved A writer on early operand");
+    // synthesis translate_on
+    // An independent writer must not retire before an older load
+    // to the same register. Keep a reservation for each destination.
+    // A writer can follow one advancing load. If that load will be
+    // in W with S, check the hit on the S/A edge. If the load will
+    // be in M with S, wait for its W hit in A instead. Two distinct
+    // reserved loads still interlock the writer in S.
+    // A stopped backend cannot accept S. Recheck both reservations
+    // while held, including transfers to the background fill.
+    logic [1:0] writer_wait, new_wait, still_waiting, block_new, block_held;
+    assign o_writer_check=(|writer_wait)&&!o_writer_m;
+    logic [5:1][1:0] reserve_writer;
+    function automatic logic is_locked(input logic [5:0] tag);
+        return i_locked[6] && i_locked[5:0]==tag;
+    endfunction
+    always_comb for(int dst=0;dst<2;dst++)begin
+        logic [5:1] live, request;
+        for(int k=1;k<6;k++)begin
+            live[k]=i_load_valid[k]&&issued.dest[dst]==i_load_tag[k]&&(k!=4||!i_w_load_hit);
+            request[k]=reserve_writer[k][dst]&&(k!=4||!i_w_load_hit);
+        end
+        still_waiting[dst]=writer_wait[dst]&&((|live)||is_locked(issued.dest[dst]));
+        new_wait[dst]=|request;
+        block_held[dst]=writer_wait[dst]&&(is_locked(issued.dest[dst])||
+            (|live[5:4])||(|live[2:1])||(live[3]&&!i_forward_advance));
+        block_new[dst]=(|request[5:4])||request[2]||
+            (request[1]&&!(i_forward_advance&&i_advance_live))||
+            (request[3]&&(!i_forward_advance||(|reserve_writer[1])));
+    end
+    always_ff @(posedge i_clk)begin
+        if(i_reset||i_flush)begin
+            o_load_wait<=0;early_lock<=0;
+            writer_wait<=0;o_writer_m<=0;
+        end else if(out_valid&&!i_ready)begin
+            o_load_wait<=held_wait||(|block_held)||keep_early;
+            early_lock<=keep_early;
+            writer_wait<=still_waiting;
+            // Recheck the live pair after a hold. M has either stepped
+            // into W or block_held keeps this reservation in S.
+            o_writer_m<=0;
+        end else begin
+            o_load_wait<=d2_wait||(|block_new)||early_hazard;
+            early_lock<=early_hazard;
+            writer_wait<=new_wait;
+            o_writer_m<=|reserve_writer[1];
+        end
+    end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&i_ready)
+        for(int dst=0;dst<2;dst++)if(writer_wait[dst])
+            assert ((o_writer_m ? (i_load_valid[3]&&issued.dest[dst]==i_load_tag[3]) :
+                                  (i_load_valid[4]&&issued.dest[dst]==i_load_tag[4]))&&
+                    !is_locked(issued.dest[dst]))
+                else $fatal(1,"Writer reservation did not follow the older load");
+    // synthesis translate_on
     assign next_remaining=clear_first(d2.remaining);
+    // Use the bit removed by clear_first to select a physical register
+    // directly. The architectural register number travels separately.
+    wire [15:0] next_onehot=d2.remaining^next_remaining;
+    logic [5:0] next_bank;
+    always_comb begin
+        next_bank='0;
+        for(int n=0;n<16;n++)
+            next_bank|={6{next_onehot[n]}}&bank({1'b0,n[3:0]},block_mode);
+    end
     assign next_register=first16(d2.remaining[14:0]);
     assign taken_match=d2.p.pred_target=={d2.target[31:1],d2.p.thumb};
     assign fallthrough_match=d2.p.pred_target=={d2.p.next_pc[31:1],d2.p.thumb};
-    assign kill_younger=i_flush||redirect_ff.valid;
+    assign kill_younger=i_flush||redirect_valid;
     assign o_ready=count<2&&!kill_younger;
     assign accept=i_valid&&o_ready;
-    assign fast_select=count==0&&!i_fault&&
-        (i_thumb?i_word[15:11]==5'b11100:i_word[31:25]==7'b1110101);
-    assign shortcut=accept&&fast_select&&(!d2_valid||(step&&d2.last));
-    assign push=accept&&!shortcut;
+    // All instructions pass through D1. Even when the queue is empty,
+    // the live fetch word cannot select D2 payloads or register addresses.
     // PAYLOAD_FREE: the same terms without kill_younger (or step's i_flush).
-    wire step_raw=d2_valid&&(!out_valid||i_ready_payload)&&!o_hazard&&(!redirect_ff.valid||redirect_in_d2);
-    wire d2_load=(count!=0||(i_valid&&count<2&&fast_select))&&(!d2_valid||(step_raw&&d2.last));
+    wire allow_issue=!redirect_valid||redirect_in_d2;
+    wire d2_replace=!d2_valid||(d2.last&&allow_issue&&(!out_valid||i_ready_payload));
+    wire head_ready=count!=0;
+    (* keep *) wire offer_head=head_ready&&d2_replace;
+    wire d2_load=offer_head&&!o_hazard;
     wire payload_en=!out_valid||i_ready_payload;
     wire d1_load=count<2;
-    assign new_d2=pop||shortcut;
-    assign admitted=fast_select?fast_branch:decoded;
-    assign late_redirect=step&&d2.direct&&!d2.redirected&&(!d2.p.predicted||!taken_match);
-    wire d2_late=d2_valid&&d2.direct&&!d2.redirected&&(!d2.p.predicted||!taken_match);
-    // Only operands consumed before the S/A edge need the early ALU lock.
-    // Plain ALU inputs and store data can use A's precomputed late token.
-    assign early_used=d2.early;
-    always_comb begin
-        early_hazard=0;
-        for(int src=0;src<4;src++)for(int pending=0;pending<4;pending++)
-            early_hazard[src]|=early_used[src]&&i_early_valid[pending]&&d2.tag[src]==i_early_tag[pending];
+    always_ff @(posedge i_clk)begin
+        admit_redirect<={decoded.p.thumb,decoded.target,{decoded.p.next_pc[31:1],decoded.p.thumb},
+            decoded.p.ras_pointer,decoded.p.ras_count,
+            decoded.kind==K_BL_SUFFIX||decoded.p.ins[24]?2'd1:2'd0};
+        issue_redirect<={d2.p.thumb,d2.target,{d2.p.next_pc[31:1],d2.p.thumb},
+            d2.p.ras_pointer,d2.p.ras_count,
+            d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0};
     end
-    // For a nonspeculative producer, any read or write conflict stalls.
-    // For a speculative one, a consumer may own the destination too: its
-    // pending read protects it from the older fill. Share that decision
-    // per producer instead of nesting it separately under each write port.
+    // An unpredicted direct branch redirects on entry. If an older
+    // correction wins that edge, it kills this slot before issue.
+    // Only a predicted branch can need a correction on leaving D2.
+    // Check the targets without the load hazard or S grant. If a
+    // misprediction and a new direct branch coincide, the correction
+    // owns the target. A blocked D2 suppresses both requests, even
+    // while a candidate is waiting at the head of D1.
+    wire correction=d2_valid&&allow_issue&&d2.direct&&d2.p.predicted&&!taken_match;
+    wire admission=head_ready&&!redirect_valid&&(!d2_valid||d2.last)&&
+        decoded.direct&&!decoded.p.predicted;
+    always_ff @(posedge i_clk)begin
+        redirect_request<=correction||admission;
+        redirect_in_d2<=admission&&!correction;
+        redirect_grant<=!i_reset&&!i_flush&&!o_hazard&&(!d2_valid||payload_en);
+    end
+    // synthesis translate_off
+    wire late_redirect=step&&d2.direct&&d2.p.predicted&&!taken_match;
+    logic check_valid,check_admit;
+    always_ff @(posedge i_clk)begin
+        check_valid<=!i_reset&&(late_redirect||(pop&&decoded.direct&&!decoded.p.predicted));
+        check_admit<=pop&&decoded.direct&&!decoded.p.predicted&&!late_redirect;
+        if(!i_reset)begin
+            assert(redirect_valid==check_valid)
+                else $fatal(1,"Redirect lost its transfer grant");
+            if(redirect_valid)assert(redirect_in_d2==check_admit)
+                else $fatal(1,"Redirect selected a younger target");
+        end
+    end
+    logic sent_at_admit;
+    always_ff @(posedge i_clk)begin
+        if(pop)sent_at_admit<=decoded.direct&&!decoded.p.predicted&&!late_redirect;
+        if(!i_reset&&step&&d2.direct)
+            assert (sent_at_admit==!d2.p.predicted)
+                else $fatal(1,"Direct branch admission lost its redirect");
+    end
+    // synthesis translate_on
+    // Consumers of speculative scalar loads already carry their
+    // interlock into S. The A and M checks there include operands
+    // needed before rotation. Block writes behind S here, since
+    // the independent writer reservations start with A. Keep the
+    // full D2 interlock for partial blocks, PC loads and swaps.
     logic [5:0] producer_hazard;
     always_comb begin
         logic [3:0] reads;
         logic [1:0] writes;
+        reserve_writer=0;
         for(int pending=0;pending<6;pending++)begin
             for(int src=0;src<4;src++)
                 reads[src]=d2.used[src] && d2.tag[src]==i_load_tag[pending];
             for(int dst=0;dst<2;dst++)
                 writes[dst]=d2.writes[dst] && d2.dest[dst]==i_load_tag[pending];
-            producer_hazard[pending]=i_load_valid[pending] &&
-                ((!i_load_speculate[pending] || pending==0) ?
-                    ((|reads)||(|writes)) :
-                    ((pending==1 && |(reads & d2.early)) ||
-                     ((|writes) && !(|reads) && !(pending==4 && i_w_load_hit))));
+            if(pending!=0)reserve_writer[pending]=writes&{2{i_load_valid[pending]&&
+                i_load_speculate[pending]&&!(|reads)}};
+            producer_hazard[pending]=i_load_valid[pending]&&
+                (((|reads)&&!i_load_speculate[pending])||
+                 ((|writes)&&(pending==0||!i_load_speculate[pending])));
         end
         load_hazard=(|producer_hazard) ||
-            (d2.writes[0] && i_locked[d2.dest[0]]) ||
-            (d2.writes[1] && i_locked[d2.dest[1]]);
+            (d2.writes[0] && is_locked(d2.dest[0])) ||
+            (d2.writes[1] && is_locked(d2.dest[1]));
     end
-    assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&i_locked[d2.tag[0]]) ||
-        (d2.used[1]&&i_locked[d2.tag[1]]) || (d2.used[2]&&i_locked[d2.tag[2]]) || (d2.used[3]&&i_locked[d2.tag[3]]) ||
-        (|early_hazard));
-    assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_ff.valid||redirect_in_d2);
+    assign o_hazard=d2_valid&&(load_hazard||fenced||(d2.used[0]&&is_locked(d2.tag[0])) ||
+        (d2.used[1]&&is_locked(d2.tag[1])) || (d2.used[2]&&is_locked(d2.tag[2])) || (d2.used[3]&&is_locked(d2.tag[3])));
+    assign step=d2_valid&&(!out_valid||i_ready)&&!o_hazard&&!i_flush&&(!redirect_valid||redirect_in_d2);
     assign pop=count!=0&&(!d2_valid||(step&&d2.last))&&!kill_younger;
-    assign o_rf_tag=d2.tag;
+    // Every MCR issues under a fence and redirects at retirement, even
+    // on a failed condition. Keep the fourth address at its source tag
+    // until then. A younger D2 packet cannot read it or leave the stage.
+    logic mcr_hold;
+    wire keep_mcr=d2_valid&&!i_flush&&d2.kind==K_CP&&!d2.p.ins[20];
+    wire issue_mcr=step&&d2.kind==K_CP&&!d2.p.ins[20];
+    always_ff @(posedge i_clk)
+        if(i_reset||i_flush)mcr_hold<=0;
+        else if(issue_mcr)mcr_hold<=1;
+    // synthesis translate_off
+    always @(posedge i_clk) if (mcr_hold&&!i_reset&&!i_flush)
+        assert (fenced&&!step) else $fatal(1,"MCR lost its decode fence");
+    // synthesis translate_on
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&!i_flush&&out_valid&&i_ready)
+        for(int src=0;src<4;src++)if(issued.used[src])begin
+            assert (!i_load_valid[1]||issued.tag[src]!=i_load_tag[1])
+                else $fatal(1,"Issued before the producer left A");
+            if(issued.early[src])
+                assert (!i_forward_load[0]||issued.tag[src]!=i_forward_tag[0][0])
+                    else $fatal(1,"Early operand issued before the producer left M");
+        end
+    // synthesis translate_on
+    // Launch a RAM read before the cache reply can stall D2.
+    // The committed tag either names this row or stays where it
+    // was. Block transfers only advance the fourth port.
+    always_comb begin
+        o_rf_row=decoded.tag;
+        if(d2_valid&&!d2.last)o_rf_row[3]=next_bank;
+    end
+    // Only the fourth source changes between transfers of a block.
+    // Prepare that choice alongside the issued MCR fence. A hazard
+    // suppresses the read enable for either kind of update.
+    wire offer_next=d2_valid&&!d2.last&&allow_issue&&(!out_valid||i_ready)&&!i_flush&&!i_reset;
+    (* keep *) wire offer_port3=offer_next||(offer_head&&(i_reset||(!mcr_hold&&!keep_mcr)));
+    wire update3=offer_port3&&!o_hazard;
+    always_ff @(posedge i_clk)begin
+        if(d2_load)read_tag[2:0]<=o_rf_row[2:0];
+        if(update3)read_tag[3]<=o_rf_row[3];
+    end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset)begin
+        if(d2_valid&&!d2.last)begin
+            assert (|d2.remaining && next_bank==bank({1'b0,next_register},
+                    d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode))
+                else $fatal(1,"Block read selected the wrong register bank");
+        end
+        assert (update3==((d2_load&&!mcr_hold&&!issue_mcr)||(step&&!d2.last)))
+            else $fatal(1,"Unexpected fourth register read");
+    end
+    // synthesis translate_on
     // The register file is the core's (arm925t_writeback); decode reads it
     // through o_rf_tag/i_rf_value.
     assign raw_values=i_rf_value;
@@ -632,6 +925,7 @@ module arm925t_decode  (
         logic [1:0] t; logic [7:0] n; logic g;
         t=r.p.ins[6:5]; n={3'd0,r.p.ins[11:7]}; g=r.reg_shift;
         if((r.kind==K_DP||r.kind==K_MSR)&&r.p.ins[25])begin t=3; n={3'd0,r.p.ins[11:8],1'b0}; g=1; end
+        if(r.kind==K_DP&&byte_move(r.p.ins))begin t=0; n=0; g=1; end
         if(r.kind==K_MEM&&r.p.ins[27:26]==0)begin t=0; n=0; g=1; end
         if(r.kind!=K_DP&&r.kind!=K_MSR&&r.kind!=K_MEM)begin t=0; n=0; g=1; end
         return {t,n,(t==0?5'(-n[4:0]):n[4:0]),g};
@@ -645,60 +939,64 @@ module arm925t_decode  (
     (* dont_retime *) logic [3:0][1:0] tag_class_ff;
     assign o_tag_class=tag_class_ff;
     assign o_shift_pre={shift_pre_ff[18:16],shift_pre_ff[15:0]};
-    // WT_TAGS: the tag compares, from registers; the late enable joins after.
-    logic [3:0] wt_hit_a, wt_hit_b;
+    // The cache ACK can arrive late in W. Prepare the selections
+    // for a pair, port A alone (including a pending base update),
+    // and neither. The background return on C wins in all three.
+    (* keep *) logic [3:0][3:0] wt_both, wt_single, wt_none;
+    logic [3:0][3:0] wt_select;
     always_comb for(int n=0;n<4;n++)begin
-        wt_hit_a[n]=i_wr_tag_a!=16&&i_wr_tag_a<40&&i_wr_tag_a==d2.tag[n];
-        wt_hit_b[n]=i_wr_pair&&i_wr_tag_b!=16&&i_wr_tag_b<40&&i_wr_tag_b==d2.tag[n];
+        logic a,b,c;
+        a=i_wr_tag_a!=16&&i_wr_tag_a<40&&i_wr_tag_a==d2.tag[n];
+        b=i_wr_tag_b!=16&&i_wr_tag_b<40&&i_wr_tag_b==d2.tag[n];
+        c=i_wr_tag_c[6]&&i_wr_tag_c[5:0]<40&&i_wr_tag_c[5:0]==d2.tag[n];
+        wt_none[n]=c ? 4'b0100 : 4'b1000;
+        wt_single[n]=!c&&a ? 4'b0001 : wt_none[n];
+        wt_both[n]=!c&&b ? 4'b0010 : wt_single[n];
+        wt_select[n]=!i_wen ? wt_none[n] : i_wr_pair ? wt_both[n] : wt_single[n];
     end
-    // Capture the RF read, write data and same-edge match independently.
-    // Retirement qualification ends at the match flops; it cannot traverse
-    // the word mux into the wide D2/S capture. The registered write-through
-    // remains C > B > A, and precedes S's younger A/M/W forwarding network.
-    always_comb begin
-        o_value=values;
-        for (int n=0;n<4;n++) begin
-            if(write_through_match[n][0])o_value[n]=write_through_data[0];
-            if(write_through_match[n][1])o_value[n]=write_through_data[1];
-            if(write_through_match[n][2])o_value[n]=write_through_data[2];
-        end
+    always_comb for(int n=0;n<4;n++)begin
+        o_value[n]=(values[n]&{32{write_through_match[n][3]}}) |
+            (write_through_data[0]&{32{write_through_match[n][0]}}) |
+            (write_through_data[1]&{32{write_through_match[n][1]}}) |
+            (write_through_data[2]&{32{write_through_match[n][2]}});
     end
+    // synthesis translate_off
+    always @(posedge i_clk) if(!i_reset&&out_valid)for(int n=0;n<4;n++)
+        assert ($onehot(write_through_match[n])) else $fatal(1,"Invalid register source");
+    // synthesis translate_on
     // The S-entry payload loaded on payload_en (PAYLOAD_NORESET: in reset too).
 `define S_ENTRY_PAYLOAD \
                 issued<=d2;values<=raw_values;self_dep<=d2_self_dep; \
                 for(int n=0;n<4;n++)tag_class_ff[n]<={d2.tag[n]==17,d2.tag[n]==15}; \
                 shift_pre_ff<={op1_class(d2),shift_controls(d2)}; \
                 write_through_data<={i_wr_data_c,i_wr_data_b,i_wr_data_a}; \
-                for(int n=0;n<4;n++)write_through_match[n]<= \
-                    {i_wr_addr_c[d2.tag[n]],i_wen&&wt_hit_b[n],i_wen&&wt_hit_a[n]}; \
+                write_through_match<=wt_select; \
                 matches_taken<=taken_match;matches_fallthrough<=fallthrough_match;
     always_ff @(posedge i_clk) begin
         if(i_reset) begin
-            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;redirect_ff.valid<=0;redirect_in_d2<=0;
+            fenced<=0;count<=0;head_select<=2'b01;tail<=0;d2_valid<=0;out_valid<=0;
             d2_owner<=0;
             previous_prefix<=0;prefix_valid<=0;previous_next_pc<=0;prefix_target<=0;
             o_pending<=0;
-            if(d2_load)d2_q<=admitted;
+            if(d2_load)d2_q<=decoded;
             if(payload_en)begin
                 `S_ENTRY_PAYLOAD
             end
-            redirect_ff.target<=0;redirect_ff.thumb<=0;redirect_ff.link<=0;
-            redirect_ff.pointer<=0;redirect_ff.count<=0;redirect_ff.action<=0;
         end else begin
-            redirect_ff.valid<=0;redirect_in_d2<=0;
             if(i_ready)out_valid<=0;
             if(d2_valid&&d2.kind==K_BL_PREFIX)prefix_target<=d2.target;
             if(i_serial_continue)fenced<=0;
-            if(d1_load)d1[tail]<=incoming;
-            if(push)begin
-                tail<=!tail;
+            if(d1_load)begin
+                d1[tail]<=incoming;
+                d1_kind[tail]<=incoming_kind;
             end
             if(accept)begin
+                tail<=!tail;
                 previous_prefix<=i_thumb&&!i_fault&&i_word[15:11]==5'b11110;
                 previous_next_pc<=incoming.next_pc;
             end
             if(pop)head_select<={head_select[0],head_select[1]};
-            case({push,pop})2'b10:count<=count+1'b1;2'b01:count<=count-1'b1;default:;endcase
+            case({accept,pop})2'b10:count<=count+1'b1;2'b01:count<=count-1'b1;default:;endcase
             // Capacity alone clocks the payload. A source hazard changes
             // only validity and the owner; it never drives this wide enable.
             if(payload_en)begin
@@ -719,46 +1017,25 @@ module arm925t_decode  (
                 else prefix_valid<=0;
                 if(d2.last)d2_valid<=0;
                 else begin
-                    d2_q.first<=0;d2_q.left<=d2.left-1'b1;d2_q.last<=d2.left==2;
+                    d2_q.first<=0;block_left<=d2.left-1'b1;d2_q.last<=d2.left==2||end_next;
                     d2_q.writes[1]<=d2.left==2&&d2.p.ins[21]&&
                         !(d2.p.ins[20]&&d2.p.list[d2.p.ins[19:16]]);
-                    d2_q.remaining<=next_remaining;d2_q.transfer_reg<=next_register;d2_q.offset<=d2.offset+8'sd4;
-                    d2_q.tag[3]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-                    d2_q.dest[0]<=bank({1'b0,next_register},d2.p.ins[22]&&!(d2.p.ins[20]&&d2.p.list[15])?5'h10:d2.p.mode);
-                    d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
-                end
-                if(late_redirect)begin
-                    redirect_ff.valid<=1;redirect_ff.target<=d2.target;redirect_ff.thumb<=d2.p.thumb;
-                    redirect_ff.link<={d2.p.next_pc[31:1],d2.p.thumb};
-                    redirect_ff.pointer<=d2.p.ras_pointer;redirect_ff.count<=d2.p.ras_count;
-                    redirect_ff.action<=d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0;
+                    d2_q.remaining<=next_remaining;block_reg<=next_register;block_offset<=d2.offset+8'sd4;
+                    d2_q.dest[0]<=next_bank;
+                    d2_q.early[0]<=0;d2_q.used[0]<=0;d2_q.used[2]<=d2.p.ins[20]&&d2.p.ins[22]&&d2.left==2&&next_register==15;
                 end
             end
-            if(d2_load)begin d2_q<=admitted;d2_owner<=!d2_owner;end
-            if(new_d2)begin
-                d2_valid<=1;
-                if(admitted.direct&&!admitted.p.predicted&&!late_redirect)begin
-                    d2_q.redirected<=1;redirect_in_d2<=1;
-                    redirect_ff.valid<=1;redirect_ff.target<=admitted.target;redirect_ff.thumb<=admitted.p.thumb;
-                    redirect_ff.link<={admitted.p.next_pc[31:1],admitted.p.thumb};
-                    redirect_ff.pointer<=admitted.p.ras_pointer;redirect_ff.count<=admitted.p.ras_count;
-                    redirect_ff.action<=admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0;
-                end
+            if(d2_load)begin
+                d2_q<=decoded;
+                block_mode<=transfer_mode;
+                d2_owner<=!d2_owner;
             end
+            if(pop)d2_valid<=1;
             if(kill_younger)begin
                 count<=0;head_select<=2'b01;tail<=0;previous_prefix<=0;prefix_valid<=0;
                 if(i_flush||!redirect_in_d2)d2_valid<=0;
             end
-            if(i_flush)begin fenced<=0;out_valid<=0;redirect_ff.valid<=0;end
-            // A valid redirect is set only by the late (step) or the admit
-            // (new_d2) branch; d2_late chooses between them without step.
-            redirect_ff.target<=d2_late?d2.target:admitted.target;
-            redirect_ff.thumb<=d2_late?d2.p.thumb:admitted.p.thumb;
-            redirect_ff.link<=d2_late?{d2.p.next_pc[31:1],d2.p.thumb}:{admitted.p.next_pc[31:1],admitted.p.thumb};
-            redirect_ff.pointer<=d2_late?d2.p.ras_pointer:admitted.p.ras_pointer;
-            redirect_ff.count<=d2_late?d2.p.ras_count:admitted.p.ras_count;
-            redirect_ff.action<=d2_late?(d2.kind==K_BL_SUFFIX||d2.p.ins[24]?2'd1:2'd0):
-                (admitted.kind==K_BL_SUFFIX||admitted.p.ins[24]?2'd1:2'd0);
+            if(i_flush)begin fenced<=0;out_valid<=0;end
         end
     end
     assign o_held={1'b0,count}+{2'd0,d2_valid}+{2'd0,out_valid};
@@ -776,7 +1053,7 @@ module arm925t_decode  (
     assign o_predicted=issued.p.predicted;assign o_pred_hit=issued.p.pred_hit;assign o_pred_target=issued.p.pred_target;
     assign o_pred_state=issued.p.pred_state;assign o_pred_kind=issued.p.pred_kind;
     assign o_ras_pointer=issued.p.ras_pointer;assign o_ras_count=issued.p.ras_count;
-    assign o_redirect=redirect_ff.valid;
+    assign o_redirect=redirect_valid;
     assign o_redirect_thumb=redirect_ff.thumb;
     assign o_redirect_target=redirect_ff.target;
     assign o_redirect_link=redirect_ff.link;

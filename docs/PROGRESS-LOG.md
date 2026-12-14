@@ -13212,3 +13212,225 @@ to 17,188 clocks). Repeating both simulations with 16 KiB of instruction
 cache and 8 KiB of data cache gave 1.91% (35,875 to 35,203 clocks).
 The smaller caches match the QD's capacities. The memory waits are
 still synthetic.
+
+## 2026-12-13 Timing at 104 MHz and speed on MiSTer
+
+[Quartus 17.0.2 Lite](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
+met timing on `96749cf` with seeds 6 and 50. The other eight placements
+missed setup. The mean worst setup slack across the same ten seeds went
+from −1.669 ns on the December 8 release to −0.288 ns. I used seed 6
+for all the board results below. Its RBF has SHA-256
+`9cee04f0107c37e4045fedfe10f6c5625722582a51c176c618bc5b227ad47a82`.
+
+| Seed 6, slack in ns | Setup | Hold | Recovery | Removal |
+|---|---:|---:|---:|---:|
+| Slow 100 °C | +0.034 | +0.180 | +3.953 | +0.926 |
+| Slow −40 °C | +0.037 | +0.066 | +4.098 | +0.870 |
+| Fast 100 °C | +2.927 | +0.129 | +5.137 | +0.441 |
+| Fast −40 °C | +3.582 | +0.100 | +5.386 | +0.376 |
+
+Worst pulse width slack was +0.961 ns. Total negative slack was zero.
+All clocks were constrained. The same 20 input and 87 output ports
+lacked constraints as on master. The three-cycle NOR paths use a shared
+clock enable. `make -C sim flash-slots` checks the spacing of the enable
+and the register holds, including reset.
+
+The five failing paths at 100 °C on `557df2d` seed 5 ended at I-cache
+tag write enables or load bypass selects. The cache now writes the way
+saved at the miss when a fill completes. The CPU checks for a pending
+abort in parallel with completion. A load can release a reader only
+when its result is available. On an earlier revision, a D-cache tag hit
+during translation let the instruction at `0x503fdd28` use stale r3 on
+QD boot. The delayed-hit test in `sim/cpu/tests/arm9_late_hit.S` covers it.
+
+### Applications and CPU loops
+
+I used RH-29 4.10 on MiSTer with two 32 KiB caches and Flash Fast.
+I ran all nine SPMark04 tests in one pass on a fresh C: drive.
+The [phone figures](#2026-12-08-the-branchs-speed-beside-masters-on-the-board-and-in-simulation)
+are measurements on a physical QD.
+
+| SPMark04 | QD | Seed 6 | Throughput vs QD |
+|---|---:|---:|---:|
+| 3D Game, fps | 8.05 | 9.75 | +21.12% |
+| 3D FillRate, Mtexels/s | 1.73 | 1.80 | +4.05% |
+| 3D PolyCount, Ktriangles/s | 27.52 | 39.04 | +41.86% |
+| 2D Image, fps | 37.33 | 38.22 | +2.38% |
+| Image Scaling, bitmaps/s | 1.58 | 1.97 | +24.68% |
+| JPEG Encoding, Kpixels/s | 156.78 | 175.70 | +12.07% |
+| Contacts, contacts/s | 2.37 | 2.89 | +21.94% |
+| Calendar, events/s | 2.33 | 6.63 | +184.55% |
+| Disk Access, files/s | 2.64 | 19.69 | +645.83% |
+
+QDProbe v2 finished 383 tests with the same app as the [December 12 run](#mister-and-n-gage-qd).
+[Seed 6](../tools/phoneprobe/results/core-timing-96749cf-seed6-20261213.txt) matched or beat the
+[phone](../tools/phoneprobe/results/phone-rh29-4.10-20261130-v2.txt) in 320 of 324
+common measurements, including 54 of 55 CPU loops. I compared time per
+unit using the faster reading for each test and parameter pair. Speed
+relative to the QD is the phone's time divided by the core's, minus one.
+The `User::TickCount()` loop (`cpu.exec_call`) ran 9.36% slower than the QD
+(the release was 18.70% slower). The three instruction fetch tests
+`i.size`, `i.stride` and `j.stride` at `16 8192` were
+2.74–2.78% slower.
+
+I used the same Symbian QDBench app and card on the
+[release](../tools/phonebench/results/core-NGage_20261208-32k-20261213.txt) and
+[seed 6](../tools/phonebench/results/core-timing-96749cf-seed6-20261213.txt).
+All 15 workloads returned the expected output twice. For each workload
+I took the fastest time per call and subtracted the fastest empty call,
+as in `tools/phonebench/report.py`. The median change in calls per
+second was −3.11%.
+The eight game loops from Super Monkey Ball, Sega Rally and Asphalt
+had a median change of −6.94%. The largest drop was `sega-fill`
+at −16.69%. The later measurements below include a physical QD.
+
+### Games and saves
+
+I withdrew the update rates and pause counts from the one-minute
+replays. The capture read only one of three scaler buffers. That
+buffer changed about 20 times per second while all three together
+delivered about 60 frames per second. Polling a single buffer can
+miss complete frames and count partial writes. The app benchmarks
+use their own timers and are independent of this capture.
+
+Both builds reached Free Skate in Tony Hawk’s Warehouse. Sonic N’s
+timer advanced 59.98 s on seed 6 against 60.02 s on the release. In
+Asphalt’s Miami race, the figures were 59.95 s against 59.90 and
+59.95 s. Sega Rally’s Oval clock advanced 76.70 s on both builds.
+These clocks cannot establish how smoothly the games played.
+
+I also booted the original N-Gage firmware, opened the phone's menu
+and returned to the home screen. I tested C: and PMM on both models
+with two cold boots apiece. On each boot a test program wrote 129 C:
+sectors including the last one and all 128 PMM sectors with the OSD
+closed. All eight files matched byte for byte. The shared save
+controller keeps changes that arrive on the last clock of write-back
+and acknowledges a manual save after it finishes.
+The automatic save intervals and OSD are unchanged.
+
+## 2026-12-13 — The clean QD and the pause during play
+
+### Phone comparison
+
+These results supersede the earlier phone baseline for seed 6.
+I used a freshly reset QD with FixQD 0.666 on a 1 GB MMC, and the same
+three Symbian apps on MiSTer with RH-29 4.10, 104 MHz, 32 KiB per
+cache and Flash Fast. The MiSTer used a small card for each app.
+The table compares the core on its standard test cards to the phone.
+I also ran the MiSTer tests with FixQD on each card. The two devices
+had different card contents and phone databases.
+
+| Workload | Seed 6 at least as fast as the QD | Median throughput vs QD |
+|---|---:|---:|
+| SPMark04 | 8/9 | +23.11% |
+| QDBench | 9/15 | +1.57% |
+| Game loops within QDBench | 4/8 | −2.93% |
+| QDProbe v2 | 320/324 | +96.71% |
+| CPU loops within QDProbe | 54/55 | +101.45% |
+
+SPMark04 3D Game measured 7.92 fps on the QD, 9.75 on seed 6 and
+9.76 with FixQD on seed 6. The core was faster on all six graphics
+tests. Contacts ran 7.07% slower. QDBench checked every result twice.
+Both Super Monkey Ball loops, Sega Rally's span loop and Asphalt's
+double lookup ran 6.8–10.6% slower on the core. FixQD left all eight
+game loop timings unchanged. These are parts of a frame. They cannot
+establish the frame rate of a whole game.
+
+### Why the QD pauses
+
+The game detection engine in `GD1ENG.DLL` walks `E:\System\Apps`
+looking for `.app` and `.exe` files. To separate that scan from the
+game's own loading I used Tony Hawk’s Pro Skater in Warehouse Free
+Skate with 7,895 empty files alongside the game. The folder layout
+matched a populated card. Each run used the same 320 inputs over
+400 seconds on seed 6. The card was in RAM on the MiSTer.
+
+I sampled 13 two-line bands of each completed picture, following all
+three scaler buffers at about 60 Hz. I counted a pause when all
+13 bands stayed unchanged for at least 150 ms. Rates count changes
+at the center of the screen. A read sample can include several card
+accesses.
+
+| QD 4.10 | Card read samples | Changes/s during stock scan | Pauses ≥150 ms | Longest gap |
+|---|---:|---:|---:|---:|
+| Stock | 841 | 6.40 | 52 | 665.9 ms |
+| FixQD on MMC | 0 | 21.16 | 0 | 68.5 ms |
+| FixQD on C: | 0 | 20.73 | 0 | 84.2 ms |
+
+The unmodified QD read the card from 217.44 to 242.91 seconds into
+the replay. Of 841 read samples, 837 ended in directory clusters.
+Center updates fell from 22.18/s to 6.40/s and recovered to 22.10/s.
+The scan overlapped 51 of the 52 long pauses.
+
+For the last row I booted with a test C: containing FixQD and no card,
+accepted the time and date, and read both saves back. The
+[released setup](BUILDING.md#startup-files) starts with a blank C:.
+The active C: directory still pointed to the original 2,728-byte
+`FixQD.mdl`. PMM group 212, record 3 was 100. After a cold restart
+I used the same unmodified card image as in the first row. No change
+to the RBF, firmware or game was needed.
+
+FixQD by zg runs at boot from `C:\System\Recogs`. It makes the
+game detection engine treat the user as inactive so it skips the
+scan. This behavior is separate from the screen saver. A seven-minute
+control kept resetting the idle timer every two seconds while doing
+work in RAM. On stock 4.10 it completed no work for 187.5 ms
+during a directory scan. With FixQD on the card, there were no empty ticks or
+directory reads during the workload.
+
+I checked the mechanism in the reference model without a card.
+On the first and second boots with FixQD on C:, both game detection
+callbacks pointed to the inactive routine. With a stock drive, the
+active and inactive callbacks differed. I used the model only for
+this check. All rates in the table come from MiSTer.
+
+## 2026-12-14 — NGage_20261214.rbf at 104 MHz
+
+[Seed 133](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
+of `69654ae9` met timing in Quartus 17.0.2 Lite. The release is the
+[RBF from that job](../releases/NGage_20261214.rbf), SHA-256
+`ef072144323e5792ee51c10ddb02c3c77851d62b3f359ae6491cece2cfdf6057`.
+The project now selects 133. The compiled menu string stays at
+`261202` because changing it changes placement.
+
+| Corner at 1.1 V | Setup (ns) | Hold (ns) | Recovery (ns) | Removal (ns) |
+|---|---:|---:|---:|---:|
+| Slow 100 °C | +0.008 | +0.183 | +3.436 | +1.280 |
+| Slow −40 °C | +0.058 | +0.077 | +3.621 | +1.187 |
+| Fast 100 °C | +3.338 | +0.096 | +4.693 | +0.626 |
+| Fast −40 °C | +3.671 | +0.065 | +5.039 | +0.540 |
+
+Worst pulse width slack was +0.961 ns. Total negative slack was zero.
+All clocks were constrained. The same 20 input and 87 output ports
+as the December 8 design lack I/O constraints. The fit uses 32,921 ALMs,
+41,471 registers, 426 M10Ks and 43 DSP blocks. The December 8 release
+missed setup by 1.221 ns.
+
+Only 133 passed in the [121–140 sweep](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635).
+Seed 139 failed hold by 0.080 ns, which failed the overall run.
+The [standard ten](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224030745)
+had a mean worst setup of −0.453 ns with a best of −0.056 ns on seed
+5. They do not include 133. Use the project default to reproduce the
+release.
+
+Both phone models, the scaler and 32 KiB each of instruction and data
+cache are present. The CPU sources match the seed 6 build measured
+above. The [MMC interrupt change](UPP_WD2.md) lets 4.03 read the
+long card response in order. The date logic now follows 4.03's four
+16 KiB PMM sectors as well as the QD's eight 8 KiB sectors.
+
+The [website](https://ngage-mister.vercel.app/#drives) creates the
+same blank files for either firmware. Neither drive ships in releases.
+The selected firmware initializes its own files on first boot. The card
+maker offers FixQD for the QD only, off by default. Compare the files
+generated by the browser and the command line with `make pmm-check`.
+
+On MiSTer, original 4.03 reached the time dialog in 116 seconds. I read
+back the saved settings. Group 212, record 3 had changed from 105 to
+100. The second boot went straight to the home screen with the MiSTer
+date. The single-game, two-game and six-game cards showed games in the
+menu. Tony Hawk reached Warehouse Free Skate and responded to input.
+On one start the title screen showed “App. closed THPS”. Dismissing
+it left the game running. A cold start with a 48-game card inserted
+showed “App. closed Main” and then “Device start-up failed”. That is
+separate from reporting the card itself as corrupt.

@@ -27,6 +27,7 @@ rtl/board/lcd_panel.sv
 rtl/board/ngage_nem4_lcd.v
 rtl/board/video_out.sv
 rtl/board/keypad_matrix.sv
+rtl/board/nor_sector_ram.sv
 rtl/board/nor_flash.sv
 rtl/board/mmc_card.sv
 rtl/board/bt_module.sv

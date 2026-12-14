@@ -39,7 +39,8 @@
 //   other offsets: storage (the generic store in upp_periph).
 // Interrupt levels from the status, as in the model (bound by name in epbus
 // 0x503F6180-0x503F62E8): MMCDataIdle 21 = !data busy, MMCDataRdy 22 = data
-// busy, MMCCmdIdle 23 = !command busy, MMCCmdRdy 24 = response available.
+// busy, MMCCmdIdle 23 = command complete (see R2 below), MMCCmdRdy 24 =
+// response available.
 //
 // Where the model is instant this is real time. Command busy lasts until the
 // response and NRC (8 clocks) after it, or the busy signal on DAT0 after it
@@ -123,12 +124,6 @@ module upp_mmc #(
 		fb = c[15] ^ b;
 		return {c[14:12], c[11] ^ fb, c[10:5], c[4] ^ fb, c[3:0], fb};
 	endfunction
-	function automatic logic [6:0] crc7_40(input logic [39:0] v);
-		logic [6:0] c;
-		c = 7'd0;
-		for (int i = 39; i >= 0; i--) c = crc7_bit(c, v[i]);
-		return c;
-	endfunction
 
 	// ------------------------------------------------------------------
 	// Registers
@@ -145,7 +140,7 @@ module upp_mmc #(
 	logic [3:0]   ty;
 	logic         nocrc;
 	logic [12:0]  blen;               // bytes in the block of the data phase
-	logic [12:0]  nfifo;              // bytes the bus has taken from / given to the FIFO
+	logic [12:0]  nfifo;              // bytes left on the bus side of this block
 	logic [12:0]  nrx;                // bytes received from the card into the FIFO
 	logic [12:0]  ntx;                // bytes taken from the FIFO for the card
 
@@ -168,9 +163,8 @@ module upp_mmc #(
 	wire        rx_phase  = dstate == D_RWAIT || dstate == D_RX || dstate == D_RDONE;
 	wire        rx_coming = dstate == D_RWAIT || dstate == D_RX;
 	wire        tx_phase  = dstate == D_TWAIT || dstate == D_TX;
-	wire [12:0] rem       = blen - nfifo;
 	// the bytes an access asks for, within the block
-	wire [2:0]  need      = (13'(nbe) < rem) ? nbe : rem[2:0];
+	wire [2:0]  need      = (13'(nbe) < nfifo) ? nbe : nfifo[2:0];
 	wire [FAW:0] need_f   = (FAW + 1)'(need);
 	wire [FAW:0] fdepth   = (FAW + 1)'(FIFO_DEPTH);
 
@@ -178,7 +172,7 @@ module upp_mmc #(
 	wire fifo_wr = off == 6'h24 && we;
 
 	assign rx_ready = !(rx_coming && fcnt == '0);
-	assign tx_ready = !(tx_phase && rem != 13'd0 && fcnt == fdepth);
+	assign tx_ready = !(tx_phase && nfifo != 13'd0 && fcnt == fdepth);
 
 	// a FIFO read takes the bytes it asks for that are there (busy waits
 	// while more are coming), the rest of the lanes read 0
@@ -236,7 +230,7 @@ module upp_mmc #(
 	// ------------------------------------------------------------------
 	// The engines
 	// ------------------------------------------------------------------
-	logic [47:0]  csr;                 // command bits to send, next in 47
+	logic [39:0]  csr;                 // command header, next bit in 39
 	logic [7:0]   ccnt;                // bits sent / received, clocks waited
 	logic [126:0] rsr;                 // response bits received, last in 0
 	logic [6:0]   rcrc;
@@ -318,8 +312,12 @@ module upp_mmc #(
 					cstate <= want_resp ? C_RWAIT : C_TAIL;
 				end else begin
 					cmd_oe <= 1'b1;
-					cmd_o  <= csr[47];
-					csr    <= {csr[46:0], 1'b1};
+					// The command and response never overlap. Reuse
+					// the response CRC for the outgoing 40-bit header
+					// and shift a one behind the seven CRC bits.
+					cmd_o  <= ccnt < 8'd40 ? csr[39] : rcrc[6];
+					csr    <= {csr[38:0], 1'b1};
+					rcrc   <= ccnt < 8'd40 ? crc7_bit(rcrc, csr[39]) : {rcrc[5:0], 1'b1};
 					ccnt   <= ccnt + 8'd1;
 				end
 			end
@@ -517,18 +515,20 @@ module upp_mmc #(
 		npop  = 3'd0;
 		if (rd && fifo_rd && rx_phase) begin
 			npop  = fifo_take;
-			nfifo <= nfifo + 13'(fifo_take);
+			nfifo <= nfifo - 13'(fifo_take);
 		end
 		if (wr && fifo_wr && tx_phase) begin
 			k = 3'd0;
 			for (int i = 0; i < 4; i++) begin
-				if (be[i] && 13'(k) < rem) begin
-					fmem[FAW'(fwp + FAW'(k))] <= wdata[8 * i +: 8];
+				// Rank the enabled lanes independently of the block
+				// length. Stop writing at the end of the block.
+				if (be[i]) begin
+					if (13'(k) < nfifo) fmem[FAW'(fwp + FAW'(k))] <= wdata[8 * i +: 8];
 					k = k + 3'd1;
 				end
 			end
-			npush = k;
-			nfifo <= nfifo + 13'(k);
+			npush = need;
+			nfifo <= nfifo - 13'(need);
 		end
 		if (push1) begin
 			fmem[fwp] <= pbyte;
@@ -554,7 +554,7 @@ module upp_mmc #(
 			fwp        <= '0;
 			frp        <= '0;
 			fcnt       <= '0;
-			nfifo      <= 13'd0;
+			nfifo      <= (len_eff > 13'd4096) ? 13'd4096 : len_eff;
 			nrx        <= 13'd0;
 			ntx        <= 13'd0;
 			gap        <= 2'd0;
@@ -565,7 +565,8 @@ module upp_mmc #(
 			want_resp  <= sty != 4'd0;
 			if (s_cmd) begin
 				status[B_CMD_BUSY] <= 1'b1;
-				csr    <= {1'b0, 1'b1, cmd_idx, arg, crc7_40({1'b0, 1'b1, cmd_idx, arg}), 1'b1};
+				csr    <= {1'b0, 1'b1, cmd_idx, arg};
+				rcrc   <= 7'd0;
 				ccnt   <= 8'd0;
 				cstate <= (sty == 4'd7 || sty == 4'd10) ? C_AFTER : C_SEND;
 			end else begin
@@ -605,7 +606,13 @@ module upp_mmc #(
 		end
 	end
 
-	assign irq = {status[B_RESP], !status[B_CMD_BUSY], status[B_DATA_BUSY], !status[B_DATA_BUSY]};
+	// EPBUS reads three R2 words on CmdRdy, then the last on CmdIdle
+	// (4.03 0x503F49B0, QD 4.10 0x503F51CC). If both are pending when
+	// the CPU services the first word, source 23 wins and 4.03 rejects
+	// the card. Order the interrupts without stretching the wire transfer
+	// or blocking clients that poll the busy bit before reading the FIFO.
+	wire r2_prefix = status[B_RESP] && resp_long && !status[B_RESP_CRC] && resp_pos < 3'd3;
+	assign irq = {status[B_RESP], !status[B_CMD_BUSY] && !r2_prefix, status[B_DATA_BUSY], !status[B_DATA_BUSY]};
 
 
 endmodule

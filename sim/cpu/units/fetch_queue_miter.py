@@ -26,6 +26,19 @@ root = Path(__file__).resolve().parents[3]
 out = root / 'sim/cpu/build/fetch-queue-miter'
 out.mkdir(parents=True, exist_ok=True)
 gold = subprocess.check_output(['git', 'show', GOLD + ':rtl/cpu/arm925t_fetch.sv'], cwd=root, text=True)
+# Keep the 631b6a0 queue and all of its decisions. Both queues receive
+# the same speculative RAM reads. Explicitly model the one invalid F1
+# slot on a partial-tag alias. fetch_tb checks its recovery separately.
+gold = gold.replace('    assign launch_pc =', """    wire probe;
+    wire spec = probe && f1.valid && f1.epoch == epoch && !killed;
+    wire bubble = spec && !predicted;
+    assign launch_pc =""")
+gold = gold.replace('.o_hit(prediction.hit)', '.o_probe_taken(probe), .o_hit(prediction.hit)')
+gold = gold.replace(': predicted ? {prediction.target', ': spec ? {prediction.target')
+gold = gold.replace(': predicted ? prediction.target', ': spec ? prediction.target')
+gold = gold.replace("f1 <= {1'b1,launch_thumb", "f1 <= {!bubble,launch_thumb")
+gold = gold.replace('sequential_pc <= predicted ?', 'sequential_pc <= bubble ? sequential_pc : predicted ?')
+gold = gold.replace('sequential_thumb <= launch_thumb;', 'if (!bubble) sequential_thumb <= launch_thumb;')
 (out / 'gold.sv').write_text(gold.replace('module arm925t_fetch', 'module gold_fetch'))
 CYCLES = int(sys.argv[1]) if len(sys.argv) > 1 else 3000000
 OUTS = ['o_address_nxt', 'o_address_check', 'o_address', 'o_request', 'o_stall', 'o_dbg_fetch', 'o_valid', 'o_pc', 'o_word',

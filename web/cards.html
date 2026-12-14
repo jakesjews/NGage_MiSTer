@@ -46,6 +46,10 @@
 			<label><input type="radio" name="mode" value="each"> a card each</label>
 			<button type="button" class="link" id="clear">Remove all</button>
 		</fieldset>
+		<div class="mode" id="patch" hidden>
+			<label><input type="checkbox" id="fixqd" autocomplete="off"> Add FixQD to the card (QD only)</label>
+			<a class="link" href="#about-fixqd">What does it do?</a>
+		</div>
 		<div class="slit" aria-hidden="true"></div>
 		<div class="cards" id="cards">
 			<article class="card">
@@ -56,7 +60,7 @@
 			</article>
 		</div>
 		<details class="done" id="done" hidden>
-			<summary>What was done to share the card</summary>
+			<summary>What changed on the card</summary>
 			<ul id="notes"></ul>
 		</details>
 	</section>
@@ -81,9 +85,29 @@
 			<li>In the core's menu, choose <b>Mount MMC card</b> and pick it.</li>
 		</ol>
 		<p>
+			Setting up a new phone? <a href="./#drives">Create C: and settings</a> once.
+			Keep both files when you update the core.
+		</p>
+		<p>
 			If the game does not start by itself, press Menu and open it from the
 			phone's menu. The <a href="https://github.com/jakesjews/NGage_MiSTer#setup">core's README</a>
 			has the whole setup.
+		</p>
+	</section>
+
+	<section class="notes">
+		<h2 id="about-fixqd">Optional FixQD for the QD</h2>
+		<p>
+			The QD can pause during play while it scans a card with many files.
+			Check <b>Add FixQD</b> to put zg’s FixQD 0.666 on a new card.
+			Leave it off for the original N-Gage (4.03). A single card dump
+			keeps its original sectors, so the option appears only when building a new card.
+		</p>
+		<p>
+			Start the QD with that card inserted. To do this on MiSTer, name
+			a copy <span class="file">boot1.vhd</span> in <span class="file">games/NGage/</span>.
+			The patch runs in memory until power off. Start with an unpatched card
+			to play without it. <a href="FixQD-0.666.zip" download>Download FixQD with source and license</a>.
 		</p>
 	</section>
 

@@ -20,14 +20,14 @@
 // zap_wb_merger.sv; the changes made for this core are marked "ARM925T:"
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
-// Merges two Wishbone busses onto a single bus. One side can from the
-// instruction cache while the other from data cache. This module can
-// be used to connect I and D caches to a common interface (the caches' NXT
-// ports; ZAP's cacheless form was removed on 2026-10-25).
-//
+// ARM925T: arbitrate the caches' registered Wishbone ports. Start a
+// transfer one clock later and step the line locally, so no cache manager
+// or ACK-to-grant mux drives the external address in a single cycle.
 
-module arm925t_wb_merger
-(
+module arm925t_wb_merger #(
+        parameter logic [31:0] CODE_CACHE_LINE = 16,
+        parameter logic [31:0] DATA_CACHE_LINE = 16
+) (
 
 // Clock and reset
 input logic             i_clk,
@@ -52,7 +52,7 @@ input logic             i_d_wb_stb,
 input logic             i_d_wb_cyc,
 input logic             i_d_wb_wen,
 input logic [3:0]       i_d_wb_sel,
-input logic [31:0]      i_d_wb_dat,
+input logic [31:0]      i_d_wb_dat_ff, // data port registers its words beside the grant
 input logic [31:0]      i_d_wb_adr,
 input logic [2:0]       i_d_wb_cti,
 input logic [1:0]       i_d_wb_bte, // ARM925T: critical-word-first fill
@@ -77,169 +77,82 @@ input logic             i_wb_no_late_error
 `include "arm925t_defines.svh"
 `include "arm925t_localparams.svh"
 
-////////////////////////////////////
-// FSM
-////////////////////////////////////
-
-//
-// Channel select state machine.
-//
-// This will select either instruction or
-// data in a round robin fashion. It will
-// not interrupt a burst.
-//
-
-// State variable.
-typedef enum logic {CODE = 1'd0, DATA = 1'd1, DEFAULT_XX = 'x} owner_t;
+// The caches keep a request until its response. A terminal response
+// consumes the current owner's registered request. The opposite port
+// can start immediately, even if the previous owner will request again.
+typedef enum logic {CODE = 1'd0, DATA = 1'd1} owner_t;
 (* preserve, dont_retime *) owner_t state_ff;
-owner_t state_nxt;
-
-// Alias
-logic switch;
-
+wire response = i_wb_ack || i_wb_err;
+wire last = response && o_wb_cti == CTI_EOB;
+wire available = !o_wb_stb || last;
+wire want_d = i_d_wb_stb && (!o_wb_stb || state_ff == CODE);
+wire want_c = i_c_wb_stb && (!o_wb_stb || state_ff == DATA);
+wire take_d = want_d && (!want_c || state_ff == DATA);
+wire request = want_d || want_c;
 assign o_dbg_data_owner = state_ff == DATA;
+assign o_c_wb_ack = state_ff == CODE && response;
+assign o_c_wb_err = state_ff == CODE && i_wb_err;
+assign o_c_wb_no_late_error = state_ff == CODE && i_wb_no_late_error;
+assign o_d_wb_ack = state_ff == DATA && response;
+assign o_d_wb_err = state_ff == DATA && i_wb_err;
+assign o_wb_cyc = o_wb_stb;
+assign o_wb_dat = state_ff == DATA ? i_d_wb_dat_ff : i_c_wb_dat;
 
-assign switch = (i_wb_ack | i_wb_err) & (o_wb_cti == CTI_EOB);
+// Both caches issue whole lines for every burst. Line fills wrap
+// from the critical word, line writes start at word zero. Neither
+// changes the address above the line. Singles keep every address bit.
+localparam integer CW = $clog2(CODE_CACHE_LINE/4);
+localparam integer DW = $clog2(DATA_CACHE_LINE/4);
+localparam integer BW = CW > DW ? CW : DW;
+localparam integer C_LAST = CODE_CACHE_LINE/4-1;
+localparam integer D_LAST = DATA_CACHE_LINE/4-1;
+logic [BW-1:0] remaining;
+wire [31:0] next_c = {o_wb_adr[31:CW+2], o_wb_adr[CW+1:2]+1'b1, 2'b00};
+wire [31:0] next_d = {o_wb_adr[31:DW+2], o_wb_adr[DW+1:2]+1'b1, 2'b00};
 
-always_comb
-begin
-        // There is no need to assign default values in this case.
-
-        case(state_ff)
-
-        CODE:
-        begin
-                // Switch over if EOB and data STB exists.
-                if ( switch && i_d_wb_stb )
-                begin
-                        state_nxt = DATA;
-                end
-                // Switch over if code STB == 0 and data STB exists.
-                else if ( !i_c_wb_stb && i_d_wb_stb )
-                begin
-                        state_nxt = DATA;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        DATA:
-        begin
-                // Switch over if EOB and code STB exists.
-                if ( switch && i_c_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                // Switch over if data STB == 0 and code STB exists.
-                else if ( i_c_wb_stb && !i_d_wb_stb )
-                begin
-                        state_nxt = CODE;
-                end
-                else
-                begin
-                        state_nxt = state_ff;
-                end
-        end
-
-        default: // Propagate X.
-        begin
-                state_nxt = DEFAULT_XX;
-        end
-
-        endcase
-end
-
-// State Updation Logic
-always_ff @ (posedge i_clk)
-begin
-        if ( i_reset )
-        begin
+always_ff @(posedge i_clk) begin
+        if (i_reset) begin
                 state_ff <= CODE;
-        end
-        else
-        begin
-                state_ff <= state_nxt;
+                o_wb_stb <= 0;
+                o_wb_wen <= 0;
+                o_wb_sel <= 0;
+                o_wb_adr <= 0;
+                o_wb_cti <= CTI_EOB;
+                o_wb_bte <= 0;
+                remaining <= 0;
+        end else if (available) begin
+                o_wb_stb <= request;
+                if (request) begin
+                        state_ff <= take_d ? DATA : CODE;
+                        o_wb_wen <= take_d ? i_d_wb_wen : i_c_wb_wen;
+                        o_wb_sel <= take_d ? i_d_wb_sel : i_c_wb_sel;
+                        o_wb_adr <= take_d ? i_d_wb_adr : i_c_wb_adr;
+                        o_wb_cti <= take_d ? i_d_wb_cti : i_c_wb_cti;
+                        o_wb_bte <= take_d ? i_d_wb_bte : i_c_wb_bte;
+                        remaining <= take_d ? D_LAST[BW-1:0] : C_LAST[BW-1:0];
+                end else if (last)
+                        state_ff <= state_ff == DATA ? CODE : DATA;
+        end else if (response) begin
+                o_wb_adr <= state_ff == DATA ? next_d : next_c;
+                o_wb_cti <= remaining == 1 ? CTI_EOB : CTI_BURST;
+                remaining <= remaining - 1'b1;
         end
 end
 
-////////////////////////////////////
-// ACK towards CPU
-////////////////////////////////////
-
-// Based on the current selection, redirect ACK to code or data.
-assign o_c_wb_ack = (state_ff == CODE) & (i_wb_err | i_wb_ack);
-assign o_d_wb_ack = (state_ff == DATA) & (i_wb_err | i_wb_ack);
-assign o_c_wb_err = (state_ff == CODE) & i_wb_err;
-// Response sideband: same grant as ACK, no additional state or ACK path.
-assign o_c_wb_no_late_error = (state_ff == CODE) & i_wb_no_late_error;
-assign o_d_wb_err = (state_ff == DATA) & i_wb_err;
-
-/////////////////////////////////////
-// WB output generation logic.
-/////////////////////////////////////
-
-if (1)
-begin: l_genblk1
-        // ARM925T: only write data uses speculative banks. Keep the bus
-        // address registered after arbitration: a post-register address
-        // mux lengthens the whole-core bus decode and SDRAM address paths.
-        (* dont_retime *) logic [31:0] code_data_ff, data_data_ff;
-        (* preserve, dont_retime *) owner_t data_owner_ff;
-        always_ff @(posedge i_clk) begin
-                if (i_reset) begin
-                        code_data_ff <= 32'b0;
-                        data_data_ff <= 32'b0;
-                        data_owner_ff <= CODE;
-                end else begin
-                        code_data_ff <= i_c_wb_dat;
-                        data_data_ff <= i_d_wb_dat;
-                        data_owner_ff <= state_nxt;
-                end
-        end
-        assign o_wb_dat = data_owner_ff == CODE ? code_data_ff : data_data_ff;
-
-        //
-        // We can flop these, because we're using NXT ports.
-        // Use state_nxt since we are using wishbone NXT ports.
-        //
-        always_ff @ (posedge i_clk)
-        begin
-                if ( i_reset )
-                begin
-                        o_wb_cyc <= 0;
-                        o_wb_stb <= 0;
-                        o_wb_wen <= 0;
-                        o_wb_sel <= 0;
-                        o_wb_adr <= 0;
-                        o_wb_cti <= CTI_EOB;
-                        o_wb_bte <= 2'b00;
-                end
-                else if ( state_nxt == CODE )
-                begin
-                        o_wb_cyc <= i_c_wb_cyc;
-                        o_wb_stb <= i_c_wb_stb;
-                        o_wb_wen <= i_c_wb_wen;
-                        o_wb_sel <= i_c_wb_sel;
-                        o_wb_adr <= i_c_wb_adr;
-                        o_wb_cti <= i_c_wb_cti;
-                        o_wb_bte <= i_c_wb_bte;
-                end
-                else
-                begin
-                        o_wb_cyc <= i_d_wb_cyc;
-                        o_wb_stb <= i_d_wb_stb;
-                        o_wb_wen <= i_d_wb_wen;
-                        o_wb_sel <= i_d_wb_sel;
-                        o_wb_adr <= i_d_wb_adr;
-                        o_wb_cti <= i_d_wb_cti;
-                        o_wb_bte <= i_d_wb_bte;
-                end
-        end
-
-end: l_genblk1
-
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset) begin
+        assert (i_c_wb_cyc == i_c_wb_stb && i_d_wb_cyc == i_d_wb_stb)
+                else $fatal(1,"CPU bus cycle without strobe");
+        if (o_wb_stb && state_ff == CODE)
+                assert (i_c_wb_stb && {o_wb_adr,o_wb_cti,o_wb_bte,o_wb_wen,o_wb_sel} ==
+                        {i_c_wb_adr,i_c_wb_cti,i_c_wb_bte,i_c_wb_wen,i_c_wb_sel})
+                        else $fatal(1,"Instruction bus beat diverged from its owner");
+        if (o_wb_stb && state_ff == DATA)
+                assert (i_d_wb_stb && {o_wb_adr,o_wb_cti,o_wb_bte,o_wb_wen,o_wb_sel} ==
+                        {i_d_wb_adr,i_d_wb_cti,i_d_wb_bte,i_d_wb_wen,i_d_wb_sel})
+                        else $fatal(1,"Data bus beat diverged from its owner");
+end
+// synthesis translate_on
 endmodule : arm925t_wb_merger
 
 // ----------------------------------------------------------------------------

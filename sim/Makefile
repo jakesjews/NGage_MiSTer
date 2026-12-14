@@ -25,7 +25,7 @@ RUNFLAGS := +verilator+seed+$(SEED) +verilator+rand+reset+2
 
 BENCHES := lcd video keypad flash mmc bt sdram sdram-faults ddrflash trace upp intc timers periph save pmm-save pmm-date top
 
-.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter periph-miter clean
+.PHONY: test $(BENCHES) coreboot flashcopy hps-read-test mdi-miter periph-miter flash-slots clean
 
 test:
 	@for b in $(BENCHES); do $(MAKE) --no-print-directory $$b || exit 1; done
@@ -61,8 +61,12 @@ $(BUILD)/keypad/Vkeypad_matrix: $(KEYPAD_RTL) $(ROOT)/sim/harness/keypad_main.cp
 keypad: $(BUILD)/keypad/Vkeypad_matrix
 	$< $(RUNFLAGS) --seed $(SEED)
 
+# Prove the clock enables behind the three-cycle paths in NGage.sdc.
+flash-slots:
+	python3 -I $(ROOT)/sim/harness/flash_slots.py
+
 # The NOR flash, as the 16 MB CS0 chip and the 8 MB CS1 chip, with short busy times
-FLASH_RTL := $(ROOT)/rtl/board/nor_flash.sv
+FLASH_RTL := $(ROOT)/sim/stubs/altdpram.sv $(ROOT)/rtl/board/nor_sector_ram.sv $(ROOT)/rtl/board/nor_flash.sv
 FLASH_G   := -GPROGRAM_CLKS=40 -GSECTOR_ERASE_CLKS=3000 -GERASE_WINDOW_CLKS=200
 $(BUILD)/flash_cs0/Vnor_flash: $(FLASH_RTL) $(ROOT)/sim/harness/flash_main.cpp $(ROOT)/sim/harness/common.h
 	mkdir -p $(BUILD)/flash_cs0 && $(VERILATOR) $(VFLAGS) --top-module nor_flash --Mdir $(BUILD)/flash_cs0 -o Vnor_flash \
@@ -75,7 +79,7 @@ flash: $(BUILD)/flash_cs0/Vnor_flash $(BUILD)/flash_cs1/Vnor_flash
 	$(BUILD)/flash_cs1/Vnor_flash $(RUNFLAGS) --aw 22 --id 0x22FA --seed $(SEED)
 
 # The MMC card against a host on its bus and a model of hps_io
-MMC_RTL := $(ROOT)/rtl/board/tdp_ram.sv $(ROOT)/rtl/board/mmc_card.sv
+MMC_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/tdp_ram.sv $(ROOT)/rtl/board/mmc_card.sv
 $(BUILD)/mmc/Vmmc_card: $(MMC_RTL) $(ROOT)/sim/harness/mmc_main.cpp $(ROOT)/sim/harness/common.h
 	mkdir -p $(BUILD)/mmc && $(VERILATOR) $(VFLAGS) --top-module mmc_card --Mdir $(BUILD)/mmc -o Vmmc_card \
 		$(MMC_RTL) $(ROOT)/sim/harness/mmc_main.cpp
@@ -120,12 +124,14 @@ trace: $(BUILD)/trace/Vdbg_trace
 
 # The memory system (upp_bus, SDRAM including the on-chip RAM window,
 # flash chips, DDR3 path) under a scripted Wishbone master
-UPP_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv $(ROOT)/rtl/mem/bram32.sv \
+UPP_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(FLASH_RTL) $(ROOT)/rtl/mem/bram32.sv \
            $(ROOT)/rtl/mem/sdram.sv $(ROOT)/rtl/mem/ddram_flash.sv $(ROOT)/rtl/upp/upp_bus.sv $(ROOT)/rtl/upp/wb_arb2.sv \
            $(ROOT)/rtl/upp/ngage_mem.sv
 UPP_DEPS := $(UPP_RTL) $(ROOT)/sim/harness/upp_main.cpp $(ROOT)/sim/harness/sdram_model.h \
             $(ROOT)/sim/harness/ddram_model.h $(ROOT)/sim/harness/common.h
-UPP_G := -GFLASH_PROGRAM_CLKS=40 -GFLASH_SECTOR_ERASE_CLKS=3000 -GFLASH_ERASE_WINDOW_CLKS=200
+# Use the normal word program time so all eight x16 status reads in a
+# burst land while busy. The standalone NOR tests also cover 40-clock jobs.
+UPP_G := -GFLASH_SECTOR_ERASE_CLKS=3000 -GFLASH_ERASE_WINDOW_CLKS=200
 $(BUILD)/upp/Vngage_mem: $(UPP_DEPS)
 	mkdir -p $(BUILD)/upp && $(VERILATOR) $(VFLAGS) --top-module ngage_mem --Mdir $(BUILD)/upp -o Vngage_mem \
 		$(UPP_G) $(UPP_RTL) $(ROOT)/sim/harness/upp_main.cpp
@@ -172,7 +178,7 @@ ADSP_RTL := $(ROOT)/rtl/board/ngage_aic23.v \
             $(ROOT)/rtl/board/ngage_adsp.v \
             $(ROOT)/rtl/board/ngage_d550_boot.v \
             $(ROOT)/rtl/upp/upp_euart.v
-PERIPH_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/tdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv \
+PERIPH_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/tdp_ram.sv $(FLASH_RTL) \
               $(ROOT)/rtl/board/lcd_panel.sv $(ROOT)/rtl/board/ngage_nem4_lcd.v \
               $(ROOT)/rtl/board/mmc_card.sv $(ROOT)/rtl/board/ngage_keys.sv \
               $(ROOT)/rtl/board/bt_module.sv \
@@ -215,7 +221,7 @@ periph-miter:
 
 # The CS1 save file (rtl/mister/flash_save.sv) with the memory system: mount,
 # marks, write-back (sim/harness/save_tb.sv)
-SAVE_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(ROOT)/rtl/board/nor_flash.sv $(ROOT)/rtl/mem/bram32.sv \
+SAVE_RTL := $(ROOT)/rtl/board/sdp_ram.sv $(FLASH_RTL) $(ROOT)/rtl/mem/bram32.sv \
             $(ROOT)/rtl/mem/sdram.sv $(ROOT)/rtl/mem/ddram_flash.sv $(ROOT)/rtl/upp/upp_bus.sv \
             $(ROOT)/rtl/upp/wb_arb2.sv $(ROOT)/rtl/upp/ngage_mem.sv $(ROOT)/rtl/mister/flash_save.sv \
             $(ROOT)/sim/harness/save_tb.sv
@@ -293,9 +299,7 @@ flashcopy: $(BUILD)/coreboot/Vemu $(FC_DIR)/cs0.bin
 
 # What a data line fill costs on the whole core (sim/harness/dfill.S, no
 # firmware needed): loops of loads timed with UPP timer 1 through the real
-# cache, bus and SDRAM controller. VEXTRA sets the cache sizes, e.g.
-# BUILD=$(BUILD)-d16 VEXTRA=-GDCACHE_SIZE=16384 for a 16 KB D-cache
-# (the sizes built; the menu's "CPU caches" is at Real, the phone's sizes).
+# cache, bus and SDRAM controller.
 DF_DIR ?= $(BUILD)/dfill
 $(DF_DIR)/cs0.bin: $(ROOT)/sim/harness/dfill.S $(ROOT)/sim/harness/flashcopy_images.py
 	mkdir -p $(DF_DIR)

@@ -21,8 +21,8 @@
 // and are listed in rtl/cpu/NOTICE and docs/CPU.md.
 //
 // This RTL describes RAM with single cycle invalidate. Which rows are valid
-// is kept as a generation number beside each row (see below), so bulk
-// invalidation happens in a single cycle without a memory write.
+// is kept as a generation number beside each row (see below), so all
+// entries can be invalidated together with a single stamp write.
 //
 
 module arm925t_tlb_buffer #(
@@ -65,47 +65,39 @@ module arm925t_tlb_buffer #(
 // collision bypass. The caller still registers the translation/permission
 // check. Invalidation clears every entry in one clock, also while held.
 //
-// Which entries are valid is kept as a generation number. gen counts the
-// invalidations (and resets); a write stores gen beside the entry, in a
-// RAM of its own with the entry's addresses and enables, and the entry
-// read is valid if it was ever written and its number is still gen. An
-// invalidation in the clock of a write wins: the write stores the number
-// that the same edge makes old.
-//
-// Until 2026-11-16 the valid bits were DEPTH flip-flops and the entry's bit
-// was a DEPTH:1 choice among them: before the read edge it hung behind the
-// address adder, after it (4e6c677) in front of the TLB check, and either
-// way it led the core's failing paths. The number's compare runs beside
-// the tag's. The value is the same in every clock, with one bound: gen must
-// not come round.
-// At GEN_W = 48 that takes 2^48 invalidations, 31 days of one in every
-// clock; the firmware makes a few thousand a second.
+// Each write stamps its entry with the current generation. On each
+// invalidation use the same write port to clear one stamp, at the old
+// generation's index. This visits all DEPTH slots before a generation
+// can be reused. Even consecutive invalidations, including while the
+// CPU is held or the MMU is off, cannot revive an old translation.
+// A coincident fill loses to invalidation, so it needs no stamp.
 if (1) begin : g_short
-    localparam int GEN_W = 48;
+    localparam int GEN_W = $clog2(DEPTH);
+    wire invalidate = i_reset || i_inv;
     logic [GEN_W-1:0] gen = '0;
+    logic [GEN_W:0]   stamps [0:DEPTH-1];
     logic [GEN_W:0]   gen_q;     // the entry read: {written, its generation}
     logic             fwd;       // the read's own edge wrote its entry ...
-    logic             fwd_ok;    // ... and nothing has invalidated it since
+    logic             fresh;     // no invalidation since the read
     wire              en = READ_THROUGH || i_clken;
     arm925t_ram #(.WIDTH(WIDTH), .DEPTH(DEPTH)) u_ram (
-        .i_clk(i_clk), .i_clken(en), .i_wr_en(i_wen),
+        .i_clk(i_clk), .i_rd_en(en), .i_wr_en(en && i_wen),
         .i_wr_data(i_wdata), .i_wr_addr(i_waddr), .i_rd_addr(i_raddr),
         .o_rd_data_pre(), .o_rd_data(o_rdata_pre)
     );
-    // read-first, without the RAM's own bypass: a colliding write is
-    // answered from fwd_ok, so the number read goes straight to its compare
-    arm925t_ram #(.WIDTH(GEN_W + 1), .DEPTH(DEPTH), .SHORT_RAW(1'b1)) u_gen (
-        .i_clk(i_clk), .i_clken(en), .i_wr_en(i_wen),
-        .i_wr_data({1'b1, gen}), .i_wr_addr(i_waddr), .i_rd_addr(i_raddr),
-        .o_rd_data_pre(), .o_rd_data(gen_q)
-    );
+    // The written bit starts clear. Colliding reads use fwd, so we
+    // never consume the RAM result of a simultaneous write.
+    initial for (int i = 0; i < DEPTH; i++) stamps[i] = '0;
     always_ff @(posedge i_clk) begin
-        if (i_reset || i_inv) gen <= gen + 1'd1;
+        if (invalidate || (en && i_wen))
+            stamps[invalidate ? gen : i_waddr] <= {!invalidate, gen};
+        if (en) gen_q <= stamps[i_raddr];
+        if (invalidate) gen <= gen == GEN_W'(DEPTH-1) ? '0 : gen + 1'b1;
         if (en) fwd <= i_wen && i_waddr == i_raddr;
-        if (i_reset || i_inv) fwd_ok <= 1'b0;
-        else if (en) fwd_ok <= 1'b1;
+        if (invalidate) fresh <= 1'b0;
+        else if (en) fresh <= 1'b1;
     end
-    assign o_rdav_pre = fwd ? fwd_ok : (gen_q[GEN_W] && gen_q[GEN_W-1:0] == gen);
+    assign o_rdav_pre = fresh && (fwd || gen_q == {1'b1, gen});
     // The TLB consumes only the pre outputs. Keep the unused full outputs
     // defined as the same read instead of retaining dead pipeline registers.
     assign o_rdata = o_rdata_pre;

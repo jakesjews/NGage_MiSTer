@@ -60,7 +60,7 @@ module upp_pcm #(
     // Registers
     // ------------------------------------------------------------------
     reg [31:1] addr0, addr1;
-    reg [31:0] pos;
+    reg [15:0] pos;
     reg run;
     reg [15:0] rate;
     reg stereo, cur;
@@ -76,19 +76,37 @@ module upp_pcm #(
     // the frame the tick plays
     wire        sw = !full[cur] && full[!cur];
     wire        b = sw ? !cur : cur;
-    wire [31:0] p = sw ? 32'd0 : pos;
-    wire        play = full[b];
-    wire [31:0] p1 = p + 32'd1;
-    // p1 >= blen without p1's carry chain in front of the compare: the
-    // length minus one and its zero flag are registers, set with the length
-    // (p + 1 >= blen is blen == 0, or p >= blen - 1 unless p + 1 wraps).
-    reg [31:0] len0m1, len1m1;
+    // E8 supplies 16-bit frame counts. A played frame either
+    // advances to an index below that count or resets pos to zero.
+    // Compare the current position against both lengths in parallel.
+    // Switching halves starts at zero even if pos was nonzero.
+    wire        play = |full;
+    reg [15:0] len0m1, len1m1;
     reg len0z, len1z;
-    wire ends = (b ? len1z : len0z) || (p >= (b ? len1m1 : len0m1) && p != 32'hFFFF_FFFF);
-    wire [31:1] fadr = (b ? addr1 : addr0) + (stereo ? {p[29:0], 1'b0} : p[30:0]);
+    wire end0 = len0z || (sw ? len0m1 == 0 : pos >= len0m1);
+    wire end1 = len1z || (sw ? len1m1 == 0 : pos >= len1m1);
+    wire ends = b ? end1 : end0;
+    wire [15:0] p = sw ? 16'd0 : pos;
+    wire [31:1] fadr = (b ? addr1 : addr0) + {14'd0, stereo ? {p, 1'b0} : {1'b0, p}};
+
+    // synthesis translate_off
+    always @(posedge clk) if (!reset && enabled) begin
+        if (wr && (off == 8'h18 || off == 8'h1c))
+            assert (wdata[31:16] == 0) else $fatal(1, "PCM frame count outside E8 format");
+        assert (pos != 16'hffff) else $fatal(1, "PCM frame index wrapped");
+    end
+    // synthesis translate_on
 
     wire run_set = wr && off == 8'h04 && wdata[0] && !run;
-    wire [15:0] rate_w = (wdata < 32'd4000) ? 16'd4000 : (wdata > 32'd48000) ? 16'd48000 : wdata[15:0];
+    // Only upp_dsp_pcm writes this port. CHECK stops the renderer
+    // before FORMAT and RATE. START resets the phase for the new
+    // stream, so no rate comparison feeds the phase accumulator.
+    // synthesis translate_off
+    always @(posedge clk)
+        if (!reset && enabled && wr && off == 8'h0C)
+            assert (!run && (wdata == 32'd8000 || wdata == 32'd16000))
+                else $fatal(1, "invalid PCM rate transition");
+    // synthesis translate_on
 
     // the sample-read request: one deep, the latest frame
     reg rq_v, rq_play, rq_st;
@@ -101,19 +119,22 @@ module upp_pcm #(
 
     always @(posedge clk) begin
         start <= 1'b0;
+        // A stopped stream contributes zero to both interpolation
+        // steps. Keep phase at zero while stopped, including the RUN
+        // write, so the packet decoder never drives this accumulator.
         if (run) facc <= tick ? fsum - FRAME_CLOCK : fsum;
+        else     facc <= {FW{1'b0}};
         if (f_take || start) rq_v <= 1'b0;
 
         if (tick) begin
             cur     <= b;
-            pos     <= p;
             if (play) begin
-                pos <= p1;
+                pos <= sw ? 16'd1 : pos + 16'd1;
                 if (ends) begin
                     full[b] <= 1'b0;
                     done[b] <= 1'b1;
                     cur     <= !b;
-                    pos     <= 32'd0;
+                    pos     <= 16'd0;
                 end
             end
             rq_v    <= 1'b1;
@@ -128,8 +149,7 @@ module upp_pcm #(
                     run <= wdata[0];
                     if (run_set) begin
                         cur     <= 1'b0;
-                        pos     <= 32'd0;
-                        facc    <= {FW{1'b0}};
+                        pos     <= 16'd0;
                         start   <= 1'b1;
                     end
                     if (!wdata[0]) begin
@@ -138,21 +158,18 @@ module upp_pcm #(
                     end
                 end
                 8'h08:   stereo <= wdata[0];
-                8'h0C: begin
-                    if (rate_w != rate && run) facc <= {FW{1'b0}};
-                    rate <= rate_w;
-                end
+                8'h0C:   rate <= wdata[15:0];
                 8'h10:   addr0 <= wdata[31:1];
                 8'h14:   addr1 <= wdata[31:1];
                 8'h18: begin
-                    len0m1  <= wdata - 32'd1;
-                    len0z   <= wdata == 32'd0;
-                    full[0] <= wdata != 32'd0;
+                    len0m1  <= wdata[15:0] - 16'd1;
+                    len0z   <= wdata[15:0] == 16'd0;
+                    full[0] <= wdata[15:0] != 16'd0;
                 end
                 8'h1C: begin
-                    len1m1  <= wdata - 32'd1;
-                    len1z   <= wdata == 32'd0;
-                    full[1] <= wdata != 32'd0;
+                    len1m1  <= wdata[15:0] - 16'd1;
+                    len1z   <= wdata[15:0] == 16'd0;
+                    full[1] <= wdata[15:0] != 16'd0;
                 end
                 8'h20: begin
                     if (wdata[0]) done[0] <= 1'b0;
@@ -168,14 +185,14 @@ module upp_pcm #(
             rate             <= 16'd16000;
             addr0            <= 31'd0;
             addr1            <= 31'd0;
-            len0m1           <= 32'hFFFF_FFFF;
-            len1m1           <= 32'hFFFF_FFFF;
+            len0m1           <= 16'hFFFF;
+            len1m1           <= 16'hFFFF;
             len0z            <= 1'b1;
             len1z            <= 1'b1;
             full             <= 2'b00;
             done             <= 2'b00;
             cur              <= 1'b0;
-            pos              <= 32'd0;
+            pos              <= 16'd0;
             facc             <= {FW{1'b0}};
             rq_v             <= 1'b0;
             start            <= 1'b0;

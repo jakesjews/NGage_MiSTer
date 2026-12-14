@@ -42,6 +42,7 @@ module arm925t_writeback #(
         input logic [5:0] i_rf_class, // Registered owner class, independent of completion.
 
         // 4 read ports for high performance.
+        input logic [3:0][5:0] i_rd_row,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_0,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_1,
         input logic   [$clog2(PHY_REGS)-1:0] i_rd_index_2,
@@ -73,7 +74,6 @@ module arm925t_writeback #(
         // Coprocessor.
         input logic                              i_copro_reg_en,
         input logic      [$clog2(PHY_REGS)-1:0]  i_copro_reg_wr_index,
-        input logic      [$clog2(PHY_REGS)-1:0]  i_copro_reg_rd_index,
         input logic      [31:0]                  i_copro_reg_wr_data,
         output logic      [31:0]                 o_copro_reg_rd_data_ff,
 
@@ -129,7 +129,9 @@ if (1) begin : g_rf_select
         rf_data1=i_wr_data;rf_data2=i_wr_data_1;
         if(i_copro_reg_en)begin
             rf_index1=i_copro_reg_wr_index;rf_index2=6'(PHY_RAZ_REGISTER);
-            rf_data1=i_copro_reg_wr_data;rf_data2=0;
+            // The coprocessor disables the second write with RAZ.
+            // Only an exception needs to override its data.
+            rf_data1=i_copro_reg_wr_data;
         end
         if(|i_rf_class)begin
             rf_data2=cpsr_ff;
@@ -156,7 +158,6 @@ if (1) begin : g_rf_select
     end
 end
 
-logic [31:0] copro_rd_data;
 arm925t_register_file u_register_file
 (
 .i_clk(i_clk),
@@ -171,17 +172,16 @@ arm925t_register_file u_register_file
 
  .i_wen          (       wen             ),
 
+ .i_rd_row       ( i_rd_row ),
  .i_rd_addr_a    ( i_rd_index_0 ),
  .i_rd_addr_b    (       i_rd_index_1    ),
  .i_rd_addr_c    (       i_rd_index_2    ),
  .i_rd_addr_d    (       i_rd_index_3    ),
- .i_rd_addr_e    (  i_copro_reg_rd_index ),
 
  .o_rd_data_a    (       o_rd_data_0     ),
  .o_rd_data_b    (       o_rd_data_1     ),
  .o_rd_data_c    (       o_rd_data_2     ),
- .o_rd_data_d    (       o_rd_data_3     ),
- .o_rd_data_e    (       copro_rd_data   )
+ .o_rd_data_d    (       o_rd_data_3     )
 
 );
 
@@ -298,7 +298,7 @@ begin
         else
         begin
                 cpsr_ff                <= cpsr_nxt;
-                o_copro_reg_rd_data_ff <= copro_rd_data;
+                o_copro_reg_rd_data_ff <= o_rd_data_3;
         end
 end
 

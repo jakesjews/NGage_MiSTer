@@ -68,6 +68,8 @@ input   logic                    i_walk,
 input   logic                     i_walk_go,
 input   logic    [7:0]           i_fsr,
 input   logic    [31:0]          i_far,
+input   logic    [31:10]         i_next_far,
+input   logic                    i_hold_far,
 input   logic                    i_cacheable,
 input   logic    [31:0]          i_phy_addr,
 
@@ -81,6 +83,7 @@ output  logic                     o_fault,
 output  logic   [31:0]            o_phy_addr,
 output  logic                     o_cacheable,
 output  logic                     o_busy,
+output  logic                     o_waiting, // ARM925T: current state, before accepting a new walk
 (* dont_retime, preserve *) output logic o_hit_ready,
 
 // ----------------------------------------------------------------------------
@@ -195,16 +198,38 @@ assign walk        = state_ff[IDLE] & i_mmu_en & i_idle &  i_walk & i_walk_go;
 assign examine_fsr = (state_ff[IDLE] || state_ff[TRANSLATION_FAULT]) & i_mmu_en & i_idle & ~i_walk;
 
 // Busy when going to walk or walking.
-assign o_busy  = walk | (~state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk));
+assign o_waiting = !state_ff[IDLE] && (!state_ff[TRANSLATION_FAULT] || i_walk);
+assign o_busy = walk || o_waiting;
 
 // ARM DDI0100I B4.5.1: a translation-fault descriptor must not enter a TLB.
 // A failed walk is a response, never a TLB entry. Section faults cover
 // the L1 descriptor's megabyte; page faults use the smallest L2 granule.
 // The check also runs during replay bubbles, so only an actual request
 // may consume or cancel this response (especially across a fetch boundary).
+// Compare beside the FAR register, before the fault can block a
+// cache access. The walk address changes only in IDLE. At least one
+// descriptor cycle separates that edge from TRANSLATION_FAULT.
+(* dont_retime *) logic section_match, page_match;
+// Compare both possible FAR values in parallel. A late cache hold
+// selects two bits after the compares instead of steering 22 inputs.
+(* keep *) wire next_section = i_next_far[31:20] == address[31:20];
+(* keep *) wire held_section = i_far[31:20] == address[31:20];
+(* keep *) wire next_page    = next_section && i_next_far[19:10] == address[19:10];
+(* keep *) wire held_page    = held_section && i_far[19:10] == address[19:10];
+always_ff @(posedge i_clk) begin
+        section_match <= i_hold_far ? held_section : next_section;
+        page_match    <= i_hold_far ? held_page : next_page;
+end
 assign fault_match = walk_fault_fsr[3:0] == FSR_SECTION_TRANSLATION_FAULT ?
-                     i_far[31:20] == address[31:20] :
-                     i_far[31:10] == address[31:10];
+                     section_match : page_match;
+// synthesis translate_off
+always @(posedge i_clk) if (!i_reset && state_ff[TRANSLATION_FAULT]) begin
+        assert (section_match == (i_far[31:20] == address[31:20]))
+                else $fatal(1, "Stale section fault match");
+        assert (page_match == (i_far[31:10] == address[31:10]))
+                else $fatal(1, "Stale page fault match");
+end
+// synthesis translate_on
 assign walk_fault = state_ff[TRANSLATION_FAULT] && i_mmu_en && !i_inv &&
                     i_idle && i_walk && fault_match;
 assign o_fault = (examine_fsr & |i_fsr[3:0]) || walk_fault;

@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The N-Gage QD's permanent memory (PMM) as a phone has it before its first
-start: the image the core mounts as boot2.vhd.
+"""The phone's permanent memory (PMM) before its first start.
 
-PMM is the top 64 KiB of the CS0 flash (0xFF0000-0xFFFFFF), eight 8 KiB
-sectors, kept by the cellular software (NOS). One record in it decides the
-first start: group 212, record 3, the "AUX startup reason" (2 bytes). EStart
-asks for it through HelperDrv ("auxstart") when the C: drive does not mount,
-and formats C: only on 105. NOS answers 100 when the record is missing, C:
-then stays erased and the phone stops at the Nokia logo. With the record at
-105 the firmware formats C: and writes the record again as 100 itself.
+NOS keeps PMM in the top 64 KiB of CS0. The QD uses eight 8 KiB sectors
+at 0xFF0000. The original N-Gage uses four 16 KiB sectors at 0x7F0000.
+Both start with the same first catalogue. Leave the rest erased so NOS
+creates the other sectors at its own spacing. The second catalogue starts
+two sectors from the end (0xC000 for the QD, 0x8000 for the original).
 
-So the image holds the sector marks NOS writes to an erased PMM, that
-record, and the two records of group 50; NOS adds its other records, with
-their defaults, at the first start.
+Group 212, record 3 is the two-byte AUX startup reason. EStart asks for
+it through HelperDrv ("auxstart") at every boot. The fresh PMM requests
+105 to format the blank C: once. The firmware writes 100 at first boot.
+Use tools/mkphone.py to make both files together.
 
 Group 50 is there because of an order the firmware does not keep by itself.
 At the first start Startup.app asks NOS for record 1 of group 50 and waits
@@ -35,7 +33,7 @@ The layout was read from what RH-29 4.10's NOS wrote to an erased PMM on the
 core (2026-11-26); it is not from Nokia documentation:
 
   a sector in use     F0 F0 F8 FF 02 00 "PMMCAT" 01 00 00 00, a 32-bit word
-                      (0 in the first sector, 0x00020000 in the seventh),
+                      (0 in the first catalogue, 0x00020000 in the second),
                       FF FF FF FF 02 00, then records from offset 0x20
   a free sector       F0 F0 FE, and 01 00 00 00 at offset 0x0C
   a record            F4, group, record (16 bits), 55 FF FF FF, length (16
@@ -44,30 +42,23 @@ core (2026-11-26); it is not from Nokia documentation:
                       a record is written again the old one's first byte is
                       programmed down to A4.
 
-  mkpmm.py OUT            write the image (65536 bytes)
+  mkpmm.py OUT            write the PMM for a new blank C: (65536 bytes)
   mkpmm.py --erased OUT   write an erased PMM, for a C: that is to be kept
   mkpmm.py --check FILE   FILE is exactly the image this tool writes
   mkpmm.py --list FILE    the records in use in a PMM image
+  Add --original to list records from a used 4.03 PMM.
 """
+import argparse
 import struct
 import sys
+from pathlib import Path
 
-USAGE = "mkpmm.py [--erased] OUT | mkpmm.py --check FILE | mkpmm.py --list FILE"
-SECTOR = 0x2000
-SECTORS = 8
+SIZE = 64 * 1024
 RECORDS_AT = 0x20
-AUX_GROUP, AUX_RECORD, AUX_FORMAT = 212, 3, 105
-# NOS's own defaults for group 50, as it writes them (RH-29 4.10, 0x516F6A9C)
+AUX_GROUP, AUX_RECORD = 212, 3
+AUX_FORMAT = 105
+# Both models wrote these defaults on first start (RH-29 4.10 table at 0x516F6A9C).
 NET_GROUP, NET_DEFAULTS = 50, (bytes.fromhex("00020000"), bytes.fromhex("04000000"))
-
-
-def catalogue(word):
-    return (b"\xF0\xF0\xF8\xFF\x02\x00PMMCAT\x01\x00\x00\x00" + struct.pack("<I", word)
-            + b"\xFF\xFF\xFF\xFF\x02\x00").ljust(RECORDS_AT, b"\xFF")
-
-
-def free_sector():
-    return b"\xF0\xF0\xFE".ljust(0x0C, b"\xFF") + b"\x01\x00\x00\x00"
 
 
 def record(at, group, number, data):
@@ -76,10 +67,9 @@ def record(at, group, number, data):
 
 
 def image():
-    img = bytearray(b"\xFF" * (SECTOR * SECTORS))
-    for s in range(SECTORS):
-        head = catalogue(0) if s == 0 else catalogue(0x00020000) if s == 6 else free_sector()
-        img[s * SECTOR:s * SECTOR + len(head)] = head
+    img = bytearray(b"\xFF" * SIZE)
+    header = b"\xF0\xF0\xF8\xFF\x02\x00PMMCAT" + struct.pack("<IIIH", 1, 0, 0xffffffff, 2)
+    img[:len(header)] = header
     at = RECORDS_AT
     for group, number, data in [(AUX_GROUP, AUX_RECORD, struct.pack("<H", AUX_FORMAT))] + [
             (NET_GROUP, n, d) for n, d in enumerate(NET_DEFAULTS)]:
@@ -89,14 +79,15 @@ def image():
     return bytes(img)
 
 
-def records(img):
+def records(img, *, nem4=False):
     """(sector, offset, group, number, data) of every record in use, in flash order."""
-    for s in range(0, len(img), SECTOR):
-        sec = img[s:s + SECTOR]
+    size = 0x4000 if nem4 else 0x2000
+    for s in range(0, len(img), size):
+        sec = img[s:s + size]
         if sec[6:12] != b"PMMCAT":
             continue
         at = RECORDS_AT
-        while at + 12 <= SECTOR and sec[at] != 0xFF:
+        while at + 12 <= len(sec) and sec[at] != 0xFF:
             number, = struct.unpack_from("<H", sec, at + 2)
             length, nxt = struct.unpack_from("<HH", sec, at + 8)
             if sec[at] == 0xF4:
@@ -107,22 +98,29 @@ def records(img):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--list":
-        img = open(sys.argv[2], "rb").read()
-        if len(img) != SECTOR * SECTORS:
-            sys.exit("mkpmm: a PMM image is %d bytes" % (SECTOR * SECTORS))
-        for s, at, group, number, data in sorted(records(img), key=lambda r: (r[2], r[3], r[0], r[1])):
-            print("group %3d record %3d  %2d bytes at 0x%04X  %s" % (group, number, len(data), s + at, data.hex()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--original", action="store_true", help="list NEM-4 4.03 records in 16 KiB sectors")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="show records in use")
+    mode.add_argument("--check", action="store_true", help="check a generated PMM")
+    mode.add_argument("--erased", action="store_true", help="write an empty PMM")
+    args = parser.parse_args()
+    if args.list:
+        img = args.path.read_bytes()
+        if len(img) != SIZE:
+            sys.exit(f"mkpmm: a PMM image is {SIZE} bytes")
+        entries = records(img, nem4=args.original)
+        for s, at, group, number, data in sorted(entries, key=lambda r: (r[2], r[3], r[0], r[1])):
+            print(f"group {group:3d} record {number:3d}  {len(data):2d} bytes at 0x{s + at:04X}  {data.hex()}")
         return
-    if len(sys.argv) == 3 and sys.argv[1] == "--check":
-        if open(sys.argv[2], "rb").read() != image():
-            sys.exit("mkpmm: %s is not the image this tool writes" % sys.argv[2])
+    img = b"\xFF" * SIZE if args.erased else image()
+    if args.check:
+        if args.path.read_bytes() != img:
+            sys.exit(f"mkpmm: {args.path} differs from the generated PMM")
         return
-    erased = len(sys.argv) == 3 and sys.argv[1] == "--erased"
-    if len(sys.argv) != 2 + erased or sys.argv[-1].startswith("-"):
-        sys.exit("usage: " + USAGE)
-    with open(sys.argv[-1], "wb") as f:
-        f.write(b"\xFF" * (SECTOR * SECTORS) if erased else image())
+    with args.path.open("xb") as out:
+        out.write(img)
 
 
 if __name__ == "__main__":

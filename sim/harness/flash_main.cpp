@@ -57,7 +57,7 @@ struct Bench {
 	Bench(int aw_, uint32_t seed) : rng(seed), aw(aw_), words(1u << aw_), mem(words) {
 		for (uint32_t i = 0; i < words; i++) mem[i] = pattern(i);
 		t->c_blank = 0;
-		t->clk = 0; t->reset = 1; t->nem4 = 0; t->rst_n = 1; t->bus_req = 0; t->bus_we = 0; t->bus_addr = 0;
+		t->clk = 0; t->flash_ce = 0; t->reset = 1; t->nem4 = 0; t->rst_n = 1; t->bus_req = 0; t->bus_we = 0; t->bus_addr = 0;
 		t->bus_wdata = 0; t->bus_lreq = 0; t->bus_laddr = 0;
 		t->mem_rdata = 0; t->mem_ack = 0; t->mem_ltaken = 0; t->mem_lrvalid = 0; t->mem_lrbeat = 0; t->mem_lrdata = 0;
 		t->eval();
@@ -92,6 +92,7 @@ struct Bench {
 			s_addr = t->mem_addr; s_we = t->mem_we; s_data = t->mem_wdata;
 			wait = rng.chance(10) ? rng.range(5, 12) : rng.range(1, 3);
 		}
+		t->flash_ce = clocks % 3 == 2;
 		t->clk = 1; t->eval();
 		t->mem_ack = ack;
 		t->mem_rdata = rdata;
@@ -104,11 +105,12 @@ struct Bench {
 	uint16_t access(bool we, uint32_t addr, uint16_t data) {
 		t->bus_req = 1; t->bus_we = we; t->bus_addr = addr; t->bus_wdata = data;
 		int guard = 0;
-		do {
+		while (!(clocks % 3 == 2 && t->bus_ack)) {
 			tick();
 			if (++guard > 1000) { sim::fail("bus access to %06x not acknowledged", addr); break; }
-		} while (!t->bus_ack);
+		}
 		uint16_t v = t->bus_rdata;
+		tick();  // consume the response on the enabled edge
 		t->bus_req = 0;
 		if (rng.chance(30)) ticks(rng.range(1, 3));
 		return v;
@@ -551,18 +553,29 @@ void test_lock(Bench &b) {
 	CHECK_EQ(lock_status(b, base), 1, "locked before medint's unlock");
 	b.wr(base, 0x60); b.wr(base, 0x60); b.wr(base + 0x42, 0x60); b.wr(base, 0xF0);
 	CHECK_EQ(lock_status(b, base), 0, "lock status after medint's unlock sequence");
-	// a parameter sector has its own bit
-	uint32_t pa = sector_base(b.aw, sectors(b.aw) - 3), pn = sector_base(b.aw, sectors(b.aw) - 2);
-	b.wr(0x0, 0x60); b.wr(pa, 0x60); b.wr(pa, 0x60);
-	CHECK_EQ(lock_status(b, pa + 9), 1, "parameter sector's lock status after locking");
-	CHECK_EQ(lock_status(b, pn), 0, "the next parameter sector locked too");
-	b.wr(0x0, 0x60); b.wr(pa, 0x60); b.wr(pa + 0x40, 0x60);
-	CHECK_EQ(lock_status(b, pa), 0, "parameter sector's lock status after unlocking");
+	// Exercise both sides of the boundary between the final regular
+	// sector and all eight parameter sectors. Each update must keep
+	// every previous bit in the row, including the first sector at bit 15.
+	const int first = sectors(b.aw) - 8;
+	for (int i = 0; i < 8; ++i) {
+		uint32_t a = sector_base(b.aw, first + i);
+		b.wr(0, 0x60); b.wr(a, 0x60); b.wr(a, 0x60);
+		for (int j = -1; j < 8; ++j)
+			CHECK_EQ(lock_status(b, sector_base(b.aw, first + j) + 9), j >= 0 && j <= i, "parameter sector lock map");
+	}
+	for (int i = 0; i < 8; i += 2) {
+		uint32_t a = sector_base(b.aw, first + i);
+		b.wr(0, 0x60); b.wr(a, 0x60); b.wr(a + 0x40, 0x60);
+	}
+	for (int i = 0; i < 8; ++i)
+		CHECK_EQ(lock_status(b, sector_base(b.aw, first + i)), i & 1, "alternate parameter locks");
 	// RP# unlocks everything
 	b.wr(0x0, 0x60); b.wr(other, 0x60); b.wr(other, 0x60);
 	CHECK_EQ(lock_status(b, other), 1, "lock before RP#");
 	b.t->rst_n = 0; b.ticks(3); b.t->rst_n = 1; b.ticks(2);
 	CHECK_EQ(lock_status(b, other), 0, "lock after RP#");
+	for (int i = 0; i < 8; ++i)
+		CHECK_EQ(lock_status(b, sector_base(b.aw, first + i)), 0, "parameter lock after RP#");
 }
 
 void test_line_port(Bench &b) {
@@ -619,11 +632,22 @@ void test_chip_erase(Bench &b) {
 	b.unlock(); b.wr(0x555, 0x80); b.unlock(); b.wr(0x555, 0x10);
 	uint16_t s1 = b.rd(0), s2 = b.rd(0);
 	CHECK((s1 ^ s2) & 0x40, "chip erase status");
+	// The list of sectors to erase is a snapshot. Change the lock
+	// on the last two sectors while the chip erase is suspended.
+	uint32_t neighbour = sector_base(b.aw, locked - 1);
+	b.wr(0x123, 0xB0);
+	b.ticks(20);
+	CHECK(!b.t->busy, "chip erase suspended");
+	b.wr(0, 0x60); b.wr(lb, 0x60); b.wr(lb + 0x42, 0x60);
+	b.wr(0, 0x60); b.wr(neighbour, 0x60); b.wr(neighbour, 0x60);
+	b.wr(0, 0x30);
 	uint64_t t = b.wait_done(0);
 	int bad = 0;
 	for (uint32_t a = 0; a < lb; a++) if (b.mem[a] != 0xFFFF && bad++ < 3) sim::fail("chip erase left %06x = %04x", a, b.mem[a]);
 	check_range(b, lb, 4096, false, "locked sector in a chip erase");
 	CHECK(t >= (uint64_t)SECTOR_ERASE_CLKS * (sectors(b.aw) - 1), "chip erase took %llu clocks", (unsigned long long)t);
+	CHECK_EQ(lock_status(b, lb), 0, "unlock survives the suspended erase");
+	CHECK_EQ(lock_status(b, neighbour), 1, "lock survives the suspended erase");
 	printf("chip erase: %llu clocks for %d sectors\n", (unsigned long long)t, sectors(b.aw));
 }
 

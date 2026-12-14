@@ -37,7 +37,10 @@ root = Path(__file__).resolve().parents[3]
 b = root / 'sim/cpu/build/valid-group-miter'; b.mkdir(parents=True, exist_ok=True)
 gold = subprocess.check_output(['git', 'show', GOLD + ':rtl/cpu/arm925t_cache_tag_ram.sv'], cwd=root, text=True)
 gold = gold.replace('arm925t_cache_tag_ram', 'gold_cache_tag_ram').replace('arm925t_cache_metadata_lanes', 'gold_cache_metadata_lanes')
-(b / 'gold.sv').write_text(gold)
+# Keep the reference RAM's joint read/write enable. The live RAM
+# now accepts independent write strobes.
+ram = subprocess.check_output(['git', 'show', GOLD + ':rtl/cpu/arm925t_ram.sv'], cwd=root, text=True)
+(b / 'gold.sv').write_text((gold + '\n' + ram).replace('arm925t_ram', 'gold_ram'))
 
 def port_list(src):
     ports = src[src.index(')(\n') + 3:src.index('\n);')]
@@ -54,7 +57,14 @@ for direction, width, names in port_list(now):
         else:
             outs.append(name); decl += f'wire {width} ref_{name};\nwire {width} dut_{name};\n'
 assert 'i_small' not in ins and len(ins) == 27 and len(outs) >= 20, (len(ins), len(outs))
-con = lambda pre: ',\n'.join([f'.{n}({n})' for n in ins] + [f'.{n}({pre}_{n})' for n in outs])
+def con(pre):
+    # Drive the old unit with every random request, even during a hold.
+    # At the new I-cache boundary a held request has no write strobe.
+    values = {n: n for n in ins}
+    if pre == 'dut':
+        values['i_cache_tag_wr_en'] = 'i_cache_tag_wr_en && (CFG==0 || !i_hold)'
+        values['i_cache_line_ben'] = "(CFG==0 || !i_hold) ? i_cache_line_ben : '0"
+    return ',\n'.join([f'.{n}({v})' for n, v in values.items()] + [f'.{n}({pre}_{n})' for n in outs])
 checks = '\n'.join(f'assert(dut_{n} === ref_{n}) else $fatal(1,"%m cycle %0d {n}",cycle);' for n in outs)
 checks += '\n' + '\n'.join(f'assert(dut.{n} === gold.{n}) else $fatal(1,"%m cycle %0d {n}",cycle);' for n in ['valid_q', 'dirty_q', 'lru_q', 'state_ff'])
 rand = '\n'.join(f'{n} = $random(rng);' for n in ins if n not in ['i_clk', 'i_reset'])
@@ -65,7 +75,7 @@ tb = '''`include "arm925t_defines.svh"
 module test #(parameter CFG=0, parameter VG=16)(output logic done);
 localparam WAYS=2;
 localparam CACHE_LINE=16;
-localparam CACHE_SIZE=32768;
+localparam CACHE_SIZE=`ARM925T_CACHE_BYTES;
 localparam SET_W=$clog2(CACHE_SIZE/WAYS/CACHE_LINE);
 localparam VG_W=$clog2(VG);
 ''' + decl + f'''
@@ -73,9 +83,9 @@ gold_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.SMALL_SIZE(CACHE_SIZE)
     .TRACK_DIRTY(CFG==0),.REG_COLLISION(CFG==0),.ACCEPTED_HIT_UPDATE(CFG==0),
     .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE)) gold (.i_small(1'b0),
 {con('ref')});
-arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_SIZE(CACHE_SIZE),.CACHE_LINE(CACHE_LINE),
-    .TRACK_DIRTY(CFG==0),.REG_COLLISION(CFG==0),.ACCEPTED_HIT_UPDATE(CFG==0),
-    .INDEX_SIZE(CFG==0 ? 32'd8192 : CACHE_SIZE),.VALID_GROUP(VG)) dut (
+arm925t_cache_tag_ram #(.WAYS(WAYS),.CACHE_LINE(CACHE_LINE),
+    .TRACK_DIRTY(CFG==0),.REG_COLLISION(1'b1),.ACCEPTED_HIT_UPDATE(CFG==0),
+    .VALID_GROUP(VG)) dut (
 {con('dut')});
 integer rng=32'h0d0e+CFG*16+VG,cycle;
 integer hits=0,held=0,cleans=0,clears=0,lines=0,hum=0,collisions=0,high=0,revived=0,stale=0,beside=0,disabled=0;

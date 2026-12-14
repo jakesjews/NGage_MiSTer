@@ -68,7 +68,7 @@ test_main:
 	@ 3. a VA operation for another address with the same index does nothing
 	ldr	r0, =0x55555555
 	str	r0, [r4]		@ dirty
-	add	r6, r4, #0x2000		@ same index, other tag (8 KB cache)
+	add	r6, r4, #0x4000		@ same VA[13:4], other tag
 	mcr	p15, 0, r6, c7, c6, 1
 	ldr	r1, [r4]
 	CHECK	r1, 0x55555555

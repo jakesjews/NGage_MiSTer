@@ -7,7 +7,8 @@ The three inputs are the payload bench's (sim/cpu/payload-bench/README.md):
 the decoded NEM-4 factory core.bin, the folder with 3DTEST.DLL,
 libGLES_CM.dll and TEST.JPG, and the root of the three game folders. The
 cases, their input data and their expected results are taken from the
-bench's modules, so the phone runs what the simulation runs.
+bench's modules. QDBench also runs transpose4, which needs the phone's
+page layout for a meaningful measurement.
 
 What goes into the table of a program's code is what the kernels use of it
 and nothing else: the instructions they execute and the words they read,
@@ -238,7 +239,7 @@ def main():
 
     # SPMark04 and its GLES library: functions, called with up to three arguments
     euser = rom[0x300000:0x400000]
-    for case in workloads.cases():
+    for case in workloads.cases(on_device=True):
         module = case['module']
         raw = (a.spmark_dir / module).read_bytes()
         code = workloads.image(a.spmark_dir / module)

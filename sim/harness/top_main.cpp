@@ -495,16 +495,24 @@ int main(int argc, char **argv) {
 	// The phone's date (rtl/mister/pmm_date.sv): a PMM with the two date
 	// records has MiSTer's date in both before the CPU starts again; the
 	// record after them and the file are left as they were.
-	{
+	const auto check_date = [&](bool nem4) {
 		const std::vector<uint8_t> plain = b.img2;
 		std::vector<uint8_t> pm(64u << 10, 0xFF);
 		static const uint8_t head[] = {0xF0, 0xF0, 0xF8, 0xFF, 0x02, 0x00, 'P', 'M', 'M', 'C', 'A', 'T', 1, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0};
-		memcpy(pm.data(), head, sizeof head);
+		// The last NEM-4 sector starts at 0xC000. Put the dates beyond its
+		// midpoint so the QD walk could never reach them.
+		const size_t base = nem4 ? 0xC000 : 0;
+		const size_t first = nem4 ? 0x2100 : 0x20;
+		memcpy(&pm[base], head, sizeof head);
+		if (nem4) {
+			const uint8_t link[12] = {0xF4, 10, 0, 0, 0x55, 0xFF, 0xFF, 0xFF, 0xD4, 0x20, 0, 0x21};
+			memcpy(&pm[base + 0x20], link, sizeof link);
+		}
 		for (int n = 0; n < 3; n++) {
-			size_t at = 0x20 + 20 * (size_t)n;
-			const uint8_t rec[12] = {0xF4, 212, (uint8_t)n, 0, 0x55, 0xFF, 0xFF, 0xFF, 8, 0, (uint8_t)(at + 20), 0};
-			memcpy(&pm[at], rec, 12);
-			memset(&pm[at + 12], 0x11 * (n + 1), 8);
+			size_t at = first + 20 * (size_t)n;
+			const uint8_t rec[12] = {0xF4, 212, (uint8_t)n, 0, 0x55, 0xFF, 0xFF, 0xFF, 8, 0, (uint8_t)(at + 20), (uint8_t)((at + 20) >> 8)};
+			memcpy(&pm[base + at], rec, 12);
+			memset(&pm[base + at + 12], 0x11 * (n + 1), 8);
 		}
 		b.img2 = pm;
 		R.emu__DOT__hps_io__DOT__sim_size = b.img2.size();
@@ -521,22 +529,23 @@ int main(int argc, char **argv) {
 		CHECK_EQ(R.emu__DOT__pd_patched, 2, "date records written");
 		const uint64_t day = (731958ull + 152) * 86400000000ull;   // 2004-06-01, the bench's RTC
 		uint64_t got[3];
-		for (int n = 0; n < 3; n++) memcpy(&got[n], &b.ddr[0x02200000 + 0x2C + 20 * n], 8);
+		const size_t data = base + first + 12;
+		for (int n = 0; n < 3; n++) memcpy(&got[n], &b.ddr[0x02200000 + data + 20 * n], 8);
 		CHECK_EQ(got[0], day, "the date in record 0");
 		CHECK_EQ(got[1], day, "the date in record 1");
 		CHECK_EQ(got[2], 0x3333333333333333ull, "record 2 (the alarm)");
-		memcpy(&pm[0x2C], &day, 8);
-		memcpy(&pm[0x40], &day, 8);
+		memcpy(&pm[data], &day, 8);
+		memcpy(&pm[data + 20], &day, 8);
 		CHECK(memcmp(&b.ddr[0x02200000], pm.data(), pm.size()) == 0, "nothing else in PMM changed");
 		CHECK_EQ(b.s1_writes, 0, "the date is not written to the file");
 		// a reset of the phone writes it again
-		memset(&b.ddr[0x02200000 + 0x2C], 0x77, 8);
+		memset(&b.ddr[0x02200000 + data], 0x77, 8);
 		R.emu__DOT__hps_io__DOT__sim_status[0] = 1;
 		b.ticks(200);
 		R.emu__DOT__hps_io__DOT__sim_status[0] = 0;
 		t1 = b.clocks;
 		while (b.clocks < t1 + 2000000 && !(R.emu__DOT__pd_done && !R.emu__DOT__cpu_reset)) b.tick();
-		memcpy(&got[0], &b.ddr[0x02200000 + 0x2C], 8);
+		memcpy(&got[0], &b.ddr[0x02200000 + data], 8);
 		CHECK_EQ(got[0], day, "the date in record 0 after a reset");
 		// back to the plain image for the checks below
 		b.img2 = plain;
@@ -547,7 +556,8 @@ int main(int argc, char **argv) {
 		while (R.emu__DOT__pm_loading && b.clocks < t1 + 500000) b.tick();
 		CHECK(memcmp(&b.ddr[0x02200000], b.img2.data(), b.img2.size()) == 0, "the plain PMM mounted again");
 		b.cpu_writes.clear();
-	}
+	};
+	check_date(false);
 	download(4, cs1);
 	CHECK(memcmp(&b.ddr[0x01400000], b.img1.data() + (4u << 20), 4u << 20) == 0, "CS1 reload preserves C:");
 
@@ -583,6 +593,7 @@ int main(int argc, char **argv) {
 			CHECK(b.cpu_writes[3] == std::make_pair(0x0A000008u, 0x12345678u), "NEM-4 CS2 mirror read");
 			CHECK(b.cpu_writes[4] == std::make_pair(0x0A00000Cu, 0x3Eu), "the normal MiSTer Menu binding grounds E0 on NEM-4");
 		}
+		check_date(true);
 	};
 	if (firmware_only) {
 		check_nem4();

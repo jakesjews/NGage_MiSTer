@@ -13,7 +13,7 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     logic [31:0] i_backend_target;
     logic i_backend_thumb;
     logic i_predictor_clear;
-    logic [39:0] i_locked;
+    logic [6:0] i_locked;
     logic [31:0] i_data;
     logic i_ack;
     logic i_error;
@@ -80,7 +80,7 @@ module cpu_trial(input logic clk,input logic [31:0] serial_in,
     assign i_backend_target=stimulus[66:35];
     assign i_backend_thumb=stimulus[67:67];
     assign i_predictor_clear=stimulus[68:68];
-    assign i_locked=stimulus[108:69];
+    assign i_locked=stimulus[75:69];
     assign i_data=stimulus[140:109];
     assign i_ack=stimulus[141:141];
     assign i_error=stimulus[142:142];

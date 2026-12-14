@@ -9,7 +9,7 @@
 // read back, and with more than one, all of them into one card.
 // Where dosfstools and mtools are installed, fsck.fat must find every card
 // made here in order and mtools must list it.
-// It needs the page's one package: `npm install` in web/ first.
+// Run `npm ci` in web/ first.
 import { readFileSync, writeFileSync, statSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, basename, relative, sep, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -164,6 +164,19 @@ const wantOf = (g) => new Map([...g.files].map(([low, f]) => [low, f]));
 		'two games on one card: ' + both.notes.length + ' notes');
 	const fat = await readBack(both, want, 'two games');
 	check(fat.dirs.has('system/apps/beta/saves'), 'two games: the empty folder is on the card');
+	const patch = 'System/Recogs/FixQD.mdl';
+	const bytes = readFileSync(join(here, 'fixqd/FixQD.mdl'));
+	const fixqd = await card.readFixQD(zip([[patch, bytes], ['COPYING', rnd(26, 8)]]), arc);
+	const patched = await card.make([a, b], undefined, { fixqd });
+	check(patched.save === 'games-fixqd.mmc' && !fat.files.has(patch.toLowerCase()), 'FixQD is opt-in');
+	const withFix = new Map(want);
+	withFix.set(patch.toLowerCase(), { path: patch, data: new Blob([bytes]), size: bytes.length });
+	await readBack(patched, withFix, 'optional FixQD on the card');
+	check(equal(await bytesOf((await card.make([a, b])).blob), await bytesOf(both.blob)), 'unchecking FixQD restores the original card');
+	await refused(() => card.readFixQD(zip([[patch, rnd(2728, 1)]]), arc), 'fixqd', 'modified FixQD download');
+	await refused(() => card.make(back.games, undefined, { fixqd }), 'fixqd', 'patching a single preserved dump');
+	const conflict = (await card.read(zip([...alpha, [patch, rnd(3, 2)]]), 'different.zip', opts)).games[0];
+	await refused(() => card.make([conflict], undefined, { fixqd }), 'fixqd', 'replacing a different recognizer');
 	await refused(() => card.make([a, a]), 'clash', 'the same game twice on one card');
 	const other = (await card.read(zip(tree('Beta', 20, [['System/Apps/Beta/Beta.rsc', rnd(700, 77)]]).map(([n, x]) => [n, x])), 'beta2.zip', opts)).games[0];
 	await refused(() => card.make([b, other]), 'clash', 'two games with the same Apps folder');

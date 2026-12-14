@@ -14,8 +14,7 @@
 #   make all       bins, remote, qemu, diff
 #   make T=alu ... restrict to some tests
 #   VEXTRA=..      extra Verilator options (with MODEL_DIR=... for a model
-#                  of its own), e.g. -GDCACHE_SIZE=16384: the two cache
-#                  sizes are the CPU's only parameters
+#                  of its own)
 #   RAND_SEEDS=..  the random tests rand<seed>, trand<seed> (Thumb) and
 #                  crand/ctrand<seed> (caches on), tools/gen_random.py
 #   gba_*          jsmolka/gba-tests (ext/gba-tests), translated by
@@ -263,13 +262,17 @@ remote: bins
 # devices the unmodified firmware needs.
 BOOT_CS0    ?= $(ROOT)/research/firmware/images/nor/rh29-4.10-cs0.bin
 BOOT_CS1    ?= $(ROOT)/research/firmware/images/nor/rh29-4.10-cs1.bin
-BOOT_C      ?= $(ROOT)/releases/boot0.vhd
-BOOT_PMM    ?= $(ROOT)/releases/boot2.vhd
 BOOT        := $(BUILD)/boot
+BOOT_C      ?= $(BOOT)/new/boot0.vhd
+BOOT_PMM    ?= $(BOOT)/new/boot2.vhd
 MDIR        ?= dev/mister/ngage-model
 MODEL_SECS  ?= 120
 MODEL_TRACE ?= start=0,count=100000000000,insns=0
-boot-model:
+$(BOOT)/new/boot0.vhd:
+	python3 -I $(ROOT)/tools/mkphone.py $(BOOT)/new
+$(BOOT)/new/boot2.vhd: $(BOOT)/new/boot0.vhd
+	@test -s $@
+boot-model: $(BOOT_C) $(BOOT_PMM)
 	@mkdir -p $(BOOT)/model
 	ssh $(REMOTE) 'mkdir -p $(MDIR)/src $(MDIR)/run'
 	git -C $(ROOT) archive HEAD model | ssh $(REMOTE) 'rm -rf $(MDIR)/src/model && tar -x -C $(MDIR)/src'

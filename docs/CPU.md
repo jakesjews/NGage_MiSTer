@@ -30,8 +30,7 @@ ARM925T, how it is tested, and the FPGA numbers.
 ## Files
 
 - `rtl/cpu/arm925t.sv`: the top, which the rest of the core instantiates.
-  It holds the core's configuration: constants and the two cache sizes,
-  its only parameters.
+  Its configuration is fixed.
 - `rtl/cpu/arm925t_top.sv`: the pipeline, the two caches with their MMUs,
   the interrupt synchroniser and the bus merger.
 - `arm925t_core.sv` with `arm925t_fetch`, `arm925t_front_decode`,
@@ -59,10 +58,8 @@ ARM925T, how it is tested, and the FPGA numbers.
   `FREE_SELECT` or `REG_DONE` in comments and in docs/PROGRESS-LOG.md
   label parts of the design; the head of the file that holds a part says
   what it is.
-- Nothing in the sources exists only for simulation: no behavioural RAMs,
-  no reference models, no assertions (two checks of the cache parameters'
-  ranges are all that is left). The RAMs are Altera's megafunctions,
-  which the benches model (`sim/stubs`), and the checks are the benches'.
+- The RAMs are Altera megafunctions. The benches model them in
+  `sim/stubs`. Assertions check cache geometry and bus ownership.
 - `rtl/cpu/arm925t_gen.v`: the Verilog-2005 netlist Quartus compiles,
   made by `tools/gen_cpu.sh` (sv2v, plus the Quartus fix described in
   the script). `make cpu-gen` regenerates it and
@@ -78,30 +75,17 @@ ARM925T, how it is tested, and the FPGA numbers.
 `arm925t` has one clock, a synchronous active-high reset, two interrupt
 inputs and one memory bus master.
 
-Configuration. `arm925t` has two parameters, the cache sizes in bytes
-(`ICACHE_SIZE`, `DCACHE_SIZE`, 32 KB each; `emu` in `NGage.sv` and the CPU
-bench pass them on), kept for tests with other sizes: a bench takes
-`VEXTRA=-GDCACHE_SIZE=16384`, a Quartus build a changed default in
-`NGage.sv`. It has no settings. Everything else is one configuration,
-constants in `arm925t.sv`, so that no build and no test runs with another:
+The CPU has one configuration for all builds and tests.
 
 - The reset value of control bit V, the ARM925T's HIVECS pin, is 0
   (vectors and reset address at 0; the N-Gage boots from CS0 at 0).
-- The caches are 2-way with 16-byte lines and 32 KB each, 1024 sets a
-  way, where the phone's are 16 KB for instructions and 8 KB for data.
-  Since 2026-12-07 that is the one geometry: the core is built to meet
-  its timing and to be fast, not to keep the phone's pace. They were
-  32 KB each from 2026-11-09 to NGage_20261114 too, the phone's sizes
-  from 2026-11-16, and from 2026-11-27 to 2026-12-07 either by a menu
-  option ("CPU caches") that made the 32 KB cache behave as the smaller
-  one: a mask on every set index and on the tag compare, which is gone
-  with it.
-- The cache type register reports the phone's 16 KB and 8 KB all the
-  same; an operation by index then visits the four sets of the D-cache
-  that share the reported index. The caches are VIVT and rely on the firmware's
-  alias and DMA maintenance, as the phone's do; the
-  [capacity analysis](consults/2026-10-23-codex-dcache-report.md) of
-  2026-10-23 has what a larger D-cache would cost and need.
+- Both caches hold 32 KiB with 1024 sets, two ways and 16-byte lines.
+  The RTL and benches use the same capacity in `arm925t_defines.svh`.
+- CP15 reports the phone's 16 KiB I-cache and 8 KiB D-cache so that
+  firmware uses its usual maintenance loops. An indexed operation visits
+  all four D-cache sets that share bits [11:4]. An operation by virtual
+  address uses the full set index [13:4]. Both caches are VIVT and rely
+  on the firmware's alias and DMA maintenance.
 - The small-page TLBs have two ways of 256 entries; the section, large-page
   and tiny-page buffers are 64, 32 and 64 entries, one way.
 
@@ -111,7 +95,9 @@ Ports:
 - `irq`, `fiq`: level-sensitive, active high (the inverse of nIRQ/nFIQ).
   They pass a two-flop synchroniser (`arm925t_sync2`).
 - `bus_req`, `bus_we`, `bus_addr[31:0]`, `bus_be[3:0]`, `bus_wdata[31:0]`,
-  `bus_burst`: the request, straight from flip-flops.
+  `bus_burst`, `bus_bte[1:0]`. The arbiter registers the address and control
+  and selects registered write data. It takes a clock to launch a new
+  cache request. The arbiter advances a burst locally on each response.
 - `bus_rdata[31:0]`, `bus_ack`, `bus_err`: the response.
 
 Bus protocol:
@@ -123,14 +109,17 @@ Bus protocol:
 - `bus_addr` is a byte address with bits 1:0 zero. `bus_be` selects the
   bytes (`bus_be[0]` = bits 7:0) for writes and for uncached reads; reads
   return the whole word.
-- `bus_burst = 1` marks a beat of a cache-line burst that is followed by
-  the next word. Line fills and write-backs are `CACHE_LINE / 4` beats from
-  the line's first word, with `bus_burst` high on all but the last. Uncached
-  accesses, table walks and fetches with the I-cache off are single beats.
-- `bus_err` ends the request with an external abort: a data abort for a
-  data access or a table walk, a prefetch abort for a fetch.
-- On the core's Wishbone port (the memory system): `wb_cyc = wb_stb =
-  bus_req`, `wb_cti = bus_burst ? 3'b010 : 3'b111`, `wb_bte = 2'b00`.
+- `bus_burst = 1` promises another beat of the same cache line.
+  A burst transfers `CACHE_LINE / 4` words. A 16-byte I-cache or D-cache
+  fill can start with the requested word and wrap within the line
+  (`bus_bte = 01`). Linear transfers (`bus_bte = 00`) include write-backs
+  starting at word zero. Uncached accesses, table walks and fetches with
+  the I-cache off use single beats.
+- `bus_err` completes the beat. Uncached data accesses and table walks
+  can raise a data abort and fetches can raise a prefetch abort. A
+  cacheable D-cache fill takes the data without a data abort.
+- On Wishbone, `wb_cyc = wb_stb = bus_req`,
+  `wb_cti = bus_burst ? 3'b010 : 3'b111` and `wb_bte = bus_bte`.
 
 ## In the core
 
@@ -157,17 +146,77 @@ Eight stages, single issue, in order (`arm925t_core.sv`):
 |---|---|
 | F1 | The PC is a register; the predictor's, the I-cache's and the I-TLB's reads start from it. |
 | F2 | Cache compare, way selection and permission; the raw instruction word goes into the fetch queue with its PC, state and prediction. |
-| D1 | The Thumb expander; instruction class and register tags; the sequencing of LDM/STM. |
-| D2 | The register file read, hazards against pending destinations, unconditional direct branches. |
-| S | Operand selection (forwarding) and the rotator; the multiplier's first stage. |
+| D1 | Expand Thumb, classify the instruction, sequence LDM/STM and launch the register bank reads. |
+| D2 | Select the register values, check pending destinations and resolve unconditional direct branches. |
+| S | Forward operands, rotate shifted inputs and start multiplication. |
 | A | ALU, condition and flags, the effective address, the end of a multiply. Redirects are registered here. |
 | M | The D-cache RAMs' read, launched by A; the D-TLB lookup and the cache compare from M's address register. |
 | W | The cache's registered response, register writes, faults and retirement. |
 
-It has a branch predictor with a four-entry return stack (the ARM925T has
-none) and a fetch queue between F2 and D1. A correctly predicted branch
-loses no fetch slot. CP15 operations are carried out in order while the
-pipeline waits.
+S captures the base and offset for indexed transfers. The address
+adder can start from these registers while the ALU resolves its
+forwarding. A plain or post-indexed transfer can still take its
+base in A. A post-indexed access sends the old base to the cache
+while the ALU computes the new one. LDM and STM keep the first
+base for the rest of the block.
+
+The D-cache formats both ways and the preceding store during M.
+Four byte enables select the forwarded store bytes. The cache registers
+the merged word at M/W. A trusted hit can feed the ALU or a store
+when the cache also acknowledges the load in W. If the tag matches
+before that acknowledgment, a reader entering S can miss both the
+bypass and the register write. It keeps the operand pending until its
+own return arrives. [The late-hit test](../sim/cpu/tests/arm9_late_hit.S)
+runs with the normal cache and forces replies through the registered
+path in the CPU bench.
+
+For an immediate shift of a primary ALU result, a second rotator in S
+takes the M or W result directly. It selects the word and carry together.
+A load feeding a shift or multiply waits in S for its operand register.
+A shift by a register still takes a clock to read the amount.
+
+An independent writer to the destination of an older scalar load can
+enter A with a reservation. If the load is in W as the writer enters,
+S checks for a trusted hit. If the load is still in M, A checks when
+the load reaches W. A stopped pipeline keeps the reservation. The
+short response from a departing victim cannot release it. On a miss
+the D-cache locks the destination until the critical word returns.
+Only one load can own the fill at a time. See `arm9_waw_order_rtl`
+and `arm9_dep_waw_rtl` for replacement and read-modify-write cases.
+
+A 4,096-entry branch predictor and an eight-entry return stack feed a
+queue between F2 and D1. The index XORs PC[12:1] with a permutation
+of PC[24:13]. Staggering pairs of 8 KiB regions keeps more branches
+with regular spacing in different slots. The low four bits of the
+tag and two bits of the generation can steer the next RAM reads.
+A hit checks every remaining PC bit, the ARM or Thumb state and the
+full eight-bit generation. If the quick check alone matches, F1 drops
+the speculative read and repeats the sequential PC. That read cannot
+reach the instruction bus, enter the queue or push the return stack.
+Clearing the predictor advances the generation. When it
+wraps, the predictor misses while it clears the table one entry per
+clock. When training and lookup address the same entry, the read sees
+the old entry. The next lookup sees the update. A correctly predicted
+branch loses no fetch slot.
+
+The ARM sequence `MOV LR, PC` followed by `LDR PC, [...]` calls through
+a table. The predictor learns to push the address after the load,
+which is the PC + 8 written by the MOV. A nested call can then return
+without consuming the outer caller's link. The load result still decides
+the actual target. Both hits and misses retire the registered target
+from `LOAD_RETURN` once the destination is unlocked. A hit costs one
+extra clock. If neither saved instruction needs
+memory, the CPU can skip restarting the cache reads.
+See `arm9_indirect.S` for a nested dispatch loop.
+
+CP15 operations run in order while the pipeline waits.
+
+A conditional LDM or STM still issues its first transfer for the normal
+condition, fault and interrupt checks. Decode can stop walking the list
+once it knows the condition fails. It waits until earlier instructions
+can no longer change the flags. This shortcut excludes transfers involving
+the PC or the S bit. See `conditional_block.S` for both outcomes of each
+conditional predicate.
 
 The cycle shapes are pinned by tests with exact counts (`arm9_cycles`,
 `arm9_slots`, `arm9_branch_slots`, `arm9_predict`, `arm9_stream_timing`,
@@ -212,11 +261,16 @@ it, and no clock of the CPU changed (Verification has the checks):
 - The fetch queue (`arm925t_fetch`, QUEUE_STAGED). A push is decided by the
   cache's answer for the fetch in F2. The pushed packet is registered whole
   in every clock with a flag and its tail, and the entry takes it in the
-  next clock; every read takes the staged packet in place of its entry.
+  next clock. A push into an empty head selects the registered packet
+  directly. A redirect selects slot zero. Otherwise the saved head
+  supplies the packet, including any fill update.
 - The predictor's return stack (`arm925t_predict`, STACK_STAGED). A write
   is decided by a repair's action or by the fetch accepted and predicted
   taken. Both possible writes are registered, the stack takes one in the
-  next clock, and a read takes the staged write in place of its entry.
+  next clock, and a repairing call supplies its link directly. Other
+  repairs read the old top and the entry below it in parallel. A
+  return with a nonempty stack takes the lower entry. A pending
+  write to the selected slot supplies the new link on that edge.
 - The predictor's training fields (`arm925t_execute`, BTB_FREE). They
   load on every clock with a record in A; only `o_btb_update` waits for
   A's finish, and the predictor reads the fields under it alone.
@@ -231,14 +285,31 @@ of the code.
 
 Derived from ZAP's (rtl/cpu/NOTICE):
 
-- Caches: the ARM925T's geometry, 2-way set-associative with its LRU
-  replacement, virtually indexed and tagged, write-back with write
-  allocate (and write-through per page, below), 16-byte lines. Each way
-  is a tag RAM and a data RAM read at the same set (I: 512 sets, VA[12:4];
-  D: 256 sets, VA[11:4]); one LRU bit per set names the way to fill next,
-  updated on hits and fills, an invalid way filled first; a dirty victim
-  is written back before the fill. The D-cache keeps each line's physical
-  address, so cleaning needs no table walk. A way's valid bits are a live
+- Both 32 KiB caches are two-way, virtually indexed and tagged, with
+  16-byte lines. Each way has 1,024 sets. The D-cache uses VA[13:4].
+  The I-cache XORs VA[17:14] into the low four bits of that index to
+  spread code spaced 16 KiB apart across sets. The full virtual tag
+  remains in the RAM. The TLB and memory bus see the original address.
+  Each cache compares the read and write sets on the edge that
+  samples both addresses. A match selects the newly written bytes.
+  A hit or fill updates one LRU bit per set. A fill takes an invalid
+  way first and writes back a dirty victim before reusing its way.
+  Only the D-cache can have a dirty victim. An instruction fill
+  writes the saved way once the whole line is ready and fetch can
+  accept it. A stall delays the write. A fill fault, clean or
+  invalidate cancels it. The instruction RAMs use that write strobe
+  directly, independently of the read enable.
+  On a 16-byte instruction fill with a first-beat guarantee against
+  late errors, F2 can be waiting on another miss. If its virtual tag
+  matches and the set differs, installing the old line cannot change
+  the new lookup. A held, translated and permitted miss can therefore
+  start a fresh burst at installation while fetch retries the PC. Each
+  burst gets its own valid bits and error checks.
+  The D-cache keeps each line's physical address, so cleaning needs no
+  table walk. The bus address and data are ready alongside the
+  strobe. During write-back only the word index changes on an
+  acknowledgement. The strobe determines which beats are valid.
+  A way's valid bits are a live
   flag for every sixteen sets (flip-flops, cleared in one clock by an
   invalidate) and a block RAM with a lane a set, which the first install
   into a dead group rewrites whole; its dirty bits are the same by
@@ -343,11 +414,12 @@ ZAP's own pipeline, which is gone, are in git history):
   checked in the current mode.
 - A cache line write-back could change its address in the middle of the
   burst (found by the bench's bus checker).
-- Data accesses are permission-checked in the mode carried with the
-  access, not the mode at the time of the check, which a younger MOVS PC
-  or MSR may already have changed (found by the full-core boot bench: the
-  flash driver's FIQ handler writes through a privileged-only section and
-  returns to user mode two instructions later).
+- A records the effective privilege for each data access. User mode
+  and the unprivileged forms such as LDRT and STRT select user access.
+  A replay keeps that bit even if a younger MOVS PC or MSR changes
+  the mode. The flash driver's FIQ handler writes to a privileged
+  section and returns to user mode two instructions later. See
+  `fiq_perm.S` and `mmu_sect.S`.
 
 Timing changes in the caches (no change in behaviour; the first two cost
 cycles):
@@ -397,18 +469,21 @@ Functional:
   off without cleaning it first; the ARM925T keeps them.
 - Store misses and the write buffer (since 2026-11-09, `arm925t_store_queue.sv`):
   with control bit W set and the MMU on, a write-back store miss is posted
-  to a four-entry queue of permission-checked physical writes and
-  allocates no line, as on the TI925T (read-allocate: TI SPRU671,
+  to a 16-entry queue of permission-checked physical writes and
+  allocates no line, as on the TI925T (read-allocate in TI SPRU671,
   Table 1). Write-through stores (hits update their line as well) and
   bufferable uncached stores (C=0, B=1) are posted too (Table 2). The
   queue drains in order ahead of any later fill, table walk or
   maintenance write, c7,c10,4 waits for it, and a bus error on a posted
-  write is dropped. Still unlike the part: four entries instead of 17
-  words (the phone measures 16 to 17); an uncached SWP stays synchronous; a store miss whose victim is
-  a dirty copy of the same physical line cleans and fills as before; with
-  W clear a store miss allocates, as every store miss did until this
-  change ([the write-allocation analysis](consults/2026-10-23-codex-walloc-report.md)).
-  Tests: walloc_posted_rtl.S, buffer_modes.S; the allocation tests
+  write is dropped. The queue now holds 16 words, near the 16 to 17
+  measured on the phone. The data, byte enables and address share an
+  MLAB entry. Reads bypass the pending write and the last committed
+  word to handle RAM collisions. An uncached SWP stays synchronous.
+  A store miss whose victim is a dirty copy of the same physical line
+  cleans and fills as before. With W clear a store miss
+  [allocates a line](consults/2026-10-23-codex-walloc-report.md).
+  `store_queue_tb.sv`, `walloc_posted_rtl.S` and `buffer_modes.S` cover
+  the queue and its ordering. The allocation tests
   (walloc, dstore, dcsize, dhold, dhum) run with W clear.
 - The TLBs are a buffer per page size instead of the ARM925T's 64-entry
   fully associative TLBs (measured on the phone: 64 entries on each
@@ -461,8 +536,9 @@ ARM9TDMI's; see The pipeline above for where the exact counts are kept):
 
 Measured on a real N-Gage QD (2026-11-30). `tools/phoneprobe` builds
 QDProbe, a program for the phone's menu that times loops against the
-64 Hz tick; the same file ran on the core (NGage_20261128.rbf, CPU caches
-Real). The results are in `tools/phoneprobe/results`, and
+64 Hz tick. The core column below is historical. It uses the same file on
+NGage_20261128.rbf with CPU caches set to Real and the older four-entry
+store queue. The results are in `tools/phoneprobe/results`, and
 `report.py PHONE CORE` prints them side by side. In clocks, the loop's
 own instructions taken off; the full table and the method are in
 docs/PROGRESS-LOG.md (2026-11-30):
@@ -524,7 +600,7 @@ here; `make -C sim/cpu all` runs them on the Verilator machine instead
 (`remote`), runs QEMU (`qemu`) and compares (`diff`). `make -C sim/cpu
 units` runs the unit benches of the pipeline's parts and the proofs: the
 D-cache's lock summary, the cache metadata against its last reviewed
-form, the 32 KB cache told to be the phone's against the phone's, and
+form at 32 KiB, and
 the checks of the timing changes of 2026-12-02 below.
 Results land in `sim/cpu/build/`.
 
@@ -536,12 +612,15 @@ before the change, read from git at 631b6a0, in every clock:
   of sixteen, eight and four sets, its dirty writes in their new order
   and the RAMs' write enables, against the unit before: every output and
   the registered metadata, the D-cache's and the I-cache's configurations,
-  each as the phone's cache and at 32 KB, 600,000 clocks of random
-  requests a pair with resets in the run.
-- `fetch_queue_miter.py` and `return_stack_miter.py`: the fetch stage and
-  the predictor beside the ones before on the same arbitrary inputs, three
-  million clocks each; every output, and for the fetch stage every entry
-  of the queue, its pointers and its head.
+  each at 32 KiB for 600,000 clocks of random requests including resets.
+  The reference RAM still gates writes with its read enable. The
+  instruction cache model presents a write strobe only when a
+  request can proceed. The core checks this during instruction fills.
+- `fetch_queue_miter.py` and `return_stack_miter.py` compare fetch and
+  prediction with the earlier designs for three million clocks each.
+  The fetch check compares every queue slot, the head, the pointers
+  and all outputs. The separate fetch test
+  exercises a short-tag alias through backpressure, retry and redirect.
 - `btb_payload.py`: the execute stage's sources differ from the ones
   before in nothing but where the seven training fields are assigned; a
   yosys proof that, from any state, after one clock `o_btb_update` high
@@ -557,16 +636,9 @@ them). `sim/harness/mdi_miter.py` (`make -C sim mdi-miter`) does the same
 for `upp_mdi`'s running flag, and the peripheral bench asserts the flag
 against the control word in every clock.
 
-Every test and bench runs the CPU in the core's configuration: the
-modules' own defaults, with nothing overridden. The two cache-size
-parameters are for trials on a build or a bench run of their own
-(`VEXTRA`), not for tests.
-
-The cache unit without the size setting (removed 2026-12-07) is held to
-the reviewed unit with it, built without a smaller cache, by
-`sim/cpu/units/valid_group_miter.py`: every output and the registered
-metadata in every clock of 600,000 of random requests, for the D-cache's
-and the I-cache's configurations.
+Every build and test uses two 32 KiB caches. The reference RTL used by
+the cache tests is also fixed at 32 KiB per cache. The D-cache checks
+keep the 256 firmware-visible indices per way.
 
 ### Bench
 
@@ -586,41 +658,21 @@ Each test (`sim/cpu/tests/*.S`, with `crt0.S` and `test.inc`) checks its
 own results (a failed CHECK ends the test with its number) and records
 checkpoints (all registers and the CPSR) in the signature.
 
-### Performance baseline
+### Pipeline diagnostics
 
-Four programs measure 50 instruction sequences on the release CPU
-(`c999772`, `NGage_20261208.rbf`). Run them from the repository root.
+Use the CPU bench to check instruction results, bus handshakes and
+pipeline interlocks. At zero extra waits, the tests with cycle models
+check the exact stall and forwarding behaviour of short sequences.
+At `0:3` and `2:9` they also exercise variable memory latency.
+`arm9_texel` records every pixel on two passes for comparison with QEMU.
 
-```sh
-make -C sim/cpu T="arm9_reload arm9_brpattern arm9_pairs arm9_texel" bins run
-```
-
-At zero extra bus waits (`0:0`), the bench checks the last two visits
-to each warmed sequence against `sim/cpu/units/arm9_*-cycles.txt`.
-At `0:3` and `2:9` it still checks execution and the bus protocol.
-The resulting logs are in `sim/cpu/build/rtl/`.
-
-| Program | Example window | Clocks at 0:0 |
-|---|---|---:|
-| `arm9_reload` | Four load/add pairs reusing one destination, independent add / dependent add | 15 / 16 |
-| `arm9_brpattern` | 64 passes, alternating branch / two taken then two skipped | 744 / 527 |
-| `arm9_pairs` | Sixteen immediate shifts of a preceding sum / loaded value | 49 / 65 |
-| `arm9_texel` | 64 pixels of the SPMark04 FillRate inner loop | 6,152 |
-
-Keep the programs fixed when comparing a pipeline change. To inspect a
-changed count, run the same binary with `--measure-cycles` in a separate
-measurement run. For example, after the build above, run the following
-from `sim/cpu`.
-
-```sh
-build/obj-gen/Vtb_cpu --bin build/tests/arm9_texel.bin --lat 0:0 --quiet \
-  --measure-cycles --arm9-cycle-model units/arm9_texel-cycles.txt
-```
-
-Lower counts mean fewer core clocks for the same work. These windows
-isolate CPU costs. Check application throughput separately against the
-[phone and release SPMark04 runs](PROGRESS-LOG.md#2026-12-08-the-branchs-speed-beside-masters-on-the-board-and-in-simulation)
-and use Quartus reports for setup and hold slack.
+The simulated caches hold 32 KiB each. Warm loops and synthetic
+bus waits can mask or exaggerate a change in game performance. Run the
+[ported kernels](../tools/phonebench/build.sh) on MiSTer with QDBench.
+Use the same app on the QD for a phone comparison. Check
+[SPMark04](PROGRESS-LOG.md#2026-12-08-the-branchs-speed-beside-masters-on-the-board-and-in-simulation),
+[QDProbe](PROGRESS-LOG.md#mister-and-n-gage-qd) and representative games
+on hardware. Use Quartus reports for setup and hold slack.
 
 ### Directed tests
 
@@ -665,7 +717,9 @@ and use Quartus reports for setup and hold slack.
   rewritten behind the buffer, and sequential code across a 4 KB page end
   into a page mapped elsewhere (poison at the contiguous address) and up to
   an unmapped page. Exact results, loose cycle shape.
-- `cache`, `cache_rtl`: 64 KB through the 8 KB D-cache (evictions and
+- `dcsize_rtl` checks both ways of all four D-cache sets behind a single
+  firmware index, including clean, invalidate and the kernel’s index sweep.
+- `cache`, `cache_rtl`: 64 KiB through the 32 KiB D-cache (evictions and
   write-backs), bytes and halfwords in cached lines, loads of every size
   and unaligned loads that miss, LDM/STM across lines,
   clean and flush by VA and by index with uncached aliases, write-through
@@ -799,14 +853,20 @@ after the renaming of 2026-11-18, which changed no logic:
 
 ## FPGA resources and timing
 
-Whole-core compiles of `NGage.qsf` in Quartus 17.0.2 Lite on the build
-server (`./build.sh remote compile`; `tools/seed_sweep.sh` for several
-fitter seeds at once). A given source, seed and build date fit the same
-every time; the date is the core's version string, and another day's
-build of the same source and seed can fit differently (0.2 ns in the one
-case measured, 2026-11-20).
+[Quartus 17.0.2 Lite on GitHub](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
+met 104 MHz on `69654ae9` with seed 133. The December 14 release has
++0.008 ns setup slack at slow 100 °C and +0.058 ns at slow −40 °C.
+Worst hold across all corners is +0.065 ns. The fit uses 32,921 ALMs,
+41,471 registers and 426 of 553 M10Ks. Keep the tested menu version
+string when reproducing the fit. Changing it can change placement
+and timing. See [Building](BUILDING.md#the-core).
 
-- The release, NGage_20261208.rbf (seed 50 of the ten of pull request
+### Earlier fits
+
+- Before the 4.03 card and date changes, [seed 6 on `96749cf`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
+  had +0.034 ns worst setup, +0.066 ns worst hold, 32,953 ALMs,
+  41,485 registers and 426 M10Ks.
+- NGage_20261208.rbf (seed 50 of the ten of pull request
   18, GitHub's build of 2026-12-08: one cache size, the date converter
   over three clocks, the walk gate, a 32 KB flash read cache and the
   peripherals' held decodes; docs/PROGRESS-LOG.md): worst setup slack
@@ -846,16 +906,10 @@ case measured, 2026-11-20).
   paths join the worst: the D-cache's valid flags (a flag for four sets,
   read through a 256:1 multiplexer from the W address) and its data RAM's
   byte enables.
-- So the timing report does not show 104 MHz; the core runs on the board
-  regardless. The failing paths are in the CPU (the D-cache's answer and
-  the TLB result into the pipeline's hot readers) and, counted by
-  endpoints, in the memory side (the CPU's bus address into the memory
-  bus's registers, the peripheral bus into the DMA's). What was tried,
-  and why only a deeper pipeline is left for the core itself, is in
-  docs/PROGRESS-LOG.md (the entries of 2026-11-09, 2026-11-16 and
-  2026-12-02).
-- Changing any name or any logic in the CPU re-rolls the fit: the worst
-  slack then has to be found again over several seeds.
+- Those earlier fits missed 104 MHz. The D-cache result, translation,
+  CPU bus address and peripheral writes to DMA accounted for many of
+  the failing paths. The progress log records the experiments on
+  2026-11-09, 2026-11-16 and 2026-12-02.
 
 ## Plan for the timing-fidelity pass
 
@@ -877,18 +931,15 @@ The goal is ARM9TDMI cycle counts at 104 MHz, without changing behaviour.
    ARM9TDMI time. Where the pipeline is faster it waits; where it is
    slower (mispredicted branches) the debt is paid back later. The
    peripherals see accesses at times close to the real phone's.
-3. Real cache geometry: done, both caches 2-way with LRU, so that hit
-   rates (and so the time between bus accesses) match and the index
-   operations address real ways. Still unlike the part: a cache turned off loses its contents (a
-   store miss no longer allocates when W is set, see above).
+3. The core uses the phone's two-way LRU policy. The 32 KiB caches
+   can keep more code and data resident than the phone. CP15 still
+   reports the phone's geometry. Disabling a cache discards its contents.
 4. Measure with QDProbe against the phone's result
    (`tools/phoneprobe/results`) and against known firmware timing loops
    (the boot's delay loops, the kernel's tick calibration), then tune.
 
 ## Remaining gaps
 
-- The timing report misses 104 MHz by about 1.4 ns on the best seed (see
-  FPGA resources and timing).
 - No cache or TLB lockdown; cache disable discards the D-cache contents;
   external aborts on line fills are lost. The section, large-page and
   tiny-page TLBs are direct-mapped; the instruction side walks twice a

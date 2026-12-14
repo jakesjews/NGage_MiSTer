@@ -1,12 +1,9 @@
 # To do
 
-The open work on the core, in the order it is meant to be taken. The
-target for speed (2026-11-15): the phone should play close to a real
-N-Gage QD's speed, never below it; what the core has above it may be
-given up, also to help timing. The phone's figures are in
-the progress log entry of 2026-11-15 (SPMark04: 3D Game 8.05 fps, 3D
-PolyCount 27.52 Ktriangles/s, 2D Image 37.33 fps, Disk Access 2.64 files/s
-and the rest).
+The core should play games at least as fast as a real N-Gage QD.
+Use the [freshly reset QD](PROGRESS-LOG.md#phone-comparison) for
+performance comparisons. Check actual gameplay alongside the benchmarks.
+The core can give up any extra speed to help timing.
 
 Difficulty: **low** a parameter or a small block; **medium** new RTL or
 stand-in code with some reverse engineering; **high** a large design;
@@ -49,21 +46,11 @@ needs looking at again under the original NOS before it is worked on.
   21.3, rmw 32.1 -> 25.5; row and two (another row every load) unchanged.
   With it: the board's reset button during an SDRAM read no longer leaves
   the core unable to read the SDRAM.
-- [ ] **Timing**: the aims are hardware accuracy, the benchmarks (nothing
-  under the phone) and no negative slack (the user, 2026-11-16). What a
-  day of measuring says (log, 2026-11-16): the CPU core's own stages are
-  1.1 to 1.9 ns short at 104 MHz on this device, with everything else
-  given two clocks; what passes between the core and the caches 0.7 to
-  1.3 ns. Fitter effort is in (0.26 ns); router effort, a synthesis seed,
-  freeing block RAM, a placement region for the core (0.5 ns worse) and a
-  register on the D-cache's answer (0.15 ns at most) do nothing. An
-  eight-seed mean of one tree is good to 0.2 ns only: trees differ by
-  their synthesis result, so compare over several trees and count failing
-  endpoints too. Meeting the clock means a deeper pipeline in the core:
-  a project of its own, not started, waiting for the user's word. Its
-  budget: the 16 KB D-cache gives 3.6 % in the 3D tests and nothing in
-  2D Image (1.9 % over the phone). Its first step is measurement: which
-  stage splits the core needs.
+- [x] Seed 133 on `69654ae9` meets [104 MHz timing](BUILDING.md#the-core)
+  at all four corners. The worst setup margin is 0.008 ns.
+- [ ] Investigate “App. closed Main” on the original N-Gage 4.03 with
+  a 48-game card inserted at startup. Smaller cards worked. Check this
+  separately from the fixed MMC long response ordering problem.
 - [ ] **Held back from the release, to come back with a sweep of their
   own** (2c7623a, ecd84e1): the flash store's registers (lookup, DDR3
   read channel, cached-copy update). They cost a clock on flash misses
@@ -83,35 +70,15 @@ needs looking at again under the original NOS before it is worked on.
   day, the worst slack is -1.94 ns on average against -2.51, with half
   the failing endpoints; the released seed has -1.38. On the Mac's
   Quartus the worst slack does not move.
-- [ ] **Timing leads from that pass's fits**, in their order: the CPU's
-  bus address into the memory bus's first clock (the read-ahead line's
-  compare and enables, the SDRAM write data); the peripheral bus's
-  payload into the DMA's registers, which are written no earlier than an
-  access's second clock (a two-clock constraint, with a proof); the NEM-4
-  profile flag, a register that changes only when a firmware loads and
-  starts 150 failing endpoints a fit, a quarter of them the copies of the
-  CPU's reset register (copies for its consumer groups, as the MMU enable
-  got); the return stack's top register and the fetch queue's head
-  register; the dirty RAM's scan. And one path by itself: the date
-  converter's day number (`pmm_date`, up to 22 logic levels in the one
-  clock of its start), which fails in every fit and is the worst path of
-  all in 11 of that tree's 80 slow-corner reports, the best seed's among
-  them. Compare trees on twenty seeds built the
-  same day, with a copy that differs by an unread register as the
-  control: four seeds of one netlist do not rank changes worth less than
-  0.4 ns.
-- [ ] **Benchmark runs**: all nine SPMark04 tests once from a fresh C: for
-  each candidate core (no second run of the 3D set, no file checks).
+- [ ] Before a release, check timing on the selected RBF and run
+  all nine SPMark04 tests from a fresh C: on the same build.
 
-## Speed fidelity (the core is faster than the phone here)
+## Performance on hardware
 
-- [ ] The core is faster than any phone by design since 2026-12-07: the
-  caches are 32 KB each and nothing else (SPMark04's 3D Game 9.69
-  against the phone's 8.05 fps, PolyCount 37.5 against 27.5, as the
-  menu's "CPU caches: 32 KB" measured it before the option went). The
-  aims are to meet timing at 104 MHz and to be fast; the phone's pace is
-  not pursued, and the entries of this section are a record of where
-  the two differ.
+- [ ] Recheck application and game performance after CPU, memory or
+  clock changes. Compare the same RBF with the QD using SPMark04 and
+  QDProbe. Check QDBench and gameplay on MiSTer with both caches at
+  32 KiB. A faster average can hide individual slower workloads.
 - [x] **The phone's own figures** (2026-11-30): QDProbe ran on a real QD
   and on the released core. Table in docs/CPU.md (Differences from a real
   ARM925T), all of it in the log entry of that day; the entries below
@@ -187,7 +154,7 @@ Found by QDProbe on 2026-11-30. The aim is never below the phone.
   build server no longer has the glib and pixman development files that
   `sim/cpu/model/build_linux.sh` takes as its DEPS_ROOT.
 - [ ] The model's first start depends on the two group 50 records in
-  `releases/boot2.vhd`: without them Startup.app asks NOS for one before
+  the initial PMM. Without them Startup.app asks NOS for one before
   NOS has written them and waits for ever, where the core has them written
   in time (`tools/mkpmm.py` has the story). Which of the model's timings
   makes the order differ is not known (low).
@@ -266,7 +233,6 @@ Found by QDProbe on 2026-11-30. The aim is never below the phone.
 
 ## Standing
 
-- [ ] 104 MHz timing closure: see "Timing" under In progress.
 - [ ] The development board's wrong bits on file reads (2026-11-14/15):
   one bit of its own memory, physical `0x1908D7F4` bit 30, takes no
   writes (found 2026-11-16, memtester agrees); not the core. Linux is

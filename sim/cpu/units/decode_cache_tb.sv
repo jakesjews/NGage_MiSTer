@@ -5,7 +5,8 @@ module decode_cache_tb;
     logic o_ready;
     logic [4:0] i_mode;
     logic i_wen;
-    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c, i_locked;
+    logic [39:0] i_wr_addr_a, i_wr_addr_b, i_wr_addr_c;
+    logic [6:0] i_locked;
     logic [3:0][5:0] i_early_tag;
     logic [3:0] i_early_valid;
     logic [31:0] i_wr_data_a, i_wr_data_b, i_wr_data_c;
@@ -15,11 +16,13 @@ module decode_cache_tb;
     // (16: none).
     logic [5:0] i_wr_tag_a, i_wr_tag_b;
     logic i_wr_pair;
+    logic [6:0] i_wr_tag_c;
     always_comb begin
-        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16;
+        i_wr_tag_a=6'd16; i_wr_tag_b=6'd16; i_wr_tag_c=0;
         for(int r=0;r<40;r++)begin
             if(i_wr_addr_a[r])i_wr_tag_a=6'(r);
             if(i_wr_addr_b[r])i_wr_tag_b=6'(r);
+            if(i_wr_addr_c[r])i_wr_tag_c={1'b1,6'(r)};
         end
         i_wr_pair=|i_wr_addr_b;
     end
@@ -81,7 +84,7 @@ module decode_cache_tb;
     logic i_ack, i_error, i_retry, i_fill_pending, i_fill_done, i_fill_fault;
     logic [31:0] o_address_nxt, o_address_check, o_address;
     logic o_request, o_stall;
-    arm925t_front_decode dut (.i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),.o_writes(),.o_early(),.i_return_next_valid(1'b0),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.i_rf_value(rf_value),.o_rf_tag(rf_tag),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_next_load_tag('0),.i_next_load_valid('0),.o_load_wait(),.*);
+    arm925t_front_decode dut (.i_block_flags(4'b0),.i_block_flags_stable(1'b0),.i_serial_continue(1'b1),.o_dbg_fetch(),.o_ahead(),.o_writes(),.o_early(),.i_return_next_tag(6'd0),.o_return_match(),.i_forward_tag('0),.i_advance_tag('0),.i_forward_advance(1'b0),.i_advance_live(1'b1),.i_forward_new('0),.i_forward_load('0),.o_forward_grant(),.i_forward_write('0),.o_forward_match(),.i_rf_value(rf_value),.o_rf_tag(rf_tag),.o_rf_row(),.i_load_tag('0),.i_w_load_hit(1'b0),.o_pending(),.i_load_valid('0),.i_load_speculate('0),.i_a_finish(1'b0),.o_load_wait(),.o_writer_check(),.o_writer_m(),.*);
     wire unused=&{1'b0,o_self_dep,o_shift_pre,o_tag_class,o_ready,o_valid,o_pc,o_instruction,o_pc_base,o_next_pc,o_raw,o_mode,o_thumb,o_fault,o_force_align,o_reg_shift,o_kind,o_condition,o_tag,o_used,o_value,o_dest,o_first,o_last,o_reg_count,o_offset,o_writeback_offset,o_transfer_reg,o_branch_target,o_direct,o_match_taken,o_match_fallthrough,o_predicted,o_pred_hit,o_pred_target,o_pred_state,o_pred_kind,o_ras_pointer,o_ras_count,o_hazard,o_redirect,o_redirect_thumb,o_redirect_target,o_redirect_link,o_redirect_pointer,o_redirect_count,o_redirect_action,o_address_nxt,o_address_check,o_address,o_request,o_stall};
     logic mmu=1;
     wire bus_stb,bus_we;
@@ -90,7 +93,7 @@ module decode_cache_tb;
     logic [31:0] bus_data=0;
     int cycles=0,checks=0,beats=0,redirects=0;
     logic [31:0] last_target=0;
-    arm925t_icache #(.CACHE_SIZE(16384),.WAYS(2),.CACHE_LINE(16)) cache (
+    arm925t_icache #(.WAYS(2),.CACHE_LINE(16)) cache (
         .i_clk(i_clk),.i_reset(i_reset),.i_walk_ok(1'b1),.i_stall(o_stall),.i_address_check(o_address_check),
         .i_wr_check(1'b0),.i_rd_check(1'b1),.i_address(o_address),.i_address_nxt(o_address_nxt),
         .i_rd(o_request),.i_wr(1'b0),.i_ben(4'hf),.i_dat(32'd0),.o_dat(i_data),
@@ -164,7 +167,7 @@ module decode_cache_tb;
             if(n>8)check(cycles-last_cycle==unpredicted_spacing,"constant hot unpredicted spacing");
             last_cycle=cycles;want=loop_next(want);tick();
         end
-        check(unpredicted_spacing==4,"measured unpredicted refill with registered queue and redirect");
+        check(unpredicted_spacing==5,"unpredicted refill via D1 and registered redirect");
         train(32'h0000,32'h0080);train(32'h0080,32'h00c0);train(32'h00c0,32'h0000);
         go(32'h0000);want=32'h0000;last_cycle=0;
         for(int n=0;n<100;n++)begin
@@ -183,7 +186,7 @@ module decode_cache_tb;
                   "untrained upper-halfword Thumb direct loop");
             want=want==32'hb002 ? 32'hb082 : want==32'hb082 ? 32'hb0c2 : 32'hb002;
             check(last_target==want&&o_branch_target==want,"Thumb redirect payload");
-            if(n>8)check(cycles-last_cycle==4,"Thumb cold redirect loses three hot slots");
+            if(n>8)check(cycles-last_cycle==5,"Thumb cold redirect loses four hot slots");
             last_cycle=cycles;tick();
         end
         go(32'h2002,1);want=32'h2002;
@@ -196,12 +199,12 @@ module decode_cache_tb;
         check(o_kind==6&&o_transfer_reg==1&&o_offset==0&&o_first,"LDM first transfer");
         // The core's decode holds a transfer whose destination
         // still has a load in flight (write after write), as a source would.
-        i_locked=8;tick();repeat(3)begin check(!o_valid&&o_hazard,"locked LDM destination held in D2");tick();end
+        i_locked={1'b1,6'd3};tick();repeat(3)begin check(!o_valid&&o_hazard,"locked LDM destination held in D2");tick();end
         i_locked=0;tick();receive();
         check(o_pc==32'h3000&&o_transfer_reg==3&&o_offset==4&&!o_hazard,"LDM transfer once its destination unlocks");
         tick();receive();check(o_transfer_reg==8&&o_offset==8&&o_last,"LDM final transfer");tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==0&&o_offset==-8'sd12,"STM first transfer");
-        i_locked=2;tick();repeat(3)begin check(!o_valid&&o_hazard,"dependent store source held in D2");tick();end
+        i_locked={1'b1,6'd1};tick();repeat(3)begin check(!o_valid&&o_hazard,"dependent store source held in D2");tick();end
         i_locked=0;tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==1&&o_offset==-8'sd8,"STM second transfer");tick();
         receive();check(o_pc==32'h3004&&o_transfer_reg==14&&o_tag[3]==28&&o_last&&o_offset==-8'sd4,"STM banked LR transfer");tick();

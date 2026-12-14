@@ -66,7 +66,6 @@ parameter logic [31:0] DATA_LPAGE_TLB_ENTRIES   =  32'd32,    // Large page TLB 
 parameter logic [31:0] DATA_SPAGE_TLB_ENTRIES   =  32'd256,   // Small page TLB entries.
 parameter logic [31:0] DATA_SPAGE_TLB_WAYS      =  32'd2,     // ARM925T: small page TLB ways, each of that many entries.
 parameter logic [31:0] DATA_FPAGE_TLB_ENTRIES   =  32'd64,   // Tiny page TLB entries.
-parameter logic [31:0] DATA_CACHE_SIZE          =  32'd8192, // Cache size in bytes.
 parameter logic [31:0] DATA_CACHE_LINE          =  32'd16,   // Cache line size in bytes.
 parameter logic [31:0] DATA_CACHE_WAYS          =  32'd2,    // ARM925T: 1 or 2.
 
@@ -78,15 +77,13 @@ parameter logic [31:0] CODE_LPAGE_TLB_ENTRIES   =  32'd32,    // Large page TLB 
 parameter logic [31:0] CODE_SPAGE_TLB_ENTRIES   =  32'd256,   // Small page TLB entries.
 parameter logic [31:0] CODE_SPAGE_TLB_WAYS      =  32'd2,     // ARM925T: small page TLB ways.
 parameter logic [31:0] CODE_FPAGE_TLB_ENTRIES   =  32'd64,   // Fine page TLB entries.
-parameter logic [31:0] CODE_CACHE_SIZE          =  32'd16384, // Cache size in bytes.
 parameter logic [31:0] CODE_CACHE_LINE          =  32'd16,   // Ccahe line size in bytes.
 parameter logic [31:0] CODE_CACHE_WAYS          =  32'd2,    // ARM925T: 1 or 2.
 
 // ----------------------------------
 // ARM925T identification; see docs/CPU.md.
 // ----------------------------------
-parameter logic [31:0] CP15_ID      = 32'h54029252,  // c0 main ID (TI config O = 0).
-parameter logic [31:0] CP15_CTYPE   = 32'h05109149  // c0 cache type (0: made from the cache parameters).
+parameter logic [31:0] CP15_ID      = 32'h54029252  // c0 main ID (TI config O = 0).
 
 )(
         // --------------------------------------
@@ -165,8 +162,7 @@ logic            wb_err;
 logic            cpu_mmu_en;
 logic            cpu_mmu_en_d;   // ARM925T: its copy for the data side (arm925t_cp15)
 logic [ARM925T_CPSR_MODE:0] cpu_cpsr;
-logic            cpu_mem_translate;
-logic [ARM925T_CPSR_MODE:0] cpu_mem_cpsr;   // ARM925T: see arm925t_core o_mem_cpsr
+logic            cpu_mem_user;
 logic [31:0]     cpu_daddr, cpu_daddr_nxt, cpu_daddr_check;
 logic [31:0]     cpu_iaddr, cpu_iaddr_nxt, cpu_iaddr_check;
 assign o_dbg_pc = cpu_iaddr; // ARM925T: debug overlay
@@ -183,7 +179,7 @@ logic [7:0]      dc_fsr;
 logic [31:0]     dc_far;
 logic            cpu_dc_en, cpu_ic_en, cpu_writebuffer_en;
 logic [1:0]      cpu_sr;
-logic [31:0]     cpu_baddr, cpu_dac_reg;
+logic [31:0]     cpu_baddr, cpu_dac_reg, cpu_dac_reg_d;
 logic            cpu_dc_inv, cpu_ic_inv;
 logic            cpu_dc_clean, cpu_ic_clean;
 logic            dc_inv_done, ic_inv_done, dc_clean_done, ic_clean_done;
@@ -221,17 +217,17 @@ logic            d_wb_stb;
 logic            d_wb_cyc;
 logic            d_wb_wen;
 logic [3:0]      d_wb_sel;
-logic [31:0]     d_wb_dat;
+logic [31:0]     d_wb_dat_ff;
 logic [31:0]     d_wb_adr;
 logic [2:0]      d_wb_cti;
 logic [1:0]      d_wb_bte;
 logic            d_wb_ack;
 logic            d_wb_err;
-logic [63:0]     dc_rreg_idx, dc_wreg_idx;
+logic [63:0]     dc_wreg_idx;
 logic [5:0]      dc_rreg_idx_bin;
-logic [63:0]     dc_lock;
+logic [5:0]      dc_lock_tag;
 logic dc_lock_any, dc_lock_owner;
-logic dc_lock_return, dc_ack_fast, dc_err_fast, data_fill_busy_nxt;
+logic dc_lock_return, dc_returning, dc_ack_fast, dc_err_fast, data_fill_busy_nxt;
 logic data_fill_keep_nxt, data_fill_kept;
 logic [5:0] dc_lock_owner_hold, dc_lock_owner_advance;
 logic dc_lock_owner_move;
@@ -273,14 +269,8 @@ arm925t_core #(
         .RAS_DEPTH(RAS_DEPTH),
         .RESET_VECTOR(RESET_VECTOR),
         .CPSR_INIT(CPSR_INIT),
-        .DATA_CACHE_SIZE(DATA_CACHE_SIZE),
-        .DATA_CACHE_LINE(DATA_CACHE_LINE),
-        .DATA_CACHE_WAYS(DATA_CACHE_WAYS),
-        .CODE_CACHE_SIZE(CODE_CACHE_SIZE),
-        .CODE_CACHE_LINE(CODE_CACHE_LINE),
         .CPSR_MODE(ARM925T_CPSR_MODE),
-        .CP15_ID(CP15_ID),
-        .CP15_CTYPE(CP15_CTYPE)
+        .CP15_ID(CP15_ID)
 ) u_core
 (
 // ARM925T: debug trace taps.
@@ -348,8 +338,7 @@ arm925t_core #(
 .i_fsr                  ({24'd0,dc_fsr}),
 .i_far                  (dc_far),
 
-.o_mem_translate        (cpu_mem_translate),
-.o_mem_cpsr             (cpu_mem_cpsr),
+.o_mem_user             (cpu_mem_user),
 .o_data_wb_align_fault  (cpu_align_fault),
 .o_data_wb_va           (cpu_daddr_va),
 .o_data_wb_ldfmt        (cpu_dldfmt),
@@ -362,6 +351,7 @@ arm925t_core #(
 .i_dcache_line_done     (dc_line_done),
 .i_dcache_writeback_busy (dc_writeback_busy),
 .o_dac                  (cpu_dac_reg),
+.o_dac_d                (cpu_dac_reg_d),
 .o_baddr                (cpu_baddr),
 .o_mmu_en               (cpu_mmu_en),
 .o_mmu_en_d             (cpu_mmu_en_d),
@@ -384,14 +374,14 @@ arm925t_core #(
 // PC addr nxt. Drives read address of code tag RAM.
 .o_instr_wb_adr_check   (cpu_iaddr_check),
 .o_cpsr                 (cpu_cpsr[ARM925T_CPSR_MODE:0]),
-.o_dc_reg_idx           (dc_rreg_idx),
 .o_dc_reg_idx_bin       (dc_rreg_idx_bin),
 
 .i_dc_reg_idx           (dc_wreg_idx),
-.i_dc_lock              (dc_lock),
+.i_dc_lock_tag          (dc_lock_tag),
 .i_dc_lock_any          (dc_lock_any),
 .i_dc_lock_owner        (dc_lock_owner),
 .i_dc_lock_return       (dc_lock_return),
+.i_dc_returning         (dc_returning),
 .i_data_ack_fast        (dc_ack_fast),
 .i_data_err_fast        (dc_err_fast),
 .i_data_fill_busy_nxt   (data_fill_busy_nxt),
@@ -415,7 +405,10 @@ arm925t_core #(
 
 
 
-        arm925t_wb_merger u_wb_merger (
+        arm925t_wb_merger #(
+                .CODE_CACHE_LINE(CODE_CACHE_LINE),
+                .DATA_CACHE_LINE(DATA_CACHE_LINE)
+        ) u_wb_merger (
 
         .i_clk(i_clk),
         .i_reset(s_reset),
@@ -437,7 +430,7 @@ arm925t_core #(
         .i_d_wb_cyc(d_wb_cyc ),
         .i_d_wb_wen(d_wb_wen ),
         .i_d_wb_sel(d_wb_sel ),
-        .i_d_wb_dat(d_wb_dat ),
+        .i_d_wb_dat_ff(d_wb_dat_ff),
         .i_d_wb_adr(d_wb_adr ),
         .i_d_wb_cti(d_wb_cti ),
         .i_d_wb_bte(d_wb_bte ),
@@ -466,7 +459,6 @@ arm925t_core #(
 
 
 arm925t_dcache #(
-        .CACHE_SIZE(DATA_CACHE_SIZE),
         .SPAGE_TLB_ENTRIES(DATA_SPAGE_TLB_ENTRIES),
         .SPAGE_TLB_WAYS(DATA_SPAGE_TLB_WAYS),
         .LPAGE_TLB_ENTRIES(DATA_LPAGE_TLB_ENTRIES),
@@ -490,6 +482,7 @@ u_data_cache (
 .i_rd_check             (cpu_dre_check),
 .i_rd                   (!cpu_dc_we && cpu_dc_stb),
 .i_wr                   ( cpu_dc_we && cpu_dc_stb),
+.i_store                (cpu_dc_we),
 .i_ben                  (cpu_dc_sel),
 .i_dat                  (cpu_dc_dat),
 .i_align_fault          (cpu_align_fault),
@@ -502,7 +495,6 @@ u_data_cache (
 .i_line_addr            (cpu_dline_addr),
 .i_line_way             (cpu_dline_way),
 .o_line_done            (dc_line_done),
-.i_reg_idx              (dc_rreg_idx),
 .i_reg_idx_bin          (dc_rreg_idx_bin),
 
 .o_short_data(dc_short_data),.o_short_hit(dc_short_hit),.o_short_trust(dc_short_trust),
@@ -510,13 +502,14 @@ u_data_cache (
 .o_ack                  (data_ack),
 .o_writeback_busy       (dc_writeback_busy),
 .o_err                  (data_err),
-.o_lock                 (dc_lock),
+.o_lock_tag             (dc_lock_tag),
 .i_lock_owner_hold(dc_lock_owner_hold),
 .i_lock_owner_advance(dc_lock_owner_advance),
 .i_lock_owner_move(dc_lock_owner_move),
 .o_lock_any             (dc_lock_any),
 .o_lock_owner           (dc_lock_owner),
 .o_lock_return          (dc_lock_return),
+.o_returning            (dc_returning),
 .o_ack_fast             (dc_ack_fast),
 .o_err_fast             (dc_err_fast),
 .o_fill_busy_nxt        (data_fill_busy_nxt),
@@ -535,41 +528,40 @@ u_data_cache (
 .i_cache_en             (cpu_dc_en),
 .i_cache_inv_req        (cpu_dc_inv),
 .i_cache_clean_req      (cpu_dc_clean),
-.i_cpsr                 (cpu_mem_translate ? USR : cpu_mem_cpsr),
+.i_user                 (cpu_mem_user),
 .i_sr                   (cpu_sr),
 .i_baddr                (cpu_baddr),
-.i_dac_reg              (cpu_dac_reg),
+.i_dac_reg              (cpu_dac_reg_d),
 .i_tlb_inv              (cpu_dtlb_inv),
 
 .o_err2                 (dcache_err2),
 
 /* verilator lint_off PINCONNECTEMPTY */
-.o_wb_stb               (),
-.o_wb_cyc               (),
-.o_wb_wen               (),
-.o_wb_sel               (),
-.o_wb_dat               (),
-.o_wb_adr               (),
-.o_wb_cti               (),
-.o_wb_bte               (),
+.o_wb_stb               (d_wb_stb),
+.o_wb_cyc               (d_wb_cyc),
+.o_wb_wen               (d_wb_wen),
+.o_wb_sel               (d_wb_sel),
+.o_wb_dat               (d_wb_dat_ff),
+.o_wb_adr               (d_wb_adr),
+.o_wb_cti               (d_wb_cti),
+.o_wb_bte               (d_wb_bte),
 /* verilator lint_on PINCONNECTEMPTY */
 
 .i_wb_dat               (wb_dat),
 .i_wb_ack               (d_wb_ack),
 .i_wb_err               (d_wb_err),
 
-.o_wb_stb_nxt           (d_wb_stb),
-.o_wb_cyc_nxt           (d_wb_cyc),
-.o_wb_wen_nxt           (d_wb_wen),
-.o_wb_sel_nxt           (d_wb_sel),
-.o_wb_dat_nxt           (d_wb_dat),
-.o_wb_adr_nxt           (d_wb_adr),
-.o_wb_bte_nxt           (d_wb_bte),
-.o_wb_cti_nxt           (d_wb_cti)
+.o_wb_stb_nxt           (),
+.o_wb_cyc_nxt           (),
+.o_wb_wen_nxt           (),
+.o_wb_sel_nxt           (),
+.o_wb_dat_nxt           (),
+.o_wb_adr_nxt           (),
+.o_wb_bte_nxt           (),
+.o_wb_cti_nxt           ()
 );
 
 arm925t_icache #(
-.CACHE_SIZE(CODE_CACHE_SIZE),
 .SPAGE_TLB_ENTRIES(CODE_SPAGE_TLB_ENTRIES),
 .SPAGE_TLB_WAYS(CODE_SPAGE_TLB_WAYS),
 .LPAGE_TLB_ENTRIES(CODE_LPAGE_TLB_ENTRIES),
@@ -628,29 +620,29 @@ u_code_cache (
 .o_fill_fault      (icache_fill_fault),
 
 /* verilator lint_off PINCONNECTEMPTY */
-.o_wb_stb       (),
-.o_wb_cyc       (),
-.o_wb_wen       (),
-.o_wb_sel       (),
-.o_wb_dat       (),
-.o_wb_adr       (),
-.o_wb_cti       (),
+.o_wb_stb       (c_wb_stb),
+.o_wb_cyc       (c_wb_cyc),
+.o_wb_wen       (c_wb_wen),
+.o_wb_sel       (c_wb_sel),
+.o_wb_dat       (c_wb_dat),
+.o_wb_adr       (c_wb_adr),
+.o_wb_cti       (c_wb_cti),
 /* verilator lint_on PINCONNECTEMPTY */
 
 .i_wb_dat       (wb_dat),
 .i_wb_ack       (c_wb_ack),
-.o_wb_bte       (),
-.o_wb_bte_nxt   (c_wb_bte),
+.o_wb_bte       (c_wb_bte),
+.o_wb_bte_nxt   (),
 .i_wb_err       (c_wb_err),
 .i_wb_no_late_error(c_wb_no_late_error),
 
-.o_wb_stb_nxt   (c_wb_stb),
-.o_wb_cyc_nxt   (c_wb_cyc),
-.o_wb_wen_nxt   (c_wb_wen),
-.o_wb_sel_nxt   (c_wb_sel),
-.o_wb_dat_nxt   (c_wb_dat),
-.o_wb_adr_nxt   (c_wb_adr),
-.o_wb_cti_nxt   (c_wb_cti)
+.o_wb_stb_nxt   (),
+.o_wb_cyc_nxt   (),
+.o_wb_wen_nxt   (),
+.o_wb_sel_nxt   (),
+.o_wb_dat_nxt   (),
+.o_wb_adr_nxt   (),
+.o_wb_cti_nxt   ()
 );
 
 assign o_wb_cyc = wb_cyc;

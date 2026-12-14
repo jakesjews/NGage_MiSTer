@@ -1,6 +1,6 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
-@ Store acceptance and deferred dirty eviction. A/B/C share a set at every
-@ supported cache size; B is LRU and dirty. D is a second miss elsewhere.
+@ Store acceptance and deferred dirty eviction. A/B/C share a set.
+@ B is LRU and dirty. D is a second miss elsewhere.
 @ Values are exact; the overlap assertion only requires eight retirements
 @ while the accepted store is still in the background transaction.
 @@ qemu: no

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the original checked SPMark04, GLES, game and JPEG kernels on ARM925T."""
+"""Check ARM925T payload correctness. Measure performance with QDBench on hardware."""
 import argparse
 from collections import Counter
 import hashlib
@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-import statistics
 import struct
 import subprocess
 import sys
@@ -221,9 +220,7 @@ def observation(log, case, oracle):
     traffic, drain = records(log, 'TRAFFIC'), records(log, 'DRAIN')
     if [row['index'] for row in traffic] != list(range(count)):
         raise ValueError('Missing traffic counters')
-    median = statistics.median(window['cycles'] for window in windows[case['warmups']:])
-    return dict(windows=windows, total=total, payload_windows=payload, traffic=traffic, drain=drain,
-                body_cycles_median=median, cycles_per_operation=median / case['operations'])
+    return dict(windows=windows, total=total, payload_windows=payload, traffic=traffic, drain=drain)
 
 
 def main():
@@ -236,7 +233,6 @@ def main():
     parser.add_argument('--case', choices=(*SPMARK, *GAMES, JPEG), action='append')
     parser.add_argument('--profile', metavar='I:D', action='append', help='extra waits (defaults to 0:0 and 2:9)')
     parser.add_argument('--jobs', type=int, choices=range(1, 4), default=2)
-    parser.add_argument('--baseline', type=Path, help='compare against a matching result.json from this runner')
     args = parser.parse_args()
     if args.list:
         print('\n'.join((*SPMARK, *GAMES, JPEG)))
@@ -287,7 +283,7 @@ def main():
                               '--top-module', 'bench', '--Mdir', obj] +
                     [container_path(out / 'source' / name) for name in inputs], out / 'build.log')
         result['manifest'] = dict(
-            format='arm925t-payload-synthetic-v2', commit=subprocess.check_output(
+            format='arm925t-payload-check-v3', commit=subprocess.check_output(
                 ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(), source_sha256=inputs,
             driver_sha256={path.name: sha(path.read_bytes()) for path in sorted(HERE.glob('*.py'))},
             rom_sha256=sha(rom), image_id=image_id,
@@ -328,9 +324,7 @@ def main():
                 result['qualification'].append(dict(case=name, profile=profile,
                                                     identical_runs=2, wrong_output_rejected=True))
                 save(out / 'result.json', result)
-                print(f'{name:24} {profile:7} {first["body_cycles_median"]:>9} cycles', flush=True)
-        if args.baseline:
-            compare(result, args.baseline)
+                print(f'PASS {name:24} I:D waits {profile}', flush=True)
         shutil.rmtree(out / 'obj')
         result['status'] = 'PASS'
         save(out / 'result.json', result)
@@ -339,31 +333,6 @@ def main():
         result.update(status='FAIL', error=str(exc))
         save(out / 'result.json', result)
         raise
-
-
-def compare(result, baseline):
-    old = json.loads(baseline.read_text())
-    if old['status'] != 'PASS':
-        raise ValueError('Baseline is not a completed passing run')
-    for key in ('format', 'driver_sha256', 'image_id', 'rom_sha256', 'programs', 'oracles'):
-        # Some oracle maps use integer keys before serialization.
-        current = json.loads(json.dumps(result['manifest'][key]))
-        if old['manifest'][key] != current:
-            raise ValueError(f'Baseline differs in {key}')
-    bench_path = str((HERE / 'tb.v').relative_to(ROOT))
-    if old['manifest']['source_sha256'][bench_path] != result['manifest']['source_sha256'][bench_path]:
-        raise ValueError('Baseline testbench differs')
-    def key(row):
-        return row['case'], row['profile']
-    base = {key(row): row['body_cycles_median'] for row in old['rows']}
-    if base.keys() != {key(row) for row in result['rows']}:
-        raise ValueError('Baseline workload or wait profile selection differs')
-    for row in result['rows']:
-        cycles = base[key(row)]
-        row['baseline_cycles'] = cycles
-        row['throughput_ratio'] = cycles / row['body_cycles_median']
-        print(f'{key(row)} {cycles} -> {row["body_cycles_median"]} cycles '
-              f'({100 * (row["throughput_ratio"] - 1):+.2f}% throughput)')
 
 
 if __name__ == '__main__':

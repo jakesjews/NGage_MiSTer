@@ -2,10 +2,9 @@
 @ Cached synonyms: one physical line written through one virtual address
 @ and read through another, the IPC shape of the moving memory model (the
 @ kernel writes a client's buffer through its home address, the client
-@ reads it at its run address). The 16 KB two-way D-cache indexes with
-@ VA[12:4], one bit above the 4 KB page, so two VAs of one page that
-@ differ in bit 12 use different sets (colours); at 8 KB every synonym of
-@ a line shares its set. The cache is VIVT: nothing keeps two cached
+@ reads it at its run address). The 32 KiB two-way D-cache uses
+@ VA[13:4] as its index. Flipping bit 12 of a 4 KiB page changes its
+@ set (colour). The cache is VIVT: nothing keeps two cached
 @ copies coherent, so only some outcomes are architectural. Those are
 @ checked here; every other outcome is recorded.
 @
@@ -14,7 +13,7 @@
 @   T 0x01200000 section WT            C 0x02100000 small pages WB
 @   B 0x02000000 small pages WB, page n -> PA page n^1 (VA[12] flipped)
 @ Pairs (writer -> reader): A->D, A->C (same colour), A->B, B->A, C->B
-@ (other colour at 16 KB), T->B (write-through, other colour).
+@ (other colour), T->B (write-through, other colour).
 @ Per case, after a clean+invalidate of the whole cache and OLD in memory:
 @   pre:    the reader's line loaded first (a stale clean copy) and/or the
 @           writer's line loaded first (the store hits)

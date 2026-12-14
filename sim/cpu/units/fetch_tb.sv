@@ -83,6 +83,22 @@ module fetch_tb;
         check(!o_valid,"pending queue head is not executable");repeat(4)tick();check(!o_valid,"pending head holds younger words");
         i_fill_done=1;i_fill_fault=1;tick();i_fill_done=0;i_fill_fault=0;
         check(o_valid && o_pc==0 && o_fault,"late fill fault belongs to queued instruction");
+        // 0x20120 and 0x100 have the same slot and short tag. A CALL
+        // to Thumb can steer a probe but must leave no trace on a miss.
+        reset_front();train(32'h20120,32'h8661,0,1);
+        redirect(32'h100);#1;
+        check(o_address_nxt==32'h8660,"short tag steers RAM only");
+        i_ready=0;tick();
+        check(o_address==32'h100 && o_request,"alias source still requested");
+        i_ack=0;repeat(3)tick();
+        check(o_address==32'h100 && o_request && o_stall,"alias held under stall");
+        i_ack=1;tick();
+        check(!o_request && o_valid && o_pc==32'h100 && !o_predicted && !o_pred_hit,"alias issues no request");
+        check(o_address_check==32'h104,"fallthrough retried in ARM state");
+        i_ready=1;expect_linear(32'h100,12);
+        check(o_ras_count==0,"alias never pushes the return stack");
+        redirect(32'h100);tick();i_retry=1;tick();i_retry=0;expect_linear(32'h100,12);
+        redirect(32'h100);redirect(32'h300);expect_linear(32'h300,12);
         // Trained branches target another registered F1 lookup every clock.
         reset_front();train(32'h100,32'h180);train(32'h180,32'h1c0);train(32'h1c0,32'h100);
         redirect(32'h100);received=0;last_cycle=0;limit=0;expected_pc=32'h100;
