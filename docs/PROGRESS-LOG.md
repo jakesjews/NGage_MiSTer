@@ -13212,3 +13212,110 @@ to 17,188 clocks). Repeating both simulations with 16 KiB of instruction
 cache and 8 KiB of data cache gave 1.91% (35,875 to 35,203 clocks).
 The smaller caches match the QD's capacities. The memory waits are
 still synthetic.
+
+## 2026-12-13 Timing at 104 MHz and speed on MiSTer
+
+[Quartus 17.0.2 Lite](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
+met timing on `96749cf` with seeds 6 and 50. The other eight placements
+missed setup. The mean worst setup slack across the same ten seeds went
+from −1.669 ns on the December 8 release to −0.288 ns. I used seed 6
+for all the board results below. Its RBF has SHA-256
+`9cee04f0107c37e4045fedfe10f6c5625722582a51c176c618bc5b227ad47a82`.
+
+| Seed 6, slack in ns | Setup | Hold | Recovery | Removal |
+|---|---:|---:|---:|---:|
+| Slow 100 °C | +0.034 | +0.180 | +3.953 | +0.926 |
+| Slow −40 °C | +0.037 | +0.066 | +4.098 | +0.870 |
+| Fast 100 °C | +2.927 | +0.129 | +5.137 | +0.441 |
+| Fast −40 °C | +3.582 | +0.100 | +5.386 | +0.376 |
+
+Worst pulse width slack was +0.961 ns. Total negative slack was zero.
+All clocks were constrained. The same 20 input and 87 output ports
+lacked constraints as on master. The three-cycle NOR paths use a shared
+clock enable. `make -C sim flash-slots` checks the spacing of the enable
+and the register holds, including reset.
+
+The five failing paths at 100 °C on `557df2d` seed 5 ended at I-cache
+tag write enables or load bypass selects. The cache now writes the way
+saved at the miss when a fill completes. The CPU checks for a pending
+abort in parallel with completion. A load can release a reader only
+when its result is available. On an earlier revision, a D-cache tag hit
+during translation let the instruction at `0x503fdd28` use stale r3 on
+QD boot. The delayed-hit test in `sim/cpu/tests/arm9_late_hit.S` covers it.
+
+### Applications and CPU loops
+
+I used RH-29 4.10 on MiSTer with two 32 KiB caches and Flash Fast.
+I ran all nine SPMark04 tests in one pass on a fresh C: drive.
+The [phone figures](#2026-12-08-the-branchs-speed-beside-masters-on-the-board-and-in-simulation)
+are measurements on a physical QD.
+
+| SPMark04 | QD | Seed 6 | Throughput vs QD |
+|---|---:|---:|---:|
+| 3D Game, fps | 8.05 | 9.75 | +21.12% |
+| 3D FillRate, Mtexels/s | 1.73 | 1.80 | +4.05% |
+| 3D PolyCount, Ktriangles/s | 27.52 | 39.04 | +41.86% |
+| 2D Image, fps | 37.33 | 38.22 | +2.38% |
+| Image Scaling, bitmaps/s | 1.58 | 1.97 | +24.68% |
+| JPEG Encoding, Kpixels/s | 156.78 | 175.70 | +12.07% |
+| Contacts, contacts/s | 2.37 | 2.89 | +21.94% |
+| Calendar, events/s | 2.33 | 6.63 | +184.55% |
+| Disk Access, files/s | 2.64 | 19.69 | +645.83% |
+
+QDProbe v2 finished 383 tests with the same app as the [December 12 run](#mister-and-n-gage-qd).
+[Seed 6](../tools/phoneprobe/results/core-timing-96749cf-seed6-20261213.txt) matched or beat the
+[phone](../tools/phoneprobe/results/phone-rh29-4.10-20261130-v2.txt) in 320 of 324
+common measurements, including 54 of 55 CPU loops. I compared time per
+unit using the faster reading for each test and parameter pair. Speed
+relative to the QD is the phone's time divided by the core's, minus one.
+The `User::TickCount()` loop (`cpu.exec_call`) ran 9.36% slower than the QD
+(the release was 18.70% slower). The three instruction fetch tests
+`i.size`, `i.stride` and `j.stride` at `16 8192` were
+2.74–2.78% slower.
+
+I used the same Symbian QDBench app and card on the
+[release](../tools/phonebench/results/core-NGage_20261208-32k-20261213.txt) and
+[seed 6](../tools/phonebench/results/core-timing-96749cf-seed6-20261213.txt).
+All 15 workloads returned the expected output twice. For each workload
+I took the fastest time per call and subtracted the fastest empty call,
+as in `tools/phonebench/report.py`. The median change in calls per
+second was −3.11%.
+The eight game loops from Super Monkey Ball, Sega Rally and Asphalt
+had a median change of −6.94%. The largest drop was `sega-fill`
+at −16.69%. There is no QDBench measurement from the phone.
+
+### Games and saves
+
+I replayed a minute of the same inputs per game on the December 8
+release and seed 6. I sampled three two-line bands of the display
+every 4 ms. The rate counts changes in the busiest band each second.
+Gaps of at least 100 ms are counted in the busiest band over the
+minute. Partial redraws count, so internal frame rates can differ.
+I ran Asphalt twice on the release.
+
+| Game | Dec 8 changes/s | Seed 6 changes/s | Dec 8 gaps | Seed 6 gaps |
+|---|---:|---:|---:|---:|
+| Tony Hawk’s Pro Skater | 20.40 | 20.47 | 8 | 8 |
+| Sonic N | 19.77 | 19.38 | 26 | 32 |
+| Asphalt Urban GT | 16.45, 16.58 | 16.75 | 32, 15 | 17 |
+| Sega Rally | 13.45 | 13.48 | 173 | 163 |
+
+Tony Hawk reached Free Skate in the Warehouse on both builds. Sonic N
+showed slightly fewer updates on seed 6. Its timer advanced 59.98 s
+against 60.02 s on the release. In the Miami race in Asphalt, the
+corresponding figures were 59.95 s against 59.90 and 59.95 s.
+
+Sega Rally’s Oval time trial used the Peugeot 206 with automatic
+transmission. The race clock advanced 76.70 s on both builds. The
+car spent much of the run near the edge of the course. The drop in
+`sega-fill` throughput did not show up in that scene. These replays
+compare the two MiSTer builds. I have no matching phone replays.
+
+I also booted the original N-Gage firmware, opened the phone's menu
+and returned to the home screen. I tested C: and PMM on both models
+with two cold boots apiece. On each boot a test program wrote 129 C:
+sectors including the last one and all 128 PMM sectors with the OSD
+closed. All eight files matched byte for byte. The shared save
+controller keeps changes that arrive on the last clock of write-back
+and acknowledges a manual save after it finishes.
+The automatic save intervals and OSD are unchanged.

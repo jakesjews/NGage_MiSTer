@@ -853,12 +853,15 @@ after the renaming of 2026-11-18, which changed no logic:
 
 ## FPGA resources and timing
 
-Whole-core compiles of `NGage.qsf` in Quartus 17.0.2 Lite on the build
-server (`./build.sh remote compile`; `tools/seed_sweep.sh` for several
-fitter seeds at once). A given source, seed and build date fit the same
-every time; the date is the core's version string, and another day's
-build of the same source and seed can fit differently (0.2 ns in the one
-case measured, 2026-11-20).
+[Quartus 17.0.2 Lite on GitHub](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
+met 104 MHz on `96749cf` with seed 6. The slow 100 °C and −40 °C
+corners have +0.034 ns and +0.037 ns setup slack. Worst hold across
+all corners is +0.066 ns. The fit uses 32,953 ALMs, 41,485 registers
+and 426 of 553 M10Ks. A new build should use the same version string
+as the tested core. Changing it can change placement and timing.
+See [Building](BUILDING.md#the-core).
+
+### Earlier fits
 
 - The release, NGage_20261208.rbf (seed 50 of the ten of pull request
   18, GitHub's build of 2026-12-08: one cache size, the date converter
@@ -900,16 +903,10 @@ case measured, 2026-11-20).
   paths join the worst: the D-cache's valid flags (a flag for four sets,
   read through a 256:1 multiplexer from the W address) and its data RAM's
   byte enables.
-- So the timing report does not show 104 MHz; the core runs on the board
-  regardless. The failing paths are in the CPU (the D-cache's answer and
-  the TLB result into the pipeline's hot readers) and, counted by
-  endpoints, in the memory side (the CPU's bus address into the memory
-  bus's registers, the peripheral bus into the DMA's). What was tried,
-  and why only a deeper pipeline is left for the core itself, is in
-  docs/PROGRESS-LOG.md (the entries of 2026-11-09, 2026-11-16 and
-  2026-12-02).
-- Changing any name or any logic in the CPU re-rolls the fit: the worst
-  slack then has to be found again over several seeds.
+- Those earlier fits missed 104 MHz. The D-cache result, translation,
+  CPU bus address and peripheral writes to DMA accounted for many of
+  the failing paths. The progress log records the experiments on
+  2026-11-09, 2026-11-16 and 2026-12-02.
 
 ## Plan for the timing-fidelity pass
 
@@ -940,8 +937,6 @@ The goal is ARM9TDMI cycle counts at 104 MHz, without changing behaviour.
 
 ## Remaining gaps
 
-- The timing report misses 104 MHz by about 1.4 ns on the best seed (see
-  FPGA resources and timing).
 - No cache or TLB lockdown; cache disable discards the D-cache contents;
   external aborts on line fills are lost. The section, large-page and
   tiny-page TLBs are direct-mapped; the instruction side walks twice a

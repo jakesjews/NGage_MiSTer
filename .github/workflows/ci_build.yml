@@ -130,10 +130,10 @@ jobs:
             2>&1 | tee quartus_build.log
           exit "${PIPESTATUS[0]}"
 
-      # A negative hold, recovery or removal slack, or clk_sys carrying the
-      # gated video clock's uncertainty, fails the job here. A negative setup
-      # slack does not (NGAGE_SETUP_FLOOR, tools/report_timing.tcl): the core
-      # does not meet 104 MHz yet, so the next step reports it as a warning.
+      # Keep the setup results for every seed, including placements
+      # that miss timing. Negative hold, recovery or removal slack
+      # and the gated video clock's uncertainty on clk_sys still fail
+      # the job. The artifact label uses the actual setup slack.
       - name: Export and check timing
         id: timing
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}

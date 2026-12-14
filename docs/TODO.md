@@ -49,21 +49,8 @@ needs looking at again under the original NOS before it is worked on.
   21.3, rmw 32.1 -> 25.5; row and two (another row every load) unchanged.
   With it: the board's reset button during an SDRAM read no longer leaves
   the core unable to read the SDRAM.
-- [ ] **Timing**: the aims are hardware accuracy, the benchmarks (nothing
-  under the phone) and no negative slack (the user, 2026-11-16). What a
-  day of measuring says (log, 2026-11-16): the CPU core's own stages are
-  1.1 to 1.9 ns short at 104 MHz on this device, with everything else
-  given two clocks; what passes between the core and the caches 0.7 to
-  1.3 ns. Fitter effort is in (0.26 ns); router effort, a synthesis seed,
-  freeing block RAM, a placement region for the core (0.5 ns worse) and a
-  register on the D-cache's answer (0.15 ns at most) do nothing. An
-  eight-seed mean of one tree is good to 0.2 ns only: trees differ by
-  their synthesis result, so compare over several trees and count failing
-  endpoints too. Meeting the clock means a deeper pipeline in the core:
-  a project of its own, not started, waiting for the user's word. Its
-  budget: the 16 KB D-cache gives 3.6 % in the 3D tests and nothing in
-  2D Image (1.9 % over the phone). Its first step is measurement: which
-  stage splits the core needs.
+- [x] Seed 6 on `96749cf` meets [104 MHz timing](BUILDING.md#the-core)
+  at all four corners. The worst setup margin is 0.034 ns.
 - [ ] **Held back from the release, to come back with a sweep of their
   own** (2c7623a, ecd84e1): the flash store's registers (lookup, DDR3
   read channel, cached-copy update). They cost a clock on flash misses
@@ -83,32 +70,15 @@ needs looking at again under the original NOS before it is worked on.
   day, the worst slack is -1.94 ns on average against -2.51, with half
   the failing endpoints; the released seed has -1.38. On the Mac's
   Quartus the worst slack does not move.
-- [ ] **Timing leads from that pass's fits**, in their order: the CPU's
-  bus address into the memory bus's first clock (the read-ahead line's
-  compare and enables, the SDRAM write data); the peripheral bus's
-  payload into the DMA's registers, which are written no earlier than an
-  access's second clock (a two-clock constraint, with a proof); the NEM-4
-  profile flag, a register that changes only when a firmware loads and
-  starts 150 failing endpoints a fit, a quarter of them the copies of the
-  CPU's reset register (copies for its consumer groups, as the MMU enable
-  got); the return stack's top register and the fetch queue's head
-  register; the dirty RAM's scan. And one path by itself: the date
-  converter's day number (`pmm_date`, up to 22 logic levels in the one
-  clock of its start), which fails in every fit and is the worst path of
-  all in 11 of that tree's 80 slow-corner reports, the best seed's among
-  them. Compare trees on twenty seeds built the
-  same day, with a copy that differs by an unread register as the
-  control: four seeds of one netlist do not rank changes worth less than
-  0.4 ns.
-- [ ] **Benchmark runs**: all nine SPMark04 tests once from a fresh C: for
-  each candidate core (no second run of the 3D set, no file checks).
+- [ ] Before a release, check timing on the selected RBF and run
+  all nine SPMark04 tests from a fresh C: on the same build.
 
 ## Performance on hardware
 
-- [ ] Keep one 104 MHz build that meets timing at all corners and keeps
-  up with the phone in applications and games. Both caches are fixed at
-  32 KiB. Compare the same RBF against the phone using SPMark04 and
-  QDProbe. Check the ported QDBench workloads and gameplay on MiSTer.
+- [ ] Recheck application and game performance after CPU, memory or
+  clock changes. Compare the same RBF with the QD using SPMark04 and
+  QDProbe. Check QDBench and gameplay on MiSTer with both caches at
+  32 KiB. A faster average can hide individual slower workloads.
 - [x] **The phone's own figures** (2026-11-30): QDProbe ran on a real QD
   and on the released core. Table in docs/CPU.md (Differences from a real
   ARM925T), all of it in the log entry of that day; the entries below
@@ -263,7 +233,6 @@ Found by QDProbe on 2026-11-30. The aim is never below the phone.
 
 ## Standing
 
-- [ ] 104 MHz timing closure: see "Timing" under In progress.
 - [ ] The development board's wrong bits on file reads (2026-11-14/15):
   one bit of its own memory, physical `0x1908D7F4` bit 30, takes no
   writes (found 2026-11-16, memtester agrees); not the core. Linux is
