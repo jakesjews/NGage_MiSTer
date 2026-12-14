@@ -853,17 +853,20 @@ after the renaming of 2026-11-18, which changed no logic:
 
 ## FPGA resources and timing
 
-[Quartus 17.0.2 Lite on GitHub](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
-met 104 MHz on `96749cf` with seed 6. The slow 100 °C and −40 °C
-corners have +0.034 ns and +0.037 ns setup slack. Worst hold across
-all corners is +0.066 ns. The fit uses 32,953 ALMs, 41,485 registers
-and 426 of 553 M10Ks. A new build should use the same version string
-as the tested core. Changing it can change placement and timing.
-See [Building](BUILDING.md#the-core).
+[Quartus 17.0.2 Lite on GitHub](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
+met 104 MHz on `69654ae9` with seed 133. The December 14 release has
++0.008 ns setup slack at slow 100 °C and +0.058 ns at slow −40 °C.
+Worst hold across all corners is +0.065 ns. The fit uses 32,921 ALMs,
+41,471 registers and 426 of 553 M10Ks. Keep the tested menu version
+string when reproducing the fit. Changing it can change placement
+and timing. See [Building](BUILDING.md#the-core).
 
 ### Earlier fits
 
-- The release, NGage_20261208.rbf (seed 50 of the ten of pull request
+- Before the 4.03 card and date changes, [seed 6 on `96749cf`](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
+  had +0.034 ns worst setup, +0.066 ns worst hold, 32,953 ALMs,
+  41,485 registers and 426 M10Ks.
+- NGage_20261208.rbf (seed 50 of the ten of pull request
   18, GitHub's build of 2026-12-08: one cache size, the date converter
   over three clocks, the walk gate, a 32 KB flash read cache and the
   peripherals' held decodes; docs/PROGRESS-LOG.md): worst setup slack

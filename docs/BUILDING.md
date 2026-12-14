@@ -2,7 +2,7 @@
 
 The tests and the core build were checked from a fresh clone on
 2026-11-10 using macOS on Apple silicon and Quartus 17.0.2 Lite on
-Linux. The timing results below are from GitHub Actions on 2026-12-13.
+Linux. The timing results below are from GitHub Actions on 2026-12-14.
 Only the sections that say so need Nokia firmware. It is never in the
 repository.
 
@@ -49,18 +49,17 @@ The project is an ordinary MiSTer one. Open `NGage.qpf` in Quartus Prime
 `output_files/NGage.rbf`. The checked-in release and a fresh build can
 differ when the source has advanced since the release.
 
-- **The project seed is 6.** At 104 MHz, the
-  [seed 6 fit](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49172151286)
-  of `96749cf` has +0.034 ns worst setup and +0.066 ns worst hold.
-  Total negative slack is zero at all four corners. These figures
-  apply to this source and seed. Recheck timing after any design
-  change. The December 8 release used seed 50 and missed setup by
-  1.221 ns.
+- **The project seed is 133.** The [December 14 release](../releases/NGage_20261214.rbf)
+  is the [seed 133 build](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
+  of `69654ae9`. At 104 MHz its worst setup slack is +0.008 ns and its
+  worst hold slack is +0.065 ns. Total negative slack is zero at all
+  four corners. Recheck timing after any design change. The December 8
+  release used seed 50 and missed setup by 1.221 ns.
 - To reproduce the fit, keep the Quartus version, source, fitter seed
   and menu version string in `rtl/version.vh` the same. The string
   synthesizes into logic. Changing the date once moved the same
-  seed from −1.48 to −1.65 ns. The December 8 release and the seed 6
-  build both display `261202`. The framework still writes
+  seed from −1.48 to −1.65 ns. The December 8 and December 14
+  releases both display `261202`. The framework still writes
   `build_id.v` before each compile. Nothing reads it.
 - `./build.sh` is optional, for a build server: it copies the tree to a Linux
   machine over ssh, runs the same compile there in Docker (image
@@ -80,7 +79,9 @@ differ when the source has advanced since the release.
   uploads the RBF and available reports either way.
 - A pull request that changes the design, the timing scripts or the
   workflow is built by itself with ten seeds (5, 6, 7, 9, 13, 20, 30, 40,
-  50 and 80). `tools/ci_summary.py` lists the results and links to
+  50 and 80). This comparison excludes seed 133. Use a blank seed in
+  **Run workflow** to rebuild the release with the project default.
+  `tools/ci_summary.py` lists the results and links to
   each seed's reports and RBF on the run's summary page. It also posts
   the table as a comment on pull requests from the same repository.
   A newer push stops the builds of the push before it.
@@ -145,7 +146,7 @@ switching between QD and original firmware.
 
 ### Original N-Gage 4.03
 
-Use a build with the 4.03 memory card fix. The December 8 release can
+Use the December 14 release or newer. The December 8 release can
 report a good card as corrupt. Supply your own 4.03 `boot0.rom` (8 MiB
 CS0) and `boot1.rom` (16 MiB, CS1 followed by CS2). The web unpacker
 extracts QD 4.10 only. For a standalone installation put the two 4.03
@@ -160,6 +161,11 @@ To keep the QD as the default and launch 4.03 separately, follow these steps.
    and `boot2.vhd` to `pmm.vhd` for this launcher.
 4. Start **NGage 4.03** and complete setup. Use **Mount MMC card** to
    choose a game.
+
+If 4.03 reports “App. closed Main” on startup with a large card, remove
+`boot1.vhd` from the games folder and try a smaller card. The single-game,
+two-game and six-game cards worked in the release tests. One boot with
+a 48-game card failed. Keep the C: drive and settings files.
 
 ### Optional FixQD
 

@@ -1,12 +1,9 @@
 # To do
 
-The open work on the core, in the order it is meant to be taken. The
-target for speed (2026-11-15): the phone should play close to a real
-N-Gage QD's speed, never below it; what the core has above it may be
-given up, also to help timing. The phone's figures are in
-the progress log entry of 2026-11-15 (SPMark04: 3D Game 8.05 fps, 3D
-PolyCount 27.52 Ktriangles/s, 2D Image 37.33 fps, Disk Access 2.64 files/s
-and the rest).
+The core should play games at least as fast as a real N-Gage QD.
+Use the [freshly reset QD](PROGRESS-LOG.md#phone-comparison) for
+performance comparisons. Check actual gameplay alongside the benchmarks.
+The core can give up any extra speed to help timing.
 
 Difficulty: **low** a parameter or a small block; **medium** new RTL or
 stand-in code with some reverse engineering; **high** a large design;
@@ -49,8 +46,11 @@ needs looking at again under the original NOS before it is worked on.
   21.3, rmw 32.1 -> 25.5; row and two (another row every load) unchanged.
   With it: the board's reset button during an SDRAM read no longer leaves
   the core unable to read the SDRAM.
-- [x] Seed 6 on `96749cf` meets [104 MHz timing](BUILDING.md#the-core)
-  at all four corners. The worst setup margin is 0.034 ns.
+- [x] Seed 133 on `69654ae9` meets [104 MHz timing](BUILDING.md#the-core)
+  at all four corners. The worst setup margin is 0.008 ns.
+- [ ] Investigate “App. closed Main” on the original N-Gage 4.03 with
+  a 48-game card inserted at startup. Smaller cards worked. Check this
+  separately from the fixed MMC long response ordering problem.
 - [ ] **Held back from the release, to come back with a sweep of their
   own** (2c7623a, ecd84e1): the flash store's registers (lookup, DDR3
   read channel, cached-copy update). They cost a clock on flash misses
