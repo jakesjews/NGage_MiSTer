@@ -20,7 +20,7 @@ def main():
     parser.add_argument("pmm", type=Path, nargs="?", help="settings path when specifying C: explicitly")
     args = parser.parse_args()
     if args.pmm is None:
-        c, pm = args.path / "boot0.vhd", args.path / "boot2.vhd"
+        c, pm = args.path / "boot0.vhd", args.path / "boot1.vhd"
     else:
         c, pm = args.path, args.pmm
     targets = [(c, b"\xff" * (4 << 20)), (pm, mkpmm.image())]

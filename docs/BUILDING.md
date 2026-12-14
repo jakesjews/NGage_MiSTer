@@ -115,7 +115,7 @@ screenshot of it. Every build without the macro is the plain core.
   machine in `model/hw` (QEMU's build requirements and arm-none-eabi-gcc).
   `model/run.sh` runs the same flash images as the core, with the phone's
   C: and PMM in the core's own files (`NGAGE_C`, `NGAGE_PMM`: a `boot0.vhd`
-  and a `boot2.vhd`, so a phone's state can be taken from the MiSTer and
+  and a `boot1.vhd`, so a phone's state can be taken from the MiSTer and
   back). By default the model creates both files in `model/.out/` on first
   use and reuses them. Its header lists the logs and what else it takes
   (a card, a key script, the clock).
@@ -135,7 +135,7 @@ locally and refuses to overwrite either one. Neither the release nor the
 website ships a prebuilt drive.
 
 - `boot0.vhd` is 4 MiB of erased flash (all `FF`).
-- `boot2.vhd` is 64 KiB of settings (PMM). The first catalogue holds the
+- `boot1.vhd` is 64 KiB of settings (PMM). The first catalogue holds the
   two network defaults and a request to format C: (group 212, record 3,
   value 105). The firmware lays out the other sectors for its own model
   and changes 105 to 100. Subsequent starts reuse C:.
@@ -146,7 +146,7 @@ switching between QD and original firmware.
 
 ### Original N-Gage 4.03
 
-Use the December 14 release or newer. The December 8 release can
+Use a build with the image slots described below. The December 8 release can
 report a good card as corrupt. Supply your own 4.03 `boot0.rom` (8 MiB
 CS0) and `boot1.rom` (16 MiB, CS1 followed by CS2). The web unpacker
 extracts QD 4.10 only. For a standalone installation put the two 4.03
@@ -158,12 +158,12 @@ To keep the QD as the default and launch 4.03 separately, follow these steps.
    `_Console/` alongside the core.
 2. Put your 4.03 ROMs in a new `games/NGage/403/` folder.
 3. Extract a fresh pair into that folder. Rename `boot0.vhd` to `c.vhd`
-   and `boot2.vhd` to `pmm.vhd` for this launcher.
+   and `boot1.vhd` to `pmm.vhd` for this launcher.
 4. Start **NGage 4.03** and complete setup. Use **Mount MMC card** to
    choose a game.
 
-If 4.03 reports “App. closed Main” on startup with a large card, remove
-`boot1.vhd` from the games folder and try a smaller card. The single-game,
+If 4.03 reports “App. closed Main” on startup with a large card, unmount
+the card in the OSD and try a smaller card. The single-game,
 two-game and six-game cards worked in the release tests. One boot with
 a 48-game card failed. Keep the C: drive and settings files.
 
@@ -174,7 +174,7 @@ Both models start with stock firmware and an empty C:. On QD 4.10,
 card with many files. The [card maker](https://ngage-mister.vercel.app/cards#about-fixqd)
 can add `System/Recogs/FixQD.mdl` when building a card from game files.
 A single card dump keeps its original sectors. To load the recognizer,
-start the QD with the new card as `games/NGage/boot1.vhd`. It changes
+mount the new card and reload the QD core. It changes
 callbacks in memory until power off. Start with an unpatched card to
 disable it. Its offsets are QD-specific. Leave it off for 4.03.
 
@@ -183,12 +183,17 @@ disable it. Its offsets are QD-specific. Leave it off for 4.03.
 The core takes its files from `/media/fat/games/NGage/` as the
 [README](../README.md) describes. When the core starts, MiSTer sends
 `boot0.rom` and `boot1.rom` (the two flash images) and mounts `boot0.vhd`
-(C:), `boot1.vhd` (a card, if there is one) and `boot2.vhd` (PMM). The CPU
-starts once both images are in and their sizes agree.
+(C:) and `boot1.vhd` (PMM). The CPU starts once both ROMs are in and
+their sizes agree. See the [upgrade instructions](../README.md#setup)
+before using existing saves.
 
 - File indexes: 3 is CS0 and 4 is CS1 (**Load boot0.rom** and **Load
-  boot1.rom** on the OSD's Firmware page). Image slots: 0 is C:, 1 the card,
-  2 PMM.
+  boot1.rom** on the OSD's Firmware page). Image slots are 0 for C:,
+  1 for PMM and 4 for MMC. Main remembers the card path automatically
+  with `SC4`, outside the automatic boot image slots 0–3. Mounting a card
+  from an MGL also updates that path. Unmounting clears it.
+  For older custom launchers, change PMM from S2 to S1 and MMC from
+  S1 to S4. The F4 firmware upload is independent of S4.
 - C: is the upper half of CS1 and PMM the top 64 KiB of CS0. A mounted file
   takes the place of that part of the image and gets the firmware's writes;
   without one the phone runs on what the image holds and nothing is kept.
@@ -205,10 +210,10 @@ starts once both images are in and their sizes agree.
 <mistergamedescription>
     <rbf>_Console/NGage</rbf>
     <file delay="2" type="s" index="0" path="my-c-drive.vhd"/>
-    <file delay="1" type="s" index="2" path="my-pmm.vhd"/>
+    <file delay="1" type="s" index="1" path="my-pmm.vhd"/>
     <file delay="1" type="f" index="3" path="cs0.bin"/>
     <file delay="1" type="f" index="4" path="cs1.bin"/>
-    <file delay="1" type="s" index="1" path="sonicn.mmc"/>
+    <file delay="1" type="s" index="4" path="sonicn.mmc"/>
 </mistergamedescription>
 ```
 

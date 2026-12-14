@@ -27,7 +27,7 @@ normal IOCTL indexes. Verilator runs the donor CPU, flash descrambler,
 SDRAM controller, and peripherals. An integration RBF takes the same
 arrays through OSD file indexes 3 and 4. A separate C: VHD can be mounted
 on S0 after loading CS1. The direct flat-file bench uses the C: bytes in
-CS1. MMC stays on S1.
+CS1. MMC uses S4.
 
 The first native NOS clock routine writes `0x40` then `0x20` to control,
 tests status bit 25, then writes `0x10` to control and `0x8000` to command.
@@ -525,13 +525,13 @@ CS0 retains the ROM's own descramble header
 (`0xA000–0x2B3000` for 4.03). The CPU stays in reset while the ROM sizes
 disagree or a required upload is incomplete.
 
-The `.mgl` launchers ([launchers/](launchers)) use F3/F4 for the ROMs and S0/S2 for C: and PMM.
+The `.mgl` launchers ([launchers/](launchers)) use F3/F4 for the ROMs and S0/S1 for C: and PMM.
 MiSTer Main finds the shortcuts on the top OSD page before both ROMs load.
-The Firmware submenu remains available throughout the session. Both
+The Firmware submenu remains available throughout the session. All four
 launchers mount the saves before the ROMs. An attached PMM lives in a
 dedicated DDR window (`0x33200000`) that overlays the selected CS0 tail
-and survives a ROM reload. With S2 empty, the guest uses the PMM bytes
-embedded in CS0. S1 remains the MMC slot.
+and survives a ROM reload. With S1 empty, the guest uses the PMM bytes
+embedded in CS0. MiSTer remembers the MMC image on S4.
 
 ### Observed QD PMM layout
 
@@ -541,7 +541,7 @@ using its native NOR command sequence. The 370-million-clock snapshot
 contains 84 changed CS0 bytes, all in that top 64 KiB. Each sector starts
 with `F0 F0`; sectors at `0x00FF0000` and `0x00FFC000` have `PMMCAT` at
 offset `+6`. The initial raw CS0 image was erased throughout that range.
-Slot S2 restores a 64 KiB PMM into that window. It writes changed blocks
+Slot S1 restores a 64 KiB PMM into that window. It writes changed blocks
 back automatically via the same mechanism as C:, or in response to
 **Save C: and PMM now**. A firmware reload preserves a mounted PMM window.
 

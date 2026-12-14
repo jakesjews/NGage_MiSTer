@@ -10,8 +10,8 @@ alone. It is specific to the QD. Leave it off for the original N-Gage.
 
 In the card maker, check **Add FixQD** when building a new card. Or copy
 `System/Recogs/FixQD.mdl` from the optional download to the same path on
-the card. Start the QD with the card inserted. On MiSTer, put a copy of
-the card image at `games/NGage/boot1.vhd` before starting the core.
+the card. Start the QD with the card inserted. On MiSTer, mount the
+card and reload the core. MiSTer remembers the selected image.
 To play without the patch, boot with an unpatched card.
 
 The [original package](https://sourceforge.net/projects/almalert/files/fixqd/0.666/)

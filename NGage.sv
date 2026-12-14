@@ -69,13 +69,13 @@ localparam CONF_STR = {
 	"P1F3,ROM,Load boot0.rom;",
 	"P1F4,ROM,Load boot1.rom;",
 	"P1S0,VHD,Mount C: save;",
-	"P1S2,VHD,Mount PMM save;",
+	"P1S1,VHD,Mount PMM save;",
 	// Stock .mgl finds only entries on the main page during launch.
 	"H1F3,ROM,Load boot0.rom;",
 	"H1F4,ROM,Load boot1.rom;",
 	"H1S0,VHD,Mount C: save;",
-	"H1S2,VHD,Mount PMM save;",
-	"S1,MMCIMGBINVHD,Mount MMC card;",
+	"H1S1,VHD,Mount PMM save;",
+	"SC4,MMCIMGBINVHD,Mount MMC card;",
 	"-;",
 	"O[2:1],Rotate,Off,Clockwise,Anticlockwise;",
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
@@ -137,19 +137,29 @@ wire  [26:0] ioctl_addr;
 wire  [15:0] ioctl_dout;
 wire         ioctl_wait;
 
-wire   [2:0] img_mounted;
+wire   [4:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
-wire  [31:0] sd_lba[3];
-wire   [5:0] sd_blk_cnt[3];
-wire   [2:0] sd_rd, sd_wr, sd_ack;
+wire  [31:0] sd_lba[5];
+wire   [5:0] sd_blk_cnt[5];
+wire   [4:0] sd_rd, sd_wr, sd_ack;
 wire  [12:0] sd_buff_addr;
 wire  [15:0] sd_buff_dout;
-wire  [15:0] sd_buff_din[3];
+wire  [15:0] sd_buff_din[5];
 wire         sd_buff_wr;
 
-// C: and MMC retain slots 0 and 1. PMM uses slot 2.
-hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(3)) hps_io
+// Main mounts boot0.vhd through boot3.vhd after restoring remembered images.
+// Keep C: and PMM on 0 and 1, and the remembered MMC on 4, outside that range.
+for (genvar slot = 2; slot <= 3; slot++) begin : unused_drives
+	assign sd_rd[slot]       = 1'b0;
+	assign sd_wr[slot]       = 1'b0;
+	assign sd_lba[slot]      = 32'd0;
+	assign sd_blk_cnt[slot]  = 6'd0;
+	assign sd_buff_din[slot] = 16'd0;
+end
+wire unused_sd = &{1'b0, img_mounted[3:2], sd_ack[3:2]};
+
+hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(5)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -251,7 +261,7 @@ wire flat_download = ioctl_download && (ioctl_index[5:0] == 6'd3 || ioctl_index[
 // the whole memory side from hps_io in one clock.
 reg  reset_slow = 1'b1;
 always @(posedge clk_sys) reset_slow <= sys_reset | status[0] | buttons[1] | flat_download |
-	fs_loading | pm_loading | img_mounted[0] | img_mounted[2];
+	fs_loading | pm_loading | img_mounted[0] | img_mounted[1];
 wire reset = reset_slow;
 
 ///////////////////////   MEMORY   ///////////////////////////////
@@ -489,9 +499,9 @@ flash_save flash_save (
 
 flash_save #(.BASE_ADDR(29'h0664_0000), .BLOCK_BITS(7), .LEGACY_FULL_IMAGE(0)) pmm_save (
 	.clk(clk_sys), .reset(sys_reset),
-	.img_mounted(img_mounted[2]), .img_readonly(img_readonly), .img_size(img_size),
-	.sd_lba(sd_lba[2]), .sd_blk_cnt(sd_blk_cnt[2]), .sd_rd(sd_rd[2]), .sd_wr(sd_wr[2]), .sd_ack(sd_ack[2]),
-	.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din[2]), .sd_buff_wr(sd_buff_wr),
+	.img_mounted(img_mounted[1]), .img_readonly(img_readonly), .img_size(img_size),
+	.sd_lba(sd_lba[1]), .sd_blk_cnt(sd_blk_cnt[1]), .sd_rd(sd_rd[1]), .sd_wr(sd_wr[1]), .sd_ack(sd_ack[1]),
+	.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din[1]), .sd_buff_wr(sd_buff_wr),
 	.ld_we(pm_we), .ld_addr(pm_addr), .ld_din(pm_din), .ld_be(pm_be), .ld_busy(ld_busy || ld_own != LD_PMM),
 	.mark(pmm_mark), .mark_blk(pmm_mark_blk), .bk_req(pm_bk_req), .bk_blk(pm_blk), .bk_taken(save_taken && save_pmm),
 	.bk_valid(save_valid && save_owner_pmm), .bk_data(save_data),
@@ -919,18 +929,18 @@ mmc_card mmc_card
 	.present(),
 	.write_protected(),
 	.active(mmc_active),
-	.img_mounted(img_mounted[1]),
+	.img_mounted(img_mounted[4]),
 	.img_readonly(img_readonly),
 	.img_size(img_size),
-	.sd_lba(sd_lba[1]),
-	.sd_blk_cnt(sd_blk_cnt[1]),
-	.sd_rd(sd_rd[1]),
-	.sd_wr(sd_wr[1]),
-	.sd_ack(sd_ack[1]),
+	.sd_lba(sd_lba[4]),
+	.sd_blk_cnt(sd_blk_cnt[4]),
+	.sd_rd(sd_rd[4]),
+	.sd_wr(sd_wr[4]),
+	.sd_ack(sd_ack[4]),
 	.sd_buff_addr(sd_buff_addr),
 	.sd_buff_dout(sd_buff_dout),
-	.sd_buff_din(sd_buff_din[1]),
-	.sd_buff_wr(sd_buff_wr & sd_ack[1])      // shared slot buffer
+	.sd_buff_din(sd_buff_din[4]),
+	.sd_buff_wr(sd_buff_wr & sd_ack[4])      // shared slot buffer
 );
 
 assign LED_DISK = {1'b0, mmc_active | fs_active | pm_active};

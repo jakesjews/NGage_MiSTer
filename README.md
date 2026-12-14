@@ -15,20 +15,27 @@ The Nokia N-Gage QD as a MiSTer core.
 
 ## Setup
 
-1. Copy the `.rbf` from [releases/](releases/) to `/media/fat/_Console/`.
+These instructions are for builds with remembered MMC cards.
+The [December 14 RBF](releases/NGage_20261214.rbf) still uses
+`boot2.vhd` for PMM and the launchers from that release.
+
+1. Copy the new `.rbf` to `/media/fat/_Console/`.
 2. Drop the firmware zip on the [firmware unpacker](https://ngage-mister.vercel.app/).
    Save `boot0.rom` and `boot1.rom` in `/media/fat/games/NGage/`.
 3. **First install only** — click [Create C: and settings](https://ngage-mister.vercel.app/#drives).
-   Extract `boot0.vhd` and `boot2.vhd` from `NGage-drives.zip` into the same
+   Extract `boot0.vhd` and `boot1.vhd` from `NGage-drives.zip` into the same
    folder. Leave both files writable.
 4. Copy your `.mmc` images into that folder. Start **NGage** from the
    Console menu. Allow about two minutes for the phone to format C: on
    first boot. Press Enter at the time and date prompts.
 5. Open the OSD, choose **Mount MMC card** and pick a game.
 
-**Updating the core?** Replace only the `.rbf`. Keep both `.vhd` files.
-They hold your saves and settings. Replacing either with a fresh file
-can erase saves.
+**Upgrading from the December 14 build or earlier?** Before starting the
+new core, keep `boot0.vhd` and move any game card named `boot1.vhd` to a
+free name such as `Games.mmc`. Then rename your 64 KiB `boot2.vhd` to
+`boot1.vhd`. Keep the pair together. Fresh settings can erase an existing
+C: drive. If you use launchers, update the [MGL files](docs/launchers)
+and keep your existing `c.vhd` and `pmm.vhd`.
 
 ## Controls
 
@@ -67,9 +74,10 @@ cards from the command line
 - If you have the firmware as `RH2941.0C1` and one of its language packs
 (`RH2941.021`, or another for 4.10), drop those two on the unpacker instead
 of the firmware zip.
-- To have a card in the slot at every start, name a copy of its image
-`boot1.vhd`. The game is then in the phone's menu from the start.
-- **C: and PMM save automatically** to writable `boot0.vhd` and `boot2.vhd`
+- MiSTer remembers the last card you mount and inserts it at the next
+  start. To forget the card, open **Mount MMC card** and press Backspace
+  with the search field empty. The firmware launchers share this setting.
+- **C: and PMM save automatically** to writable `boot0.vhd` and `boot1.vhd`
   files, even with the OSD closed. The core starts saving after 100 ms
   without a change or after two seconds of continuous writes. If you're
   switching off right after a save, choose **Save C: and PMM now** in the
@@ -78,7 +86,7 @@ of the firmware zip.
   you enter at the first start lasts until the next one.
 - **Optional for the QD** — if games pause on a card with many files,
   [Add FixQD](https://ngage-mister.vercel.app/cards#about-fixqd) in the
-  card maker and start with that card as `boot1.vhd`. [FixQD by zg](web/fixqd/)
+  card maker, mount the card and reload the core. [FixQD by zg](web/fixqd/)
   stops the background game scan until power off. The option is off by
   default. Start with an unpatched card to play without it.
 - The original N-Gage (4.03) uses the same blank files. Each firmware needs
