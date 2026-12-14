@@ -49,12 +49,14 @@ The project is an ordinary MiSTer one. Open `NGage.qpf` in Quartus Prime
 `output_files/NGage.rbf`. The checked-in release and a fresh build can
 differ when the source has advanced since the release.
 
-- **The project seed is 133.** The [December 14 release](../releases/NGage_20261214.rbf)
-  is the [seed 133 build](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
-  of `69654ae9`. At 104 MHz its worst setup slack is +0.008 ns and its
-  worst hold slack is +0.065 ns. Total negative slack is zero at all
-  four corners. Recheck timing after any design change. The December 8
-  release used seed 50 and missed setup by 1.221 ns.
+- **The default fitter seed on master is 146.** The [seed 146 build](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49287551230/job/151646218305)
+  of `c014bbad` met 104 MHz at all four corners with zero failing setup
+  endpoints. Worst setup slack was +0.018 ns and worst hold slack was
+  +0.029 ns. Recheck timing after any design change.
+- The [December 14 release](../releases/NGage_20261214.rbf) predates the
+  remembered MMC card. It used [seed 133](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49224044635/job/151432127116)
+  on `69654ae9` with +0.008 ns setup and +0.065 ns hold at 104 MHz.
+  The December 8 release used seed 50 and missed setup by 1.221 ns.
 - To reproduce the fit, keep the Quartus version, source, fitter seed
   and menu version string in `rtl/version.vh` the same. The string
   synthesizes into logic. Changing the date once moved the same
@@ -79,8 +81,8 @@ differ when the source has advanced since the release.
   uploads the RBF and available reports either way.
 - A pull request that changes the design, the timing scripts or the
   workflow is built by itself with ten seeds (5, 6, 7, 9, 13, 20, 30, 40,
-  50 and 80). This comparison excludes seed 133. Use a blank seed in
-  **Run workflow** to rebuild the release with the project default.
+  50 and 80). This comparison excludes seed 146. Leave the seed blank
+  in **Run workflow** to build master with the project default.
   `tools/ci_summary.py` lists the results and links to
   each seed's reports and RBF on the run's summary page. It also posts
   the table as a comment on pull requests from the same repository.

@@ -13,6 +13,13 @@ The Nokia N-Gage QD as a MiSTer core.
   - `N-GageQD RH-29.zip` (811,528,203 bytes) SHA-256: `8cbfc6e54b9e59b4c8cb72712297629359db443af78505d9f7188eda8f38732b`
 - Game cards as `.mmc` images (see [Game cards](#game-cards)).
 
+## Building master
+
+Use **fitter seed 146** (the default in `NGage.qsf`) with Quartus Prime
+17.0.2. The [seed 146 build](https://github.com/jakesjews/NGage_MiSTer/actions/runs/49287551230/job/151646218305)
+met 104 MHz at all four timing corners. See the [build instructions](docs/BUILDING.md#the-core)
+to reproduce the fit.
+
 ## Setup
 
 These instructions are for builds with remembered MMC cards.
