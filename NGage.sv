@@ -150,13 +150,16 @@ wire         sd_buff_wr;
 
 // Main mounts boot0.vhd through boot3.vhd after restoring remembered images.
 // Keep C: and PMM on 0 and 1, and the remembered MMC on 4, outside that range.
-for (genvar slot = 2; slot <= 3; slot++) begin : unused_drives
-	assign sd_rd[slot]       = 1'b0;
-	assign sd_wr[slot]       = 1'b0;
-	assign sd_lba[slot]      = 32'd0;
-	assign sd_blk_cnt[slot]  = 6'd0;
-	assign sd_buff_din[slot] = 16'd0;
-end
+genvar slot;
+generate
+	for (slot = 2; slot <= 3; slot++) begin : unused_drives
+		assign sd_rd[slot]       = 1'b0;
+		assign sd_wr[slot]       = 1'b0;
+		assign sd_lba[slot]      = 32'd0;
+		assign sd_blk_cnt[slot]  = 6'd0;
+		assign sd_buff_din[slot] = 16'd0;
+	end
+endgenerate
 wire unused_sd = &{1'b0, img_mounted[3:2], sd_ack[3:2]};
 
 hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(5)) hps_io
