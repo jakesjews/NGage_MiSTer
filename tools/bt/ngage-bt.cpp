@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // N-Gage QD CBUS over the MiSTer UART and trusted TCP connections.
-// One event loop owns every RootCanal controller. See docs/BLUETOOTH.md.
-#include "model/controller/ffi.h"
+// One event loop owns every controller. See docs/BLUETOOTH.md.
 #include "screen.h"
 
 #include <arpa/inet.h>
@@ -11,7 +10,6 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
-#include <sys/wait.h>
 #include <poll.h>
 #include <sys/file.h>
 #include <termios.h>
@@ -23,7 +21,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <fstream>
 #include <future>
 #include <list>
@@ -36,10 +33,11 @@
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+#include "bluez.h"
 using Bytes = std::span<const uint8_t>;
 using Packet = std::vector<uint8_t>;
 constexpr size_t MAX_PACKET = 520, MAX_CLIENTS = 8;
-constexpr uint8_t CMD = 1, ACL = 2, EVT = 4, BR_EDR = 1;
+constexpr uint8_t CMD = 1, ACL = 2, EVT = 4;
 constexpr uint8_t VERSION[] = {1, 0, 0, 1, 1, 0, 0, 0};
 constexpr uint8_t FEATURES[] = {0xff, 0xff, 0x0f, 0, 0, 0, 0, 0};
 constexpr uint8_t BUFFERS[] = {0x53, 1, 0x40, 8, 0, 8, 0};
@@ -77,12 +75,6 @@ static bool requested(int fd) {
     return ioctl(fd, TIOCMGET, &pins) == 0 && (pins & TIOCM_DSR);
 }
 
-static bool uart_service() {
-    for (int i = 1; i <= 6; ++i)
-        if (!access(("/tmp/uartmode" + std::to_string(i)).c_str(), F_OK)) return true;
-    return false;
-}
-
 struct Serial {
     int fd;
     termios saved{};
@@ -91,8 +83,8 @@ struct Serial {
         if (!strcmp(path, UART)) {
             if (!loaded())
                 throw std::runtime_error("Load the NGage core first");
-            if (uart_service())
-                throw std::runtime_error("Turn off MiSTer's other UART services first");
+            if (access("/tmp/uartmode7", F_OK))
+                throw std::runtime_error("Select NGage BT in the UART menu");
         }
         fd = check(open(path, O_RDWR | O_NOCTTY | O_NONBLOCK), path);
         check(flock(fd, LOCK_EX | LOCK_NB), "lock UART");
@@ -114,17 +106,14 @@ struct Serial {
 struct Phone {
     int fd;
     unsigned id;
-    std::list<Phone>& peers;
-    void* controller = nullptr;
+    btdev* controller = nullptr;
     Packet in, out;
-    std::deque<Packet> air;
-    bool failed = false, resetting = false;
+    bool failed = false;
 
-    Phone(int fd, unsigned id, std::list<Phone>& peers) : fd(fd), id(id), peers(peers) {}
+    Phone(int fd, unsigned id) : fd(fd), id(id) {}
     Phone(const Phone&) = delete;
     ~Phone() {
-        if (controller)
-            ffi_controller_delete(controller);
+        btdev_destroy(controller);
         // The local UART belongs to Serial.
         if (id != 1)
             close(fd);
@@ -162,7 +151,7 @@ struct Phone {
 
     static void hci(void* cookie, int kind, const uint8_t* p, size_t len) {
         auto& phone = *static_cast<Phone*>(cookie);
-        if (phone.resetting || (kind != ACL && kind != EVT))
+        if (kind != ACL && kind != EVT)
             return;
         Packet b{uint8_t(kind), 0};
         b.insert(b.end(), p, p + len);
@@ -174,45 +163,51 @@ struct Phone {
         phone.reply(b);
     }
 
-    static void radio(void* cookie, const uint8_t* p, size_t len, int phy, int) {
-        auto* sender = static_cast<Phone*>(cookie);
-        if (phy != BR_EDR)
-            return;
-        for (auto& other : sender->peers) {
-            if (&other == sender || !other.controller || other.failed)
-                continue;
-            // Don't reenter a controller from within a native callback.
-            if (other.air.size() >= 512)
-                other.fail("radio queue full");
-            else
-                other.air.emplace_back(p, p + len);
+    static void send_h4(const iovec* iov, int count, void* cookie) {
+        // BlueZ supplies an H4 type followed by header and payload fragments.
+        Packet payload;
+        for (int i = 1; i < count; ++i) {
+            if (!iov[i].iov_len) continue;
+            auto* p = static_cast<const uint8_t*>(iov[i].iov_base);
+            payload.insert(payload.end(), p, p + iov[i].iov_len);
         }
-    }
-
-    static void invalid(void* cookie, int, const char* message, const uint8_t*, size_t) {
-        static_cast<Phone*>(cookie)->fail(message);
+        hci(cookie, *static_cast<const uint8_t*>(iov[0].iov_base), payload.data(), payload.size());
     }
 
     void reset() {
-        air.clear();
-        if (controller)
-            ffi_controller_delete(controller);
-        const uint8_t address[] = {uint8_t(id), uint8_t(id >> 8), uint8_t(id >> 16), 0x57, 0x60, 0};
-        constexpr uint8_t config[] = {0x20, 0}; // Controller.strict = false
-        constexpr uint8_t reset_cmd[] = {3, 12, 0};
-        constexpr uint8_t phone_class[] = {0x24, 12, 3, 4, 2, 0x40};
-        controller = ffi_controller_new(address, hci, radio, invalid, nullptr, this, config, sizeof config);
-        if (!controller)
-            return fail("could not create controller");
-        resetting = true;
-        ffi_controller_receive_hci(controller, CMD, reset_cmd, sizeof reset_cmd);
-        ffi_controller_receive_hci(controller, CMD, phone_class, sizeof phone_class);
-        resetting = false;
+        btdev_destroy(controller);
+        controller = btdev_create(BTDEV_TYPE_BREDR20, id);
+        if (!controller) return fail("could not create controller");
+        const uint8_t addr[] = {uint8_t(id), uint8_t(id >> 8), uint8_t(id >> 16), 0x57, 0x60, 0};
+        btdev_set_bdaddr(controller, addr);
+        // Set the QD device class before exposing replies to the phone.
+        constexpr uint8_t phone_class[] = {CMD, 0x24, 12, 3, 4, 2, 0x40};
+        btdev_receive_h4(controller, phone_class, sizeof phone_class);
+        btdev_set_send_handler(controller, send_h4, this);
         reply({});
-        fprintf(stderr, "Player %u ready\n", id);
     }
 
-    // The length and prefix are checked before handing a packet to RootCanal.
+    void forward(Bytes b) {
+        if (b[0] == CMD) {
+            uint16_t op = b[2] | b[3] << 8;
+            int len = bluez_length(op);
+            if (len < 0)
+                return reply(Packet{EVT, 0, 14, 4, 1, b[2], b[3], 1});
+            if (b[4] != len) return fail("wrong command size");
+            // Match the controller responses in the QD Asphalt trace.
+            if (op == 0x0803 || op == 0x0804) // Sniff / Exit Sniff disallowed
+                return reply(Packet{EVT, 0, 15, 4, 0x0c, 1, b[2], b[3]});
+            if (op == 0x080d) // Write Link Policy Settings
+                return reply(Packet{EVT, 0, 14, 6, 1, b[2], b[3], 0, b[5], b[6]});
+        }
+        // CBUS has a pad byte after the type. BlueZ consumes contiguous H4.
+        uint8_t h4[MAX_PACKET];
+        h4[0] = b[0];
+        memcpy(h4 + 1, b.data() + 2, b.size() - 2);
+        btdev_receive_h4(controller, h4, b.size() - 1);
+    }
+
+    // Check length and prefix before handing a packet to the controller.
     void transmit(Bytes b) {
         if (b.empty())
             return reset();
@@ -234,7 +229,7 @@ struct Phone {
         } else if (b[0] != ACL || b.size() < 6 || b.size() != 6u + b[4] + (b[5] << 8)) {
             return fail("invalid HCI packet");
         }
-        ffi_controller_receive_hci(controller, b[0], b.data() + 2, b.size() - 2);
+        forward(b);
     }
 
     void read_input(Phone* relay) {
@@ -315,9 +310,9 @@ static int network(bool host, const std::string& name, int port) {
 static int run(bool host, int net, Serial& uart, bool managed) {
     std::list<Phone> players;
     unsigned next = 1;
-    players.emplace_back(uart.fd, next++, players);
+    players.emplace_back(uart.fd, next++);
     if (!host)
-        players.emplace_back(net, next++, players);
+        players.emplace_back(net, next++);
     auto tick = Clock::now();
     auto next_check = tick;
     while (!stopped) {
@@ -327,14 +322,12 @@ static int run(bool host, int net, Serial& uart, bool managed) {
         }
         pollfd fds[MAX_CLIENTS + 1]{{host ? net : -1, POLLIN, 0}};
         size_t count = 1;
-        bool pending = false;
         for (auto& p : players) {
             fds[count++] = {p.fd, short(POLLIN | (p.out.empty() ? 0 : POLLOUT)), 0};
-            pending |= !p.air.empty();
         }
         // Wake for a 5 ms controller tick even with no HCI traffic.
         int timeout = std::chrono::ceil<std::chrono::milliseconds>(tick - Clock::now()).count();
-        if (poll(fds, count, host ? (pending ? 0 : std::max(0, timeout)) : 100) < 0) {
+        if (poll(fds, count, host ? std::max(0, timeout) : 100) < 0) {
             if (errno == EINTR)
                 continue;
             check(-1, "poll");
@@ -350,16 +343,8 @@ static int run(bool host, int net, Serial& uart, bool managed) {
                 p.fail("connection closed");
         }
         auto now = Clock::now();
-        for (auto& p : players) {
-            if (!p.failed && p.controller && now >= tick)
-                ffi_controller_tick(p.controller);
-            while (!p.failed && !p.air.empty()) {
-                auto& b = p.air.front();
-                ffi_controller_receive_ll(p.controller, b.data(), b.size(), BR_EDR, -45);
-                p.air.pop_front();
-            }
-            p.flush();
-        }
+        if (host && now >= tick) bluez_tick(now);
+        for (auto& p : players) p.flush();
         if (now >= tick)
             tick = now + 5ms;
         if (players.front().failed || (!host && players.back().failed))
@@ -375,7 +360,7 @@ static int run(bool host, int net, Serial& uart, bool managed) {
                 close(fd);
             } else {
                 tcp_options(fd);
-                players.emplace_back(fd, next++, players);
+                players.emplace_back(fd, next++);
             }
         }
     }
@@ -448,8 +433,13 @@ static int automatic(const char* tty, int port) {
     Display screen{uart.fd};
     bool managed = !strcmp(tty, UART);
     fprintf(stderr, "UART %s ready for setup\n", tty);
-    int request = screen.read_key(1200);
-    if (request != 0xf8 && request != 0xf9) return 1;
+    // MidiLink owns the port for as long as this mode is selected.
+    // Sleep until the QD requests setup. Offline play uses no network.
+    int request;
+    do {
+        if (stopped) return 0;
+        request = screen.read_key(-1);
+    } while ((request != 0xf8 && request != 0xf9) || (managed && !requested(uart.fd)));
     const bool host = request == 0xf8;
     auto addresses = host ? local_addresses() : std::vector<std::string>{};
     size_t which = 0;
@@ -513,7 +503,7 @@ static int automatic(const char* tty, int port) {
             // This process handles one session. Give the thread its own
             // arguments so Cancel can exit and release the UART immediately,
             // even when getaddrinfo is still waiting for DNS.
-            std::packaged_task task(network);
+            std::packaged_task<decltype(network)> task(network);
             auto result = task.get_future();
             std::thread(std::move(task), host, address, port).detach();
             while (result.wait_for(20ms) != std::future_status::ready) {
@@ -546,79 +536,15 @@ static int automatic(const char* tty, int port) {
         usleep(10000);
         check(tcflush(uart.fd, TCIFLUSH), "discard setup keys");
         fprintf(stderr, "UART ready for CBUS\n");
-        return run(host, net, uart, managed);
-    }
-    return 0;
-}
-
-// The boot entry runs only if this file is installed. The supervisor never
-// holds the UART across core changes. MiSTer's uartmode may terminate any
-// process using it, so each request gets its own short-lived worker.
-static constexpr auto binary = "/media/fat/games/NGage/ngage-bt";
-static constexpr auto startup = "/media/fat/linux/user-startup.sh";
-static constexpr auto hook =
-    "if [ \"$1\" != stop ] && [ -x /media/fat/games/NGage/ngage-bt ]; then "
-    "/media/fat/games/NGage/ngage-bt start; fi # NGage Bluetooth";
-
-static void install() {
-    if (access(binary, X_OK)) throw std::runtime_error("Copy ngage-bt to games/NGage first");
-    int fd = check(open(startup, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0755), startup);
-    check(flock(fd, LOCK_EX), "lock startup file");
-    std::ifstream file(startup);
-    std::string line;
-    while (std::getline(file, line)) {
-        if (line == hook) {
-            close(fd);
-            return;
+        int status = run(host, net, uart, managed);
+        // On link loss the QD keeps the game running until Disconnect.
+        // Drop carrier and avoid interpreting its game traffic as setup.
+        if (managed && status) {
+            int dtr = TIOCM_DTR;
+            ioctl(uart.fd, TIOCMBIC, &dtr);
+            while (!stopped && requested(uart.fd) && loaded()) usleep(100000);
         }
-    }
-    if (!file.eof()) throw std::runtime_error("Cannot read user-startup.sh");
-    std::string append = check(lseek(fd, 0, SEEK_END), "startup size") == 0 ? "#!/bin/sh\n" : "\n";
-    append += std::string(hook) + "\n";
-    if (write(fd, append.data(), append.size()) != ssize_t(append.size()))
-        throw std::runtime_error("Cannot append to user-startup.sh");
-    check(fsync(fd), "sync startup file");
-    close(fd);
-}
-
-static bool wants_bridge() {
-    if (!loaded() || uart_service()) return false;
-    // Opening ttyS1, even briefly, asserts Linux's DTR. That can look
-    // like a new carrier after a lost link. Read the modem pins passively.
-    std::ifstream ports("/proc/tty/driver/serial");
-    std::string line;
-    while (std::getline(ports, line))
-        if (line.starts_with("1:")) return line.find("DSR") != std::string::npos;
-    return false;
-}
-
-static int start() {
-    int lock = check(open("/tmp/ngage-bt.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600), "lock");
-    if (flock(lock, LOCK_EX | LOCK_NB)) {
-        if (errno == EWOULDBLOCK) return 0;
-        check(-1, "lock");
-    }
-    if (access(binary, X_OK)) return 0;
-    check(daemon(0, 0), "start supervisor");
-    if (!freopen("/tmp/ngage-bt.log", "w", stderr)) return 1;
-    setvbuf(stderr, nullptr, _IOLBF, 0);
-    bool handled = false;
-    while (!stopped && !access(binary, X_OK)) {
-        if (!wants_bridge()) {
-            handled = false;
-        } else if (!handled) {
-            handled = true;
-            pid_t child = check(fork(), "start bridge");
-            if (child == 0) {
-                close(lock);
-                return automatic(UART, 6405);
-            }
-            while (waitpid(child, nullptr, WNOHANG) == 0) {
-                if (stopped || !loaded() || access(binary, X_OK)) kill(child, SIGTERM);
-                usleep(200000);
-            }
-        }
-        usleep(250000);
+        return status;
     }
     return 0;
 }
@@ -632,7 +558,7 @@ int main(int argc, char** argv) try {
         else if (flag == 'v')
             verbose = true;
         else {
-            fprintf(stderr, "Usage: ngage-bt [-v] [-t /dev/ttyS1] install | start | auto [PORT]\n");
+            fprintf(stderr, "Usage: ngage-bt [-v] [-t TTY] [PORT]\n");
             return flag == 'h' ? 0 : 2;
         }
     }
@@ -641,25 +567,14 @@ int main(int argc, char** argv) try {
     signal(SIGPIPE, SIG_IGN);
     for (int sig : {SIGINT, SIGTERM, SIGHUP})
         signal(sig, [](int) { stopped = 1; });
-    ffi_set_log_callback([](int level, const char* file, int line, const char* message) {
-        if (level >= 2)
-            fprintf(stderr, "%s:%d %s\n", file, line, message);
-    });
-    if (n == 1 && !strcmp(args[0], "install")) {
-        install();
-        puts("NGage Bluetooth enabled. Load the core and open QD Bluetooth in the OSD.");
-        fflush(stdout);
-        return start();
-    }
-    if (n == 1 && !strcmp(args[0], "start")) return start();
-    if (n < 1 || n > 2 || strcmp(args[0], "auto"))
-        throw std::runtime_error("Expected install, start or auto. Try -h");
+    if (n > 1) throw std::runtime_error("Expected at most one TCP port");
     char* end = nullptr;
-    long port = n == 2 ? strtol(args[1], &end, 10) : 6405;
+    long port = n ? strtol(args[0], &end, 10) : 6405;
     if ((end && *end) || port < 1 || port > 65535)
         throw std::runtime_error("Invalid TCP port");
     return automatic(tty, port);
 } catch (const std::exception& error) {
+    if (stopped) return 0;
     fprintf(stderr, "ngage-bt: %s\n", error.what());
     return 1;
 }

@@ -7,35 +7,43 @@ the QEMU model. This feature is experimental and specific to the QD
 
 ## Install on MiSTer
 
-Use a matching core and `ngage-bt` executable with a working
-[QD firmware pair](FIRMWARE-PROFILES.md). The
-[native bridge](../tools/bt/ngage-bt.cpp) includes Google's RootCanal
-controller. It uses stock MiSTer Main and the FPGA UART. No Bluetooth
-dongle, Python package or companion computer is needed for play.
+This experiment pairs the [multiplayer core from #2](https://github.com/MiSTer-devel/NGage_MiSTer/pull/2)
+with a QD firmware pair and two companion branches.
 
-On each MiSTer, copy these two files to the SD card.
+* [MiSTer Main](https://github.com/jakesjews/Main_MiSTer/tree/ngage-midilink)
+  adds **NGage BT** to the UART menu when the bridge is installed.
+* [MidiLink](https://github.com/jakesjews/MidiLink_MiSTer/blob/ngage-midilink/uartmode)
+  adds mode 7 to the system `uartmode` script. The stock Linux image
+  needs this update for the experiment. The `midilink` executable is unchanged.
 
-| File | Destination |
-| --- | --- |
-| [Built bridge](#build-the-mister-executable) | `/media/fat/games/NGage/ngage-bt` |
-| [Install script](../Scripts/NGage-Bluetooth-Install.sh) | `/media/fat/Scripts/NGage-Bluetooth-Install.sh` |
+For a test setup, use the [Main build instructions](https://github.com/jakesjews/Main_MiSTer/tree/ngage-midilink)
+and copy `bin/MiSTer` to `/media/fat/MiSTer_NGage`. Use the following
+section in `MiSTer.ini` to keep the regular Main for other cores.
 
-Open **Scripts → NGage-Bluetooth-Install** once. Choose **Finish** when
-you see **N-Gage Bluetooth enabled**. No reboot is needed.
+```ini
+[NGage]
+main=MiSTer_NGage
+```
 
-The installer starts a watcher immediately. It appends a single guarded
-line to `/media/fat/linux/user-startup.sh`, creating the file if needed.
-Running it again keeps the same entry. On subsequent boots the hook
-checks for the executable before starting anything. The watcher waits
-for the N-Gage core and a Host or Join request. Only then does it
-launch a worker from the same binary. Leave `/dev/ttyS1` free. The
-watcher leaves the UART closed and has no listening socket.
+The [bridge](#build-the-mister-executable) is a separate ARM executable.
+Copy it to `/media/fat/ngage-bt`. For a temporary test, stage the
+companion `uartmode` script as `/tmp/uartmode-ngage` and run these
+commands on MiSTer from the main menu.
 
-To disable automatic startup, remove or rename `ngage-bt`. For a full
-uninstall, also remove the line ending in `# NGage Bluetooth` from
-`user-startup.sh`. The core still works offline. If the setup screen
-gets no reply for four seconds it reports a missing bridge and leaves
-the phone running.
+```sh
+chmod +x /tmp/uartmode-ngage
+mount -o bind /tmp/uartmode-ngage /sbin/uartmode
+```
+
+If you used the earlier installer, remove its line ending in
+`# NGage Bluetooth` from `/media/fat/linux/user-startup.sh` and reboot
+**before** the temporary mount. This version needs no boot hook.
+
+Load N-Gage, open **System → UART mode → Connection**, select **NGage BT**
+and choose **Save**. Main restores this setting when the core loads.
+For offline play, choose **None** and save. Return to the MiSTer menu
+before running `umount /sbin/uartmode` to end the temporary test.
+Rebooting also clears the mount.
 
 ## Host and join
 
@@ -85,8 +93,8 @@ of the peripherals.
 ## How it works
 
 Symbian still handles device discovery, SDP, L2CAP and RFCOMM. The
-bridge creates one [RootCanal controller](https://github.com/google/rootcanal/blob/v1.13.0/model/controller/ffi.h)
-per connection and passes Classic radio packets between controllers.
+bridge runs a [BlueZ Classic controller](https://github.com/bluez/bluez/blob/7ee714ce58a25b5c350294d80d34b7428ac50706/emulator/btdev.c)
+for each phone on the host.
 Each phone gets a distinct address starting at `00:60:57:00:00:01`.
 It survives a controller reset and can change on reconnect. There is
 no physical radio, persistent pairing database or SCO audio transport.
@@ -100,11 +108,15 @@ independent of the normal multiplayer setup.
 
 ### Automatic setup
 
+While mode 7 is selected, `uartmode` runs the bridge in the foreground
+of its restart loop. The bridge holds the UART and waits for the
+[setup screen](../rtl/mister/bt_setup.sv) request. It opens a network
+socket only after confirmation. Each session gets a fresh process.
+Changing the UART mode or leaving the core stops the service.
+
 The [OSD actions](https://mister-devel.github.io/MkDocs_MiSTer/developer/conf_str/)
 are momentary. Each sets a bit in the core, which asserts DTR (DSR on
-Linux). The watcher checks `/tmp/RBFNAME` and the modem pins reported
-in `/proc/tty/driver/serial` every 250 ms. The worker opens the UART
-for the [setup screen](../rtl/mister/bt_setup.sv) before CBUS takes over.
+Linux) for setup and the ensuing game.
 
 The FPGA repeats `F8` or `F9` until it receives the first screen. Each row
 starts with a byte from `80` through `8F` followed by 256 bytes of bitmap
@@ -145,34 +157,19 @@ The [QEMU chardev](../model/hw/ngage_bt.c) and the
 
 ## Build the MiSTer executable
 
-This step is for developers. The test build used Ubuntu 26.04 x86-64,
-GCC 15 for `arm-linux-gnueabihf`, Git, Python 3, pkg-config, the host
-`protobuf-compiler` and a stable Rust toolchain with Cargo. Use the
-**armhf** development packages for `libprotobuf-dev`, `libssl-dev`,
-`libjitterentropy3-dev`, `libzstd-dev` and `zlib1g-dev`. The host
-`protoc` and target protobuf library must match. For an extracted set
-of packages, set `DEPS` to their `usr` directory. By default the script
-looks in `/usr`.
-
-```sh
-rustup target add armv7-unknown-linux-gnueabihf
-tools/bt/build.sh
-```
-
-The [build script](../tools/bt/build.sh) fetches
-[RootCanal 1.13.0](https://github.com/google/rootcanal/tree/v1.13.0)
-and its submodules, generates the packet definitions and links the
-controller, UART and TCP code into `build/bt/native/ngage-bt`. Override
-`CXX` for a versioned cross-compiler or `JOBS` for parallelism.
-Install it with the [Scripts installer](#install-on-mister).
+On Linux, put Main's ARM GCC 10.2.1 toolchain on `PATH`. Run
+`tools/bt/build.sh` from the repository root. It verifies a pinned
+BlueZ source archive and builds `build/bt/native/ngage-bt`. The
+controller code lives entirely in that executable. The bridge uses
+the C and C++ runtime libraries already on MiSTer.
 
 ## Verification
 
-A MiSTer running the bridge hosted an earlier *Asphalt Urban GT* test
-with a QEMU guest. Both players could drive and share a pause. All
-17,787 outgoing and 12,030 incoming race packets matched in order.
-The bridge used about 4 MiB of resident memory with both controllers
-active. This test predates the current menu.
+On MiSTer, check that **NGage BT** appears with the executable installed.
+Save the mode and reload the core. Check that one `ngage-bt` process
+holds `/dev/ttyS1`, including after cancelling setup. Return to the
+MiSTer menu and verify that the port is free. With the executable
+removed, a saved mode 7 should leave the core offline.
 
 For a test on one MiSTer, copy [test_bt_bridge.py](../tools/test_bt_bridge.py)
 and the ARM executable `ngage-bt` into a temporary directory. Run
@@ -180,6 +177,8 @@ and the ARM executable `ngage-bt` into a temporary directory. Run
 and a temporary Linux network namespace to exercise both OSD actions,
 address selection, hostname entry, discovery, data transfer and
 disconnect. It leaves the FPGA UART and LAN interfaces alone.
+Set `NGAGE_BT_TRACE` to a verbose two-player Asphalt capture to also
+replay the race and check the 17,787 and 12,030 payloads in order.
 
 To check the RTL, run the following from the repository root. The
 last command uses a packet log from the QEMU client.

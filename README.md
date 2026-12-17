@@ -89,8 +89,8 @@ confirmation before powering off.
 | Sonic N shows a muted speaker | Press 0 (Y) a few times to raise the volume. |
 
 For experimental QD multiplayer, see [Virtual Bluetooth](docs/BLUETOOTH.md).
-The core works offline by default. With the optional `ngage-bt` executable
-installed, open **QD Bluetooth** and select **Host** or **Join**.
+The core works offline by default. With **NGage BT** selected in the
+UART menu, open **QD Bluetooth** and select **Host** or **Join**.
 Use the host's IPv4 address or DNS name on a trusted network.
 
 [Known issues](docs/TODO.md) ·
