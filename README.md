@@ -1,5 +1,7 @@
 # [N-Gage QD](https://en.wikipedia.org/wiki/N-Gage) for MiSTer
 
+# This is now an official MiSTer core. The main repo is relocated to https://github.com/MiSTer-devel/NGage_MiSTer
+
 **This core was developed using AI.**
 
 The Nokia N-Gage QD as a MiSTer core.
